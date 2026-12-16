@@ -698,8 +698,8 @@ typedef struct {
 - (void)animateProgressBar {
     CGFloat barWidth = _frames.bar.size.width;
     if (barWidth <= 0) { return; }
-    _fillView.layer.removeAllAnimations();
-    _headView.layer.removeAllAnimations();
+    [_fillView.layer removeAllAnimations];
+    [_headView.layer removeAllAnimations];
     // R40：显式从 0 起步；之前 fillView 初始 frame 是 0 宽且可能被布局/外部进度干扰，肉眼像“条不动”。
     CGRect startFill = _fillView.frame;
     startFill.origin = CGPointZero;

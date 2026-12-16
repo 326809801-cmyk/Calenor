@@ -1059,8 +1059,10 @@ static NSString *CalenorVinylQualityFromConfig(void) {
         card.layer.cornerRadius = 14;
         if ([card.layer respondsToSelector:@selector(setCornerCurve:)]) card.layer.cornerCurve = kCACornerCurveContinuous;
         BOOL active = [cur isEqualToString:mode];
-        card.backgroundColor = active ? [[CalenorTheme shared] accentSoftColor]
-                                      : [UIColor colorWithWhite:1 alpha:0.32];
+        card.layer.masksToBounds = YES;
+        [CalenorTheme applySettingsBlockStyle:card];
+        card.backgroundColor = active ? [[[CalenorTheme shared] accentColor] colorWithAlphaComponent:0.18] : UIColor.clearColor;
+        card.layer.borderColor = (active ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
         card.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
         card.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 12);
         NSString *title = [NSString stringWithFormat:@"%@\n%@", mode, [CalenorMusicWorkbench roamModeDesc:mode]];
@@ -1113,7 +1115,9 @@ static NSString *CalenorVinylQualityFromConfig(void) {
     UIButton *probeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     probeBtn.frame = CGRectMake(18, y, W - 36, 32);
     probeBtn.layer.cornerRadius = 10;
-    probeBtn.backgroundColor = [UIColor colorWithWhite:1 alpha:0.32];
+    probeBtn.layer.masksToBounds = YES;
+    [CalenorTheme applySettingsBlockStyle:probeBtn];
+    probeBtn.backgroundColor = UIColor.clearColor;
     probeBtn.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
     [probeBtn setTitle:@"接口探测（38 项）" forState:UIControlStateNormal];
     [probeBtn setTitleColor:CalenorTheme.secondaryLabelColor forState:UIControlStateNormal];

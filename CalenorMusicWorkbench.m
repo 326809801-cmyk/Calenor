@@ -1974,8 +1974,10 @@ static NSString *const kCalenorWbNavTag = @"nav";
     chip.frame = frame;
     chip.layer.cornerRadius = 12;
     if ([chip.layer respondsToSelector:@selector(setCornerCurve:)]) chip.layer.cornerCurve = kCACornerCurveContinuous;
-    chip.backgroundColor = active ? [[CalenorTheme shared] accentSoftColor]
-                                  : [UIColor colorWithWhite:1 alpha:0.32];
+    chip.layer.masksToBounds = YES;
+    [CalenorTheme applySettingsBlockStyle:chip];
+    chip.backgroundColor = active ? [[[CalenorTheme shared] accentColor] colorWithAlphaComponent:0.18] : UIColor.clearColor;
+    chip.layer.borderColor = (active ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
     NSUInteger idx = [scenes indexOfObject:mode];
     if (idx != NSNotFound && idx < icons.count) {
         UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((frame.size.width - 20.0) / 2.0, 7.0, 20.0, 20.0)];
