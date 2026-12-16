@@ -910,16 +910,46 @@ NSInteger DgCJKRasterSelfTestInkPixels(void) {
     [self.runs addObject:[NSValue valueWithBytes:&run objCType:@encode(DgCjkRun)]];
     DgCjkRunAppended++; // -42 R13：图标符号 run 也计入 appended（与 drawn 对照）
 }
+// R38：Grid 首屏/新行标题换行与省略号原来对每个前缀反复建 CTLine（O(n²) 字体排版），
+// 探针抓到 gridCell 主线程 200~390ms CoreGraphics/CoreFoundation 停顿。纯中文或纯拉丁串改用
+// 一次 CTLine + CTLineGetOffsetForStringIndex 做前缀宽度二分；中英混合串退化为 O(log n) 次测量。
+- (CTLineRef)pureLineFor:(NSString *)s size:(CGFloat)size font:(NSString *)font {
+    if (!s.length) return NULL;
+    BOOL first = DgIsLatin([s characterAtIndex:0]);
+    for (NSUInteger i = 1; i < s.length; i++) {
+        if (DgIsLatin([s characterAtIndex:i]) != first) return NULL;
+    }
+    CGFloat eff = first ? size : size * 0.96f;
+    UIFont *f = DgLabelFont(font, eff);
+    CTFontRef ct = DgLabelCTFont(f, eff);
+    return ct ? DgLabelLine(s, ct) : NULL;
+}
+- (CGFloat)prefixWidth:(NSUInteger)k line:(CTLineRef)line s:(NSString *)s size:(CGFloat)size font:(NSString *)font {
+    if (line) return (CGFloat)CTLineGetOffsetForStringIndex(line, (CFIndex)k, NULL);
+    return [self width:[s substringToIndex:k] size:size font:font];
+}
 - (NSString *)trim:(NSString *)s maxW:(CGFloat)maxW size:(CGFloat)size font:(NSString *)font { // MixedText.kt:89-94
     if ([self width:s size:size font:font] <= maxW) return s;
-    NSUInteger end = s.length;
-    while (end > 0 && [self width:[[s substringToIndex:end] stringByAppendingString:@"..."] size:size font:font] > maxW) end--;
-    return [[s substringToIndex:end] stringByAppendingString:@"..."];
+    CTLineRef line = [self pureLineFor:s size:size font:font];
+    CGFloat dots = [self width:@"..." size:size font:font];
+    NSUInteger lo = 0, hi = s.length;
+    while (lo < hi) {
+        NSUInteger mid = (lo + hi + 1) / 2;
+        CGFloat w = [self prefixWidth:mid line:line s:s size:size font:font] + dots;
+        if (w <= maxW) lo = mid; else hi = mid - 1;
+    }
+    return [[s substringToIndex:lo] stringByAppendingString:@"..."];
 }
 - (NSArray<NSString *> *)wrap2:(NSString *)s maxW:(CGFloat)maxW size:(CGFloat)size font:(NSString *)font { // MixedText.kt:97-106
     if ([self width:s size:size font:font] <= maxW) return @[s];
-    NSUInteger end = 1;
-    while (end < s.length && [self width:[s substringToIndex:end+1] size:size font:font] <= maxW) end++;
+    CTLineRef line = [self pureLineFor:s size:size font:font];
+    NSUInteger lo = 1, hi = MAX(1, s.length - 1);
+    while (lo < hi) {
+        NSUInteger mid = (lo + hi + 1) / 2;
+        CGFloat w = [self prefixWidth:mid line:line s:s size:size font:font];
+        if (w <= maxW) lo = mid; else hi = mid - 1;
+    }
+    NSUInteger end = lo;
     NSRange sp = [s rangeOfString:@" " options:NSBackwardsSearch range:NSMakeRange(0, end)];
     if (sp.location != NSNotFound && (NSInteger)sp.location > (NSInteger)end/2) end = sp.location;
     NSString *first = [[s substringToIndex:end] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
