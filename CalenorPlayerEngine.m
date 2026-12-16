@@ -1044,9 +1044,8 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
         @"state": @(CalenorPlaybackStateIdle), @"trackIndex": @(-1), @"trackCount": @0,
         @"currentTime": @0, @"duration": @0,
     }];
-    // 会话归还：无播放时停用，不占音频焦点
-    [[AVAudioSession sharedInstance] setActive:NO
-        withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:NULL];
+    // R42：绝不能 setActive:NO！AVAudioSession 是进程级共享会话，这里停用会把游戏 FMOD/OpenAL
+    // 的声音一起掐断（切漫游/切歌/停止时游戏全部没声，大退才恢复）。只释放播放器，不动会话激活态。
     _sessionConfigured = NO;
 }
 

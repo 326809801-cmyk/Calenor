@@ -739,9 +739,9 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
                           viewport.height * 0.5 - side * 0.5, side, side);
     CGMutablePathRef p = CGPathCreateMutable();
     CGPathAddRect(p, NULL, r);
-    CGPathRef old = self.testLayer.path;
+    // R42：CALayer.path 的 getter 返回 +0 借用引用，不能手动 CGPathRelease(old)：
+    // 旧代码在替换 path 后再 release 旧值 = 二次释放，堆被破坏，随后 autorelease pool pop 时 SIGSEGV。
     self.testLayer.path = p;
-    if (old) CGPathRelease(old);
     CGPathRelease(p);
     self.testLayer.strokeColor = [UIColor colorWithRed:1.0 green:0.2 blue:0.55 alpha:1.0].CGColor;
     self.testLayer.lineWidth = 2.0;
@@ -837,9 +837,8 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
                         CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
                         CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
                     }
-                    CGPathRef old = self.edgeLayer.path;
+                    // 同上：不 release 旧 path（layer 自己管理引用），只释放我们 create 出来的 +1。
                     self.edgeLayer.path = path;
-                    if (old) CGPathRelease(old);
                     CGPathRelease(path);
                     diagDrawCalls++;
 
