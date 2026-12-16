@@ -19,7 +19,6 @@
 #import "CalenorWorldLyrics.h" // r24：游戏优先档暂停歌词渲染（真 3D）
 #import "CalenorChatLyrics.h" // v1.9.4：2D 聊天栏歌词（游戏优先档暂停）
 #import "CalenorLyricMode.h" // r21：歌词模式单选
-#import "CalenorAutoClicker.h" // v1.9.5：腱鞘炎健康辅助连点器（辅助功能页设置）
 #import "CalenorUISfx.h"      // r6：UI 音效（开关/按钮/翻页）
 #import "CalenorFontManager.h" // r6：歌词字体选择（音乐 HUD 设置）
 #import "CalenorPerfLog.h"    // r6：性能运行日志开关
@@ -1121,97 +1120,6 @@ static char kCalenorAssistSectionKwKey;
                action:@selector(probeAdjustTapped)];
     [self buttonRowIn:c1b y:r10AssistLayout ? 196.0 : 168 title:@"恢复浮标默认" destructive:NO secondary:YES action:@selector(probeResetTapped)];
 
-    // v1.9.5 连点器（腱鞘炎健康辅助）：长按虚拟按钮连点 松开立即停止 CPS 2~28 抖动模拟真人节奏
-    [self sectionTitle:@"连点器" in:sv y:&y width:w];
-    [self assistTagSection:sv keywords:@"连点器 自动 点击 连点 速度 抖动 节奏"];
-    NSArray<NSDictionary *> *acList = [[CalenorAutoClicker shared] buttonSummaries];
-    NSInteger acN = (NSInteger)acList.count;
-    CGFloat acRowH = 148.0;
-    // r4 售卖版：移除"运行诊断"按钮与整页诊断浮层；新增"打开背包/设置时隐藏按钮"开关行。
-    UIView *acCard = [self cardIn:sv y:&y width:w height:(208.0 + acN * acRowH)];
-    acCard.tag = 0x7101;
-    CGFloat acw = acCard.bounds.size.width;
-    UISwitch *acMaster = [self switchRowIn:acCard y:8 title:@"启用连点器" subtitle:nil
-                                        on:[[CalenorAutoClicker shared] masterEnabled] action:@selector(acMasterToggled:)];
-    acMaster.onTintColor = [[CalenorTheme shared] accentColor]; // v1.9.8：总开关（关=完全拆窗，配置保留）
-    [self buttonRowIn:acCard y:56 title:(acN >= 10 ? @"添加连点按钮（已达 10 个上限）" : @"添加连点按钮（自动收起面板并进入编辑）")
-           destructive:NO secondary:NO action:@selector(acAddTapped)];
-    [self switchRowIn:acCard y:104 title:@"持续按住模式"
-                   subtitle:@"关闭=连点；开启=长按挖掘/持续攻击，松手、后台或拆窗才抬起"
-                        on:[[CalenorAutoClicker shared] sustainMode] action:@selector(acSustainModeToggled:)];
-    [self switchRowIn:acCard y:152 title:@"打开背包/设置时隐藏按钮"
-                   subtitle:@"开背包 · 游戏内设置 · HUD 编辑期间按钮自动退出触摸；关闭后恢复原位"
-                        on:[[CalenorAutoClicker shared] temporarilyHidden] action:@selector(acTempHideToggled:)];
-    CGFloat acY = 208.0;
-    for (NSInteger i = 0; i < acN; i++) {
-        NSDictionary *d = acList[i];
-        NSInteger cps = [d[@"cps"] integerValue];
-        CGFloat jit = [d[@"jitter"] floatValue];
-        UILabel *nm = [[UILabel alloc] initWithFrame:CGRectMake(14, acY, 120, 18)];
-        nm.text = [NSString stringWithFormat:@"按钮 %ld", (long)(i + 1)];
-        nm.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
-        nm.textColor = CalenorTheme.labelColor;
-        [acCard addSubview:nm];
-        UIButton *eb = [UIButton buttonWithType:UIButtonTypeCustom];
-        eb.frame = CGRectMake(acw - 152.0, acY - 3.0, 68.0, 26.0);
-        eb.tag = 0x6900 + i;
-        eb.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-        [eb setTitle:@"编辑" forState:UIControlStateNormal];
-        eb.backgroundColor = [[CalenorTheme shared] accentSoftColor];
-        [eb setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
-        eb.layer.cornerRadius = 8.0;
-        if ([eb.layer respondsToSelector:@selector(setCornerCurve:)]) eb.layer.cornerCurve = kCACornerCurveContinuous;
-        [eb addTarget:self action:@selector(acEditTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [acCard addSubview:eb];
-        UIButton *db = [UIButton buttonWithType:UIButtonTypeCustom];
-        db.frame = CGRectMake(acw - 78.0, acY - 3.0, 68.0, 26.0);
-        db.tag = 0x6900 + i;
-        db.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-        [db setTitle:@"删除" forState:UIControlStateNormal];
-        db.backgroundColor = [[CalenorTheme dangerColor] colorWithAlphaComponent:0.12];
-        [db setTitleColor:[CalenorTheme dangerColor] forState:UIControlStateNormal];
-        db.layer.cornerRadius = 8.0;
-        if ([db.layer respondsToSelector:@selector(setCornerCurve:)]) db.layer.cornerCurve = kCACornerCurveContinuous;
-        [db addTarget:self action:@selector(acDeleteTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [acCard addSubview:db];
-        UILabel *t1 = [[UILabel alloc] initWithFrame:CGRectMake(14, acY + 28.0, acw - 90.0, 18)];
-        t1.text = @"点击速度";
-        t1.font = [UIFont systemFontOfSize:13.5];
-        t1.textColor = CalenorTheme.secondaryLabelColor;
-        [acCard addSubview:t1];
-        UILabel *v1 = [[UILabel alloc] initWithFrame:CGRectMake(acw - 78.0, acY + 28.0, 64.0, 18)];
-        v1.tag = 0x6B00 + i;
-        v1.text = [NSString stringWithFormat:@"%ld CPS", (long)cps];
-        v1.textAlignment = NSTextAlignmentRight;
-        v1.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
-        v1.textColor = CalenorTheme.secondaryLabelColor;
-        [acCard addSubview:v1];
-        UISlider *s1 = [[UISlider alloc] initWithFrame:CGRectMake(14, acY + 48.0, acw - 28.0, 28.0)];
-        s1.tag = 0x6700 + i;
-        s1.minimumValue = 2.0; s1.maximumValue = 28.0; s1.value = (float)cps;
-        [s1 addTarget:self action:@selector(acCpsChanged:) forControlEvents:UIControlEventValueChanged];
-        [acCard addSubview:s1];
-        UILabel *t2 = [[UILabel alloc] initWithFrame:CGRectMake(14, acY + 80.0, acw - 90.0, 18)];
-        t2.text = @"节奏抖动";
-        t2.font = [UIFont systemFontOfSize:13.5];
-        t2.textColor = CalenorTheme.secondaryLabelColor;
-        [acCard addSubview:t2];
-        UILabel *v2 = [[UILabel alloc] initWithFrame:CGRectMake(acw - 78.0, acY + 80.0, 64.0, 18)];
-        v2.tag = 0x6C00 + i;
-        v2.text = (jit <= 0.5) ? @"关闭" : [NSString stringWithFormat:@"±%.0f%%", jit];
-        v2.textAlignment = NSTextAlignmentRight;
-        v2.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
-        v2.textColor = CalenorTheme.secondaryLabelColor;
-        [acCard addSubview:v2];
-        UISlider *s2 = [[UISlider alloc] initWithFrame:CGRectMake(14, acY + 100.0, acw - 28.0, 28.0)];
-        s2.tag = 0x6800 + i;
-        s2.minimumValue = 0.0; s2.maximumValue = 15.0; s2.value = (float)jit;
-        [s2 addTarget:self action:@selector(acJitterChanged:) forControlEvents:UIControlEventValueChanged];
-        [acCard addSubview:s2];
-        acY += acRowH;
-    }
-    // r4 售卖版：移除"运行诊断"按钮；HUD 说明小字移除（编辑会话期间连点按钮自动临时隐藏）。
-
     [self sectionTitle:@"HUD 大小与位置" in:sv y:&y width:w];
     [self assistTagSection:sv keywords:@"HUD 位置 拖动 缩放 编辑 悬浮"];
     // v1.9.0 断触修复：HUD 平时整窗穿透不挡游戏触摸；拖动/缩放改在编辑模式进行（下方按钮进入）
@@ -1423,32 +1331,6 @@ static char kCalenorAssistSectionKwKey;
 - (void)yx_perfLogClose {
     UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "yx_perf_log_window");
     win.hidden = YES; // 隐藏复用，不销毁（面板同款策略）
-}
-
-#pragma mark - 连点器（v1.9.5 腱鞘炎健康辅助）
-
-// r4 售卖版清理：连点器诊断浮层与调用整段移除。
-
-- (void)acAddTapped { [[CalenorAutoClicker shared] addButtonAndEnterEditMode]; }
-- (void)acMasterToggled:(UISwitch *)sw {
-    [[CalenorAutoClicker shared] setMasterEnabled:sw.isOn];
-    [self rebuildCurrentPageAnimated:NO];
-}
-- (void)acSustainModeToggled:(UISwitch *)sw {
-    [[CalenorAutoClicker shared] setSustainMode:sw.isOn];
-}
-// [修复-r4] 临时隐藏开关（背包/游戏设置时按钮不再遮挡触摸）：配置保留，随时可开回。
-- (void)acTempHideToggled:(UISwitch *)sw {
-    [[CalenorAutoClicker shared] setTemporarilyHidden:sw.isOn];
-}
-- (void)acEditTapped:(UIButton *)b {
-    [CalenorUISfx play:CalenorSfxClick];
-    [[CalenorAutoClicker shared] editButtonAtIndex:(b.tag - 0x6900)];
-}
-- (void)acDeleteTapped:(UIButton *)b {
-    [CalenorUISfx play:CalenorSfxClick];
-    [[CalenorAutoClicker shared] removeButtonAtIndex:(b.tag - 0x6900)];
-    [self rebuildCurrentPageAnimated:NO]; // 行数变化 立即重排本页
 }
 
 // R32 B：崩溃日志 / preopen 标记浮层（复用同一窗，刷新块可换）。
@@ -1716,22 +1598,6 @@ static char kCalenorAssistSectionKwKey;
     if (presenter) [presenter presentViewController:ac animated:YES completion:nil];
 }
 
-- (void)acCpsChanged:(UISlider *)sl {
-    NSInteger idx = sl.tag - 0x6700;
-    NSInteger cps = (NSInteger)llround(sl.value);
-    [[CalenorAutoClicker shared] updateCpsAtIndex:idx cps:cps];
-    UILabel *val = (UILabel *)[sl.superview viewWithTag:(0x6B00 + idx)];
-    if ([val isKindOfClass:[UILabel class]]) val.text = [NSString stringWithFormat:@"%ld CPS", (long)cps];
-}
-- (void)acJitterChanged:(UISlider *)sl {
-    NSInteger idx = sl.tag - 0x6800;
-    CGFloat pct = sl.value;
-    [[CalenorAutoClicker shared] updateJitterAtIndex:idx jitterPercent:pct];
-    UILabel *val = (UILabel *)[sl.superview viewWithTag:(0x6C00 + idx)];
-    if ([val isKindOfClass:[UILabel class]])
-        val.text = (pct <= 0.5) ? @"关闭" : [NSString stringWithFormat:@"±%.0f%%", pct];
-}
-
 - (void)logHUDVisibility:(NSString *)kind switch:(UISwitch *)sw editWindow:(UIWindow *)window enabled:(BOOL)enabled {
     UIView *hit = [sw hitTest:CGPointMake(CGRectGetMidX(sw.bounds), CGRectGetMidY(sw.bounds)) withEvent:nil];
     NSLog(@"[CalenorHUD-Diag] %@ enabled=%@ switchFrame=%@ hit=%@ window=%@ hidden=%@ alpha=%.2f level=%.1f frame=%@ interaction=%@",
@@ -1837,8 +1703,6 @@ static char kCalenorAssistSectionKwKey;
 }
 - (void)probeAdjustTapped {
     [CalenorMenuPanel dismiss];
-    // [修复-r4] 浮标编辑会话：连点按钮窗(1084)高于探针窗(1080)，不隐藏会吞掉按钮区域内的探针拖动。
-    [[CalenorAutoClicker shared] setTemporarilyHidden:YES];
     [[CalenorCPSHUDManager shared] startProbeEditing];
     [CalenorToastView showToast:@"浮标调整：拖动移动 · 双指缩放大小 · 点「完成」结束" isError:NO];
 }
@@ -1857,19 +1721,15 @@ static BOOL s_hudEditActive = NO;
     [[CalenorHUDRouterWindow shared] endSession];
     [[CalenorFPSHUDManager shared] endEditing];
     [[CalenorCPSHUDManager shared] endEditing];
-    [[CalenorAutoClicker shared] setTemporarilyHidden:NO]; // [修复-r4] 编辑结束：连点按钮回到原位
 }
 
 // v1.9.0 视角缩放动作
 - (void)hudAdjustTapped {
     [CalenorMenuPanel dismiss];
-    // [修复-r4] HUD 编辑会话：连点按钮窗(1084)高于 FPS(1080)/CPS(1079) HUD，不隐藏时按钮区域内的 HUD 拖动被吞。
-    [[CalenorAutoClicker shared] setTemporarilyHidden:YES];
     BOOL any = NO;
     if ([CalenorFPSHUDManager shared].isEnabled) { [[CalenorFPSHUDManager shared] startEditing]; any = YES; }
     if ([CalenorCPSHUDManager shared].isEnabled) { [[CalenorCPSHUDManager shared] startEditing]; any = YES; }
     if (!any) {
-        [[CalenorAutoClicker shared] setTemporarilyHidden:NO]; // 没有可编辑 HUD：立即还原，不留隐藏状态
         [CalenorToastView showToast:@"请先在上方开启 FPS 或 CPS 显示" isError:YES];
         return;
     }

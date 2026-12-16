@@ -13,7 +13,6 @@
 #import "CalenorChatLyrics.h" // v1.9.4：2D 聊天栏歌词（面板抑制/禁用与 3D 同步）
 #import "CalenorLyricMode.h" // r21：歌词模式单选
 #import "CalenorPerfLog.h"
-#import "CalenorAutoClicker.h" // v1.9.5：连点器按钮随面板隐藏并停表
 #import "CalenorPlayerEngine.h"  // v1.6.0：完全禁用时停播放释放会话
 #import "CalenorIslandHUD.h"     // v1.8.0：面板打开期间抑制灵动岛
 #import "CalenorUISfx.h"         // r6：面板开合音效
@@ -155,7 +154,6 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
         // [修复-GLASS] 动态系统材质无需 makeKey 前截屏。
         // v1.8.0：面板打开期间抑制 3D 歌词与灵动岛（隐藏窗+停渲染），防透过玻璃穿模
         [[CalenorChatLyricsManager shared] setSuppressedByMenu:YES]; // v1.9.4：2D 歌词同面板抑制
-        [[CalenorAutoClicker shared] setSuppressedByMenu:YES]; // v1.9.5：连点器按钮隐藏并停表
         [[CalenorIslandHUD shared] setSuppressedByMenu:YES];
         [[CalenorLyricMode shared] setSuppressedByMenu:YES]; // r21：当前活动歌词统一抑制
         // v1.9.0 面板飘雪：偏好开 → 面板出现即全屏雪（含面板上方）；面板关闭即停（见 dismiss）
@@ -197,7 +195,6 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
         // 故短路分支必须仍然执行只做状态复位的那部分收尾。
         if (![CalenorMenuPanel isShowing]) {
             [[CalenorChatLyricsManager shared] setSuppressedByMenu:NO];
-            [[CalenorAutoClicker shared] setSuppressedByMenu:NO];
             [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
             [[CalenorLyricMode shared] setSuppressedByMenu:NO];
             [[CalenorVisualFXCenter shared] setMenuSnowRunning:NO];
@@ -220,7 +217,6 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
         dispatch_async(dispatch_get_main_queue(), ^{
             CFTimeInterval restoreT0 = CACurrentMediaTime();
             [[CalenorChatLyricsManager shared] setSuppressedByMenu:NO];
-            [[CalenorAutoClicker shared] setSuppressedByMenu:NO];
             [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
             [[CalenorLyricMode shared] setSuppressedByMenu:NO];
             [[CalenorVisualFXCenter shared] setMenuSnowRunning:NO];
@@ -1083,7 +1079,6 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
     [[CalenorCPSHUDManager shared] hideAll];
     [[CalenorWorldLyrics shared] setEnabled:NO]; // r24：真 3D 歌词停渲染释放（A6.5）
     [[CalenorChatLyricsManager shared] disableAll]; // v1.9.4：2D 歌词停订阅释放
-    [[CalenorAutoClicker shared] disableAll]; // v1.9.5：连点器停表隐藏（已存配置保留）
     [[CalenorPlayerEngine shared] stopAndRelease];     // 音乐播放停止并归还音频会话
     [[FloatingBallWindow shared] hide];
     [CalenorMenuPanel dismiss];

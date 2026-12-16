@@ -8,7 +8,6 @@
 #import "CalenorOverlay.h"
 #import "CalenorCPSHUD.h"
 #import "CalenorTheme.h"
-#import "CalenorAutoClicker.h" // [修复-r4] 探针编辑会话结束时恢复连点按钮显示
 #import "CalenorPerfLog.h"
 #import "CalenorTouchDiag.h"     // r6：sendEvent 旁路耗时上报性能日志
 #import <objc/runtime.h>
@@ -867,7 +866,6 @@ static void CalenorUninstallTouchTapIfUnused(void) {
     _probeDoneButton = nil;
     _probeWindow.editing = NO;
     [self refreshProbesFromConfig];
-    [[CalenorAutoClicker shared] setTemporarilyHidden:NO]; // [修复-r4] 探针编辑结束：连点按钮回位
 }
 
 - (void)resetProbesToDefault {

@@ -32,7 +32,7 @@
     _qcState = QCButtonStatePlaced;
 
     self.backgroundColor       = QCButtonBackgroundColor();
-    self.layer.cornerRadius    = QCButtonH / 2.0;
+    self.layer.cornerRadius    = 10.0; // R46：长方形圆角按钮，不做成大胶囊
     self.layer.masksToBounds   = NO;
     self.layer.shadowColor     = UIColor.blackColor.CGColor;
     self.layer.shadowRadius    = QCShadowRadius;
@@ -61,8 +61,8 @@
     UIFont *font = [UIFont systemFontOfSize:QCButtonFontSize weight:UIFontWeightMedium];
     CGFloat textW = [(text ?: @"") sizeWithAttributes:@{NSFontAttributeName: font}].width;
     CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    CGFloat w = ceil(textW) + 28.0;
-    w = MAX(w, QCMinTouch + 16.0);
+    CGFloat w = ceil(textW) + 34.0;
+    w = MAX(w, 108.0); // “快捷发言”四字长方形按钮：不要太长/太小
     w = MIN(w, floor(screenW * QCMaxWidthRatio));
     return CGSizeMake(w, QCButtonH);
 }

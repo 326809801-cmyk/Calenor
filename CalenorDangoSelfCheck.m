@@ -9,7 +9,6 @@
 #import "CalenorMenuPanel.h"
 #import "CalenorConfig.h"
 #import "CalenorOverlay.h" // R20：HUD 编辑会话自检快照（路由窗 drag/pinch/level/targets）
-#import "CalenorAutoClicker.h" // R20 P0 第六轮：连点按钮触摸/注入提交计数
 #import "CalenorDangoWelcome.h" // -39 W5
 #import "CalenorGameCamera.h" // -41 R12：相机状态时序序列快照（加载期代理裁决依据）
 #import "CalenorMod.h" // -40 R11 B4：mod_version 与 deb/build 双字段核对
@@ -544,7 +543,6 @@ static UIVisualEffectView *CalenorSlotFx(UIView *panel) {
     // session_window_level=路由窗层级（-1=未在会话）；字段由 CalenorHUDRouterWindow hudEditSnapshot 提供。
     r[@"hud_edit"] = [CalenorHUDRouterWindow hudEditSnapshot];
     // R20 P0 第六轮：连点器按钮真实触摸数 + 最近 1 秒注入提交数（按住期间 commits>0）。
-    r[@"autoclicker"] = [CalenorAutoClicker selfCheckSnapshot];
     // -38 V4：footer 三区间与 barRect 交集高度（pt，应全 0）
     CGFloat (^ovh)(CGRect) = ^CGFloat(CGRect rct) {
         CGRect i = CGRectIntersection(rct, sc.barRect);

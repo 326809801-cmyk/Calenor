@@ -106,7 +106,8 @@
 }
 
 - (NSString *)displayNameForItem:(QuickChatItem *)item {
-    return item.text ?: @"";
+    // R46：悬浮按钮固定显示“快捷发言”，不把具体话术暴露在屏幕上；点一下直接发送当前话术。
+    return @"快捷发言";
 }
 
 #pragma mark - 录入（单槽替换）
