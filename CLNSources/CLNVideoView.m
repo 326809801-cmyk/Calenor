@@ -24,7 +24,7 @@
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.userInteractionEnabled = NO;
-        // 视频按比例铺满，实际尺寸会比视图大，超出部分必须裁掉
+        self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = YES;
         _player = [[AVQueuePlayer alloc] init];
         _player.muted = NO;
@@ -34,7 +34,7 @@
 
         _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
         // 图层自己的 frame 已经是正确比例，这里直接填满，不再拉伸
-        _playerLayer.videoGravity = AVLayerVideoGravityResize;
+        _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
         [self.layer addSublayer:_playerLayer];
 
         [NSNotificationCenter.defaultCenter addObserver:self
@@ -262,8 +262,9 @@
     }
     if (!self.posterView) {
         self.posterView = [[UIImageView alloc] initWithFrame:self.bounds];
-        self.posterView.contentMode = UIViewContentModeScaleAspectFill;
+        self.posterView.contentMode = UIViewContentModeScaleAspectFit;
         self.posterView.userInteractionEnabled = NO;
+        self.posterView.backgroundColor = UIColor.clearColor;
         [self insertSubview:self.posterView atIndex:0];
     }
     self.posterView.frame = self.bounds;
@@ -332,16 +333,18 @@
         self.posterView.frame = bounds;
         return;
     }
-    CGFloat scale = MAX(bounds.size.width / size.width, bounds.size.height / size.height);
-    CGFloat width = size.width * scale;
-    CGFloat height = size.height * scale;
+    // R40：改为 aspect-fit（完整画面居中，四周由启动页模糊底图填充）。
+    // 旧版 aspect-fill 在 4:3 iPad 上把 16:9 视频放大 2.37 倍再裁掉左右，人物被怼到脸上、
+    // 4K 源也被放大到发糊；现在整幅画面等比缩小到 94% 宽高内，不裁切、不额外放大。
+    CGFloat fit = MIN(bounds.size.width / size.width, bounds.size.height / size.height) * 0.94;
+    CGFloat width = size.width * fit;
+    CGFloat height = size.height * fit;
+    CGFloat y = (bounds.size.height - height) * 0.5 + (self.anchorY - 0.5) * (bounds.size.height - height);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _playerLayer.frame = CGRectMake((bounds.size.width - width) * 0.5,
-                                    (bounds.size.height - height) * self.anchorY,
-                                    width, height);
-    self.posterView.frame = bounds;
+    _playerLayer.frame = CGRectMake((bounds.size.width - width) * 0.5, y, width, height);
+    self.posterView.frame = self.bounds;
     [CATransaction commit];
 }
 

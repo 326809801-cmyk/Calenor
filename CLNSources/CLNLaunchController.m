@@ -60,7 +60,7 @@ typedef struct {
     UILabel *_welcomeLabel;
     UILabel *_noteLabel;
     CLNGlassTextView *_wordmarkBig;
-    UILabel *_wordmarkSmall;                 // R39：左上角标改为纯文字（非液态玻璃）
+    CLNGlassTextView *_wordmarkSmall;        // R40：左上角标恢复液态玻璃字（随系统/磨砂双路）
     UIView *_sweepView;                   // R32：铺开后全屏淡白扫光
     UIImpactFeedbackGenerator *_lightHaptic;
     UIImpactFeedbackGenerator *_softHaptic;
@@ -90,6 +90,9 @@ typedef struct {
     UIView *_flashView;                   // 阶段 3 全屏 flash
     UIView *_assemblyLine;                // 阶段 1 字标组装：1px 细线
     CALayer *_assemblyMask;               // 阶段 1 字标组装：上推露出 mask
+    UIView *_dustHost;                    // R40：加载段漂浮微光粒子容器
+    NSMutableArray<CALayer *> *_dustLayers;
+    BOOL _loadingAtmosphereStarted;
 }
 
 #pragma mark - 生命周期
@@ -147,6 +150,7 @@ typedef struct {
     [self startStage1Assembly];
 
     [self startLoadingBreath];
+    [self startLoadingAtmosphere];
 }
 
 /// 阶段 1 字标组装：0.60s 先铺一条 1px 细线（宽 0→字标宽，easeOutQuint 420ms），
@@ -362,9 +366,10 @@ typedef struct {
     _titleLabel.textAlignment = NSTextAlignmentCenter;
     _titleLabel.userInteractionEnabled = NO;
     _titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _titleLabel.font = [self titleFont];
     _titleLabel.attributedText = [self titleAttributedText];
-    // 胶囊白字在亮色背景帧上对比不足：压一层很淡的黑投影，与欢迎语同一套做法，不洗白玻璃
-    _titleLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+    // 深色烟熏/系统玻璃上白字：压一点黑投影提升可读性
+    _titleLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45];
     _titleLabel.shadowOffset = CGSizeMake(0, 1);
     _titleLabel.alpha = 0;
     [_capsule addSubview:_titleLabel];
@@ -398,14 +403,7 @@ typedef struct {
     // R32：兜底 tap 已上移到窗口级（见 CLNLaunchPresenter），控制器视图不再挂手势。
 
     _wordmarkBig = [[CLNGlassTextView alloc] initWithText:@"" font:[UIFont systemFontOfSize:12]];
-    // R39：左上角标不再用液态玻璃，改成干净的暖白衬线字 + 很淡投影，更克制耐看。
-    _wordmarkSmall = [[UILabel alloc] initWithFrame:CGRectZero];
-    _wordmarkSmall.numberOfLines = 1;
-    _wordmarkSmall.textAlignment = NSTextAlignmentLeft;
-    _wordmarkSmall.userInteractionEnabled = NO;
-    _wordmarkSmall.textColor = [_cfg.clnWarmWhite colorWithAlphaComponent:0.96];
-    _wordmarkSmall.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.42];
-    _wordmarkSmall.shadowOffset = CGSizeMake(0, 1);
+    _wordmarkSmall = [[CLNGlassTextView alloc] initWithText:@"" font:[UIFont systemFontOfSize:12]];
     _wordmarkSmall.alpha = 0;
     [self.view addSubview:_wordmarkSmall];
     [self.view addSubview:_wordmarkBig];
@@ -523,11 +521,7 @@ typedef struct {
 
     CGFloat smallFontSize = MIN(MAX(_cfg.wordmarkFontRatio * height, _cfg.wordmarkFontMin), _cfg.wordmarkFontMax);
     UIFont *smallFont = [self wordmarkFontOfSize:smallFontSize];
-    CGRect smallInk = [_cfg.wordmark boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)
-                                                 options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
-                                              attributes:@{ NSFontAttributeName: smallFont }
-                                                 context:nil];
-    CGSize smallSize = CGSizeMake(ceil(smallInk.size.width), ceil(smallInk.size.height));
+    CGSize smallSize = [CLNGlassTextView inkSizeForText:_cfg.wordmark font:smallFont];
     _frames.wordmarkSmall = CGRectMake(MAX(_cfg.wordmarkLeftRatio * width, safe.left + 4),
                                       MAX(_cfg.wordmarkTopRatio * height, safe.top + 4),
                                       smallSize.width, smallSize.height);
@@ -604,8 +598,7 @@ typedef struct {
     _videoView.frame = self.view.bounds;
 
     [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkBigFontSize]];
-    _wordmarkSmall.font = [self wordmarkFontOfSize:frames.wordmarkSmallFontSize];
-    _wordmarkSmall.text = _cfg.wordmark;
+    [_wordmarkSmall setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkSmallFontSize]];
     _wordmarkSmall.frame = frames.wordmarkSmall;
 
     CGFloat welcomeSize = MIN(MAX(_cfg.welcomeFontRatio * height, _cfg.welcomeFontMin), _cfg.welcomeFontMax);
@@ -624,6 +617,9 @@ typedef struct {
 
     switch (_phase) {
         case CLNPhaseLoading: {
+            _assemblyLine.hidden = NO;
+            _assemblyLine.alpha = 1;
+            _headView.hidden = NO;
             _wordmarkBig.hidden = NO;
             _wordmarkBig.transform = CGAffineTransformIdentity;
             _wordmarkBig.frame = frames.wordmarkBig;
@@ -645,10 +641,13 @@ typedef struct {
             // 展开/收场动画正在跑，这里绝对不能碰 capsule 的 frame、transform、cornerRadius：
             // 任何一次 layout 都会把动画打断或直接弹回胶囊尺寸。
             _wordmarkBig.hidden = YES;
+            _assemblyLine.hidden = YES;
             break;
         }
         case CLNPhaseVideo: {
             _wordmarkBig.hidden = YES;
+            _assemblyLine.hidden = YES;
+            _headView.hidden = YES;
             _wordmarkSmall.alpha = 1;
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.capsule;
@@ -698,8 +697,20 @@ typedef struct {
 - (void)animateProgressBar {
     CGFloat barWidth = _frames.bar.size.width;
     if (barWidth <= 0) { return; }
+    _fillView.layer.removeAllAnimations();
+    _headView.layer.removeAllAnimations();
+    // R40：显式从 0 起步；之前 fillView 初始 frame 是 0 宽且可能被布局/外部进度干扰，肉眼像“条不动”。
+    CGRect startFill = _fillView.frame;
+    startFill.origin = CGPointZero;
+    startFill.size = CGSizeMake(0.0, _frames.bar.size.height);
+    _fillView.frame = startFill;
+    _headView.center = CGPointMake(0.0, _frames.bar.size.height * 0.5);
+    _headView.alpha = 0.0;
+    _headView.hidden = NO;
+
     CGFloat split = MAX(0.1, MIN(0.9, _cfg.clnBarAccelerateEnd));
-    NSTimeInterval total = MAX(_cfg.clnStage1Duration - _cfg.clnBarAppearDelay, 0.3);
+    NSTimeInterval appear = MAX(_cfg.clnBarAppearDelay, 0.05);
+    NSTimeInterval total = MAX(_cfg.clnStage1Duration - appear - 0.12, 0.4);
     NSTimeInterval t1 = total * split;
     NSTimeInterval t2 = total * (1 - split);
     __weak typeof(self) weakSelf = self;
@@ -709,15 +720,119 @@ typedef struct {
         CGRect fill = self->_fillView.frame;
         fill.size.width = w;
         self->_fillView.frame = fill;
-        self->_headView.center = CGPointMake(w, self->_headView.center.y);
+        self->_headView.center = CGPointMake(w, self->_frames.bar.size.height * 0.5);
     };
-    [UIView animateWithDuration:t1 delay:_cfg.clnBarAppearDelay options:UIViewAnimationOptionCurveLinear animations:^{
+    [UIView animateWithDuration:0.28 delay:appear options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self->_headView.alpha = 1.0;
+    } completion:nil];
+    [UIView animateWithDuration:t1 delay:appear options:UIViewAnimationOptionCurveLinear animations:^{
         place(split * barWidth);
     } completion:^(BOOL finished) {
         [UIView animateWithDuration:t2 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
             place(barWidth);
         } completion:nil];
     }];
+}
+
+/// R40：加载段氛围——背景缓慢推近、漂浮微光尘埃、字标高光扫过，让首屏不再是一张死图。
+- (void)startLoadingAtmosphere {
+    if (_loadingAtmosphereStarted) { return; }
+    _loadingAtmosphereStarted = YES;
+
+    // 1) 模糊底图缓慢推近（Ken Burns），给加载页一点呼吸和纵深
+    if (_backdropView) {
+        _backdropView.transform = CGAffineTransformIdentity;
+        [UIView animateWithDuration:5.2 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+            self->_backdropView.transform = CGAffineTransformMakeScale(1.075, 1.075);
+        } completion:nil];
+    }
+
+    // 2) 漂浮微光粒子：14 枚小光点从下往上缓慢飘，带轻微横向摆动与呼吸淡入淡出
+    if (!_dustHost) {
+        _dustHost = [[UIView alloc] initWithFrame:self.view.bounds];
+        _dustHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _dustHost.userInteractionEnabled = NO;
+        _dustHost.backgroundColor = UIColor.clearColor;
+        UIView *below = _wordmarkSmall ?: _wordmarkBig;
+        if (below && below.superview) { [below.superview insertSubview:_dustHost belowSubview:below]; }
+        else { [self.view addSubview:_dustHost]; }
+        _dustLayers = [NSMutableArray array];
+        uint32_t seed = 0x51A7u;
+        for (NSInteger i = 0; i < 14; i++) {
+            seed = seed * 1664525u + 1013904223u;
+            CGFloat rx = (CGFloat)((seed >> 8) & 0xFFFF) / 65535.0f;
+            seed = seed * 1664525u + 1013904223u;
+            CGFloat ry = (CGFloat)((seed >> 8) & 0xFFFF) / 65535.0f;
+            seed = seed * 1664525u + 1013904223u;
+            CGFloat rs = (CGFloat)((seed >> 8) & 0xFFFF) / 65535.0f;
+            CGFloat size = 2.0 + rs * 4.0;
+            CALayer *dot = [CALayer layer];
+            dot.bounds = CGRectMake(0, 0, size, size);
+            dot.cornerRadius = size * 0.5;
+            dot.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
+            dot.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.8].CGColor;
+            dot.shadowOpacity = 0.9;
+            dot.shadowRadius = size * 1.4;
+            dot.shadowOffset = CGSizeZero;
+            dot.opacity = 0.0;
+            CGPoint start = CGPointMake(rx * _dustHost.bounds.size.width,
+                                        _dustHost.bounds.size.height * (0.42 + ry * 0.55));
+            dot.position = start;
+            [_dustHost.layer addSublayer:dot];
+            [_dustLayers addObject:dot];
+
+            CFTimeInterval now = CACurrentMediaTime();
+            CFTimeInterval dur = 4.2 + rs * 3.2;
+            CFTimeInterval delay = (CGFloat)i * 0.23 + rx * 0.8;
+            CABasicAnimation *rise = [CABasicAnimation animationWithKeyPath:@"position.y"];
+            rise.fromValue = @(start.y);
+            rise.toValue = @(start.y - 70.0 - ry * 130.0);
+            rise.duration = dur;
+            rise.beginTime = now + delay;
+            rise.fillMode = kCAFillModeBackwards;
+            rise.repeatCount = HUGE_VALF;
+            rise.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+
+            CABasicAnimation *sway = [CABasicAnimation animationWithKeyPath:@"position.x"];
+            sway.fromValue = @(start.x);
+            sway.toValue = @(start.x + ((i % 2 == 0) ? 1.0 : -1.0) * (8.0 + rx * 18.0));
+            sway.duration = dur * 0.55;
+            sway.beginTime = now + delay;
+            sway.fillMode = kCAFillModeBackwards;
+            sway.autoreverses = YES;
+            sway.repeatCount = HUGE_VALF;
+            sway.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+
+            CAAnimationGroup *grp = [CAAnimationGroup animation];
+            grp.animations = @[rise, sway];
+            grp.duration = dur;
+            grp.beginTime = now + delay;
+            grp.fillMode = kCAFillModeBackwards;
+            grp.repeatCount = HUGE_VALF;
+            [dot addAnimation:grp forKey:@"clnDust"];
+
+            CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            fade.fromValue = @0.0;
+            fade.toValue = @(0.22 + rs * 0.45);
+            fade.duration = dur * 0.28;
+            fade.beginTime = now + delay;
+            fade.fillMode = kCAFillModeBackwards;
+            fade.autoreverses = YES;
+            fade.repeatCount = HUGE_VALF;
+            fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [dot addAnimation:fade forKey:@"clnDustFade"];
+        }
+    }
+
+    // 3) 大字标长出后扫一道液态高光（不抢字标组装）
+    NSInteger token = _teardownToken;
+    NSTimeInterval sheenAt = _cfg.clnBarAppearDelay + _cfg.clnLineGrowDuration + _cfg.clnWordmarkGrowDuration + 0.12;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(sheenAt * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || token != self->_teardownToken || self->_phase != CLNPhaseLoading) { return; }
+        [self->_wordmarkBig playSheen];
+    });
 }
 
 #pragma mark - 进入视频页：画面对焦，字标飞向左上角，细条收成胶囊
@@ -731,6 +846,22 @@ typedef struct {
     if (_laidOutSize.width <= 0) { [self.view layoutIfNeeded]; }
     _phase = CLNPhaseVideo;
     self.view.transform = CGAffineTransformIdentity;
+    // R40：加载段那条 1px 细线只属于加载页；进入视频页必须收掉，否则会横在画面中央。
+    if (_assemblyLine && !_assemblyLine.hidden) {
+        UIView *line = _assemblyLine;
+        [UIView animateWithDuration:0.22 animations:^{ line.alpha = 0; } completion:^(BOOL finished) {
+            line.hidden = YES;
+            line.alpha = 1;
+        }];
+    }
+    _headView.hidden = YES;
+    if (_dustHost && !_dustHost.hidden) {
+        UIView *dust = _dustHost;
+        [UIView animateWithDuration:0.35 animations:^{ dust.alpha = 0; } completion:^(BOOL finished) {
+            dust.hidden = YES;
+            dust.alpha = 1;
+        }];
+    }
     // 根因 C：进入视频页立刻开胶囊交互，不等 morph 动画 completion；applyFrames Video 分支再补一次。
     _capsule.userInteractionEnabled = YES;
     [self refreshDiag];
@@ -824,7 +955,7 @@ typedef struct {
         layer.transform = CATransform3DMakeScale(scale, scale, 1);
         self->_wordmarkBig.hidden = YES;
         self->_wordmarkSmall.alpha = 1;
-        self->_wordmarkSmall.transform = CGAffineTransformIdentity;
+        if (self->_cfg.wordmarkSheenEnabled) { [self->_wordmarkSmall playSheen]; }
     }];
     [layer addAnimation:group forKey:@"clnFly"];
     [CATransaction commit];
@@ -863,14 +994,17 @@ typedef struct {
 
 - (void)morphCapsule {
     CGRect to = _frames.capsule;
+    // R40：文字先按最终胶囊槽位摆好（此前仍沿用加载细条 7pt 的 frame，sizeToFit 后跑到胶囊外/被挤没，
+    // 表现就是“按钮里没有启动游戏四个字”）。动画期间关掉 autoresizing，避免随 bounds 缩放跑位。
+    _titleLabel.frame = CGRectMake(0, 0, to.size.width, to.size.height);
     if (_cfg.staggeredTextEnabled) {
-        // 逐字浮现：错开 clnCharStagger（默认 45ms/字），遮罩扫光实现，零 dispatch_after
         [self revealCharactersInLabel:_titleLabel
                                  text:_cfg.launchTitle
                            attributes:@{ NSKernAttributeName: @(_cfg.capsuleTitleTracking) }
                                  step:_cfg.clnCharStagger
                                  fade:0.3
                                 delay:0.22];
+        _titleLabel.autoresizingMask = UIViewAutoresizingNone;
     }
     __weak typeof(self) weakSelf = self;
     // 细条收拢变胶囊：bounds / center / cornerRadius 一次连续插值，easeOut 无回弹；藏掉边缘细节层。
@@ -888,7 +1022,9 @@ typedef struct {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
         [self->_capsule endMorph];
-        // 交互已在进入视频页时打开；这里仅补触觉准备与光晕
+        self->_titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self->_titleLabel.frame = self->_capsule.bounds;
+        self->_titleLabel.alpha = 1;
         [self->_lightHaptic prepare];
         [self->_softHaptic prepare];
         [self startHalo];
@@ -1192,6 +1328,8 @@ typedef struct {
     _fallbackArmed = NO;
     [self stopDropProbe];
     if (_assemblyMask) { _wordmarkBig.layer.mask = nil; _assemblyMask = nil; }
+    for (CALayer *d in _dustLayers) { [d removeAllAnimations]; [d removeFromSuperlayer]; }
+    [_dustLayers removeAllObjects];
     [_haloLayer removeAnimationForKey:@"breathing"];
     [self stopLoadingBreath];
     [_videoView stop];

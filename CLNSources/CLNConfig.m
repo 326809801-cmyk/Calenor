@@ -46,7 +46,7 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _wordmarkFontFile = @"CalenorSerif-Black.ttf";
         _labelFontFile = @"CalenorLabel-SemiBold.otf";
 
-        _videoAnchorY = 0;
+        _videoAnchorY = 0.5;
         _videoIsMuted = NO;
         _videoVolume = 0.55;   // 有声音，但不炸耳朵
         _videoFallbackTapDelay = 6.0;
@@ -56,7 +56,7 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _useSystemGlass = YES;
 #endif
 
-        _wordmarkFontRatio = 0.108;
+        _wordmarkFontRatio = 0.104;
         _wordmarkFontMin = 26;
         _wordmarkFontMax = 120;
         _wordmarkLeftRatio = 0.034;
@@ -88,9 +88,9 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _loadingWordmarkFontRatio = 0.185;
         _loadingWordmarkFontMax = 240;
         _loadingWordmarkCenterYRatio = 0.46;
-        _loadingBarWidthRatio = 0.485;
-        _loadingBarHeight = 7;
-        _loadingBarCenterYRatio = 0.60;
+        _loadingBarWidthRatio = 0.52;
+        _loadingBarHeight = 8;
+        _loadingBarCenterYRatio = 0.62;
 
         _focusPullDuration = 0.7;
         _wordmarkFlyDuration = 0.68;   // 阶段 2：字标飞角标 620ms，cubic-bezier(0.333,1,0.667,1)
@@ -130,13 +130,13 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _clnFullscreenFallbackControl = YES;
 
         // —— R32C 动效时间轴 ——
-        _clnStage1Duration = 2.4;               // 阶段 1 总时长 2.0~3.0
+        _clnStage1Duration = 3.6;               // 阶段 1 总时长 2.0~3.0
         _clnGlowBloomDuration = 0.8;
         _clnGlowBloomPeak = 0.18;
         _clnLineGrowDuration = 0.48;
         _clnWordmarkGrowDuration = 0.66;
-        _clnBarAppearDelay = 1.05;
-        _clnBarAccelerateEnd = 0.55;
+        _clnBarAppearDelay = 0.50;
+        _clnBarAccelerateEnd = 0.58;
         _clnStage1SettleScale = 0.985;
         _clnStage1SettleDuration = 0.12;
         _clnCharStagger = 0.032;
@@ -222,8 +222,8 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
     if (_launchWindowTimeoutSeconds < 5.0) { _launchWindowTimeoutSeconds = 20.0; }
     if (_revealSweepPeakAlpha < 0.0) { _revealSweepPeakAlpha = 0.0; }
     if (_revealSweepPeakAlpha > 0.18) { _revealSweepPeakAlpha = 0.18; }
-    if (_clnStage1Duration < 2.0) { _clnStage1Duration = 2.4; }
-    if (_clnStage1Duration > 3.0) { _clnStage1Duration = 3.0; }
+    if (_clnStage1Duration < 2.0) { _clnStage1Duration = 3.6; }
+    if (_clnStage1Duration > 4.4) { _clnStage1Duration = 4.4; }
     if (_clnDropFrameInterval <= 0.0) { _clnDropFrameInterval = 1.5 / 60.0; }
 }
 

@@ -1,25 +1,25 @@
 #import "CLNGlassView.h"
+#import "CLNGlassBridge.h"
 
-/// R39：轻量自绘液态玻璃。
-/// 旧实现每个胶囊/全屏铺开都创建 UIVisualEffectView（系统玻璃 / UIBlurEffect）+ 多层 CAShapeLayer，
-/// 在 4K 视频上全屏放大时模糊链路开销很大，而且部分系统版本上系统玻璃会退化成灰白板，不像液态玻璃。
-/// 现在只用几层静态 CAGradientLayer / CAShapeLayer：
-///   · 烟熏半透明底（上亮下暗）——背景透出来但文字有对比度
-///   · 左上斜向高光 + 顶部内反射 + 底部回光
-///   · 亮边渐变描边（上亮、中淡、下回亮）+ 柔和投影
-/// 全屏铺开时只改 transform 与一组渐变色，不重建路径、不做实时模糊。
+/// R40：双路液态玻璃。
+/// · iOS 26+：走系统 UIGlassEffect（clear 档），真实折射/高光；自绘层只补一圈很淡的边光和投影；
+/// · 低版本：系统 UltraThin 磨砂模糊 + 极薄染色 + 斜向高光/亮边/投影，模拟“很通透的磨砂玻璃”。
+/// 全屏铺开时：系统玻璃保持单次全屏模糊（只动 transform，不逐帧重算）；
+/// 低版本改用静态半透明玻璃纱（关闭全屏 UIVisualEffectView），避免全屏实时模糊的高开销。
 @interface CLNGlassView ()
 @property (nonatomic, readwrite, strong) UIView *contentView;
 @end
 
 @implementation CLNGlassView {
-    CAGradientLayer *_baseLayer;
+    UIVisualEffectView *_effectView;
+    UIView *_tintView;
+    CAGradientLayer *_fallbackVeil;
     CAGradientLayer *_sheenLayer;
     CAGradientLayer *_glintLayer;
     CAGradientLayer *_rimGradientLayer;
     CAShapeLayer *_rimShapeLayer;
     CALayer *_shadowLayer;
-    UIView *_tintView;
+    BOOL _usesSystemGlass;
     BOOL _morphing;
     BOOL _expanded;
 }
@@ -27,12 +27,16 @@
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _glassStrength = 1.0;
-        _tintAlpha = 0.0;
+        _tintAlpha = 0.08;
+
+        UIVisualEffect *systemGlass = CLNSystemGlassEnabled ? CLNMakeSystemGlassEffect(YES) : nil;
+        _usesSystemGlass = systemGlass != nil;
+        UIVisualEffect *effect = systemGlass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
 
         _shadowLayer = [CALayer layer];
         _shadowLayer.backgroundColor = UIColor.clearColor.CGColor;
         _shadowLayer.shadowColor = UIColor.blackColor.CGColor;
-        _shadowLayer.shadowOpacity = 0.34;
+        _shadowLayer.shadowOpacity = 0.32;
         _shadowLayer.shadowRadius = 16;
         _shadowLayer.shadowOffset = CGSizeMake(0, 8);
         [self.layer addSublayer:_shadowLayer];
@@ -43,21 +47,35 @@
         _contentView.userInteractionEnabled = NO;
         [self addSubview:_contentView];
 
-        _baseLayer = [CAGradientLayer layer];
-        _baseLayer.startPoint = CGPointMake(0.5, 0.0);
-        _baseLayer.endPoint = CGPointMake(0.5, 1.0);
-        _baseLayer.locations = @[@0, @0.48, @1];
-        [_contentView.layer addSublayer:_baseLayer];
+        _effectView = [[UIVisualEffectView alloc] initWithEffect:effect];
+        _effectView.frame = _contentView.bounds;
+        _effectView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _effectView.userInteractionEnabled = NO;
+        // 低版本：磨砂调薄一点，保持通透；再叠很薄的染色与高光，而不是一块灰板。
+        _effectView.alpha = _usesSystemGlass ? 1.0 : 0.78;
+        [_contentView addSubview:_effectView];
+
+        _fallbackVeil = [CAGradientLayer layer];
+        _fallbackVeil.startPoint = CGPointMake(0.5, 0.0);
+        _fallbackVeil.endPoint = CGPointMake(0.5, 1.0);
+        _fallbackVeil.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.40].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.20].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor
+        ];
+        _fallbackVeil.hidden = YES;
+        [_contentView.layer addSublayer:_fallbackVeil];
 
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
+        _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
-        _tintView.backgroundColor = UIColor.clearColor;
+        _tintView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:_tintAlpha];
         [_contentView addSubview:_tintView];
 
-        // 左上角斜向高光：像玻璃表面的一层柔光
+        // 左上斜向高光：玻璃表面的柔光
         _sheenLayer = [CAGradientLayer layer];
         _sheenLayer.startPoint = CGPointMake(0.0, 0.0);
-        _sheenLayer.endPoint = CGPointMake(0.80, 1.0);
+        _sheenLayer.endPoint = CGPointMake(0.82, 1.0);
         _sheenLayer.colors = @[
             (id)[UIColor colorWithWhite:1.0 alpha:0.30].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
@@ -66,16 +84,16 @@
         _sheenLayer.locations = @[@0, @0.28, @0.62];
         [_contentView.layer addSublayer:_sheenLayer];
 
-        // 左上一点聚光
+        // 左上聚光
         _glintLayer = [CAGradientLayer layer];
         _glintLayer.type = kCAGradientLayerRadial;
         _glintLayer.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.26].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.24].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
         ];
         [_contentView.layer addSublayer:_glintLayer];
 
-        // 亮边：上亮、中间几乎消失、下缘回亮
+        // 亮边：上亮、中间淡、下缘回亮
         _rimShapeLayer = [CAShapeLayer layer];
         _rimShapeLayer.fillColor = nil;
         _rimShapeLayer.strokeColor = UIColor.whiteColor.CGColor;
@@ -83,41 +101,39 @@
 
         _rimGradientLayer = [CAGradientLayer layer];
         _rimGradientLayer.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.86].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.40].CGColor
+            (id)[UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.68 : 0.86].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.08].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.26 : 0.40].CGColor
         ];
         _rimGradientLayer.locations = @[@0, @0.52, @1];
         _rimGradientLayer.startPoint = CGPointMake(0.5, 0);
         _rimGradientLayer.endPoint = CGPointMake(0.5, 1);
         _rimGradientLayer.mask = _rimShapeLayer;
         [_contentView.layer addSublayer:_rimGradientLayer];
-
-        [self applyGlassPalette];
     }
     return self;
 }
 
 - (void)applyGlassPalette {
-    CGFloat strength = MAX(0.30, MIN(1.0, _glassStrength > 0 ? _glassStrength : 1.0));
     if (_expanded) {
-        // 铺开状态：一层明亮、通透的暖白玻璃纱，不压黑游戏画面
-        _baseLayer.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.34 * strength].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.16 * strength].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.08 * strength].CGColor
-        ];
-        _sheenLayer.opacity = 0.55f;
-        _glintLayer.opacity = 0.65f;
+        if (_usesSystemGlass) {
+            // iOS 26 系统玻璃自己铺满全屏；不盖厚白纱，保持清透
+            _fallbackVeil.hidden = YES;
+            _effectView.alpha = 1.0;
+            _sheenLayer.opacity = 0.25f;
+            _glintLayer.opacity = 0.25f;
+        } else {
+            // 低版本：全屏铺开改用静态玻璃纱，关闭全屏实时模糊，避免高开销
+            _fallbackVeil.hidden = NO;
+            _effectView.alpha = 0.0;
+            _sheenLayer.opacity = 0.55f;
+            _glintLayer.opacity = 0.55f;
+        }
     } else {
-        // 胶囊状态：烟熏玻璃，背景透出来，白字清晰
-        _baseLayer.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.22 * strength].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.18 * strength].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.34 * strength].CGColor
-        ];
-        _sheenLayer.opacity = 1.0f;
-        _glintLayer.opacity = 1.0f;
+        _fallbackVeil.hidden = YES;
+        _effectView.alpha = _usesSystemGlass ? 1.0 : (0.55 + 0.35 * MAX(0.0, MIN(1.0, _glassStrength > 0 ? _glassStrength : 1.0)));
+        _sheenLayer.opacity = _usesSystemGlass ? 0.55f : 0.95f;
+        _glintLayer.opacity = _usesSystemGlass ? 0.55f : 0.95f;
     }
     _tintView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:_tintAlpha];
 }
@@ -158,7 +174,7 @@
     _morphing = NO;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _shadowLayer.shadowOpacity = _expanded ? 0 : 0.34;
+    _shadowLayer.shadowOpacity = _expanded ? 0 : 0.32;
     _rimGradientLayer.opacity = _expanded ? 0 : 1;
     [CATransaction commit];
     [self setNeedsLayout];
@@ -186,9 +202,10 @@
     [super layoutSubviews];
     CGRect bounds = self.bounds;
     _contentView.frame = bounds;
+    _effectView.frame = bounds;
     _shadowLayer.frame = bounds;
-    _baseLayer.frame = bounds;
     _tintView.frame = bounds;
+    _fallbackVeil.frame = bounds;
     _sheenLayer.frame = bounds;
     _glintLayer.frame = bounds;
     _glintLayer.startPoint = CGPointMake(0.18, 0.10);
