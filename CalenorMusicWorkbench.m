@@ -474,7 +474,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R44·REVIEW";
+        fpLabel.text = @"R45·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -3906,14 +3906,20 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     UIButton *back = [UIButton buttonWithType:UIButtonTypeCustom];
     // R26 A8：窄屏二级页返回键同样统一到右上角（与宽屏设置页、控制台一致）。
     CGFloat hostW = host.bounds.size.width > 1.0 ? host.bounds.size.width : 480.0;
-    back.frame = CGRectMake(hostW - 54.0, 6.0, 44.0, 38.0);
+    // R45：与音乐面板/控制台返回键统一：18pt semibold chevron.left + accentColor + 无底无胶囊，右上角居中。
+    back.frame = CGRectMake(hostW - 48.0, 4.0, 40.0, 40.0);
     back.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-    [back setImage:[UIImage systemImageNamed:@"chevron.left"] forState:UIControlStateNormal];
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18.0
+                                                                                         weight:UIImageSymbolWeightSemibold];
+        [back setImage:[UIImage systemImageNamed:@"chevron.left" withConfiguration:cfg] forState:UIControlStateNormal];
+    } else {
+        [back setImage:[UIImage systemImageNamed:@"chevron.left"] forState:UIControlStateNormal];
+    }
     back.accessibilityLabel = @"返回";
-    back.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-    [back setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    back.backgroundColor = UIColor.clearColor;
     back.tintColor = [[CalenorTheme shared] accentColor];
-    back.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    back.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
     [back addTarget:self action:@selector(settingsBack) forControlEvents:UIControlEventTouchUpInside];
     [host addSubview:back];
     return back;
