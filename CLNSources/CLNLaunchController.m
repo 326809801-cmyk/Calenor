@@ -93,6 +93,7 @@ typedef struct {
     UIView *_dustHost;                    // R40：加载段漂浮微光粒子容器
     NSMutableArray<CALayer *> *_dustLayers;
     BOOL _loadingAtmosphereStarted;
+    CAGradientLayer *_exitBloomLayer;     // R41：启动瞬间从按钮扩散的柔光
 }
 
 #pragma mark - 生命周期
@@ -1355,10 +1356,10 @@ typedef struct {
     [self runRippleAtPoint:CGPointMake(CGRectGetMidX(_capsule.frame), CGRectGetMidY(_capsule.frame))];
     [self runFlash];
 
-    // 1.10s 角标缩成一点淡出（400ms）；用 dispatch_after 触发，不挂在铺开动画 completion 上
+    // 角标在铺开中段缩成一点淡出：让视线自然从左上收回到屏幕中央
     NSInteger shrinkToken = _teardownToken;
     __weak typeof(self) shrinkWeak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.72 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.48 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         __strong typeof(shrinkWeak) self = shrinkWeak;
         if (!self || shrinkToken != self->_teardownToken) { return; }
@@ -1394,27 +1395,77 @@ typedef struct {
         if (!self) { return; }
         self->_capsule.transform = CGAffineTransformIdentity;
         self->_capsule.cornerRadius = 44;
+        // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感
+        self->_videoView.transform = CGAffineTransformMakeScale(1.045, 1.045);
     } completion:^(BOOL finished) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
         [self->_capsule endMorph];
-        // 铺开完成后叠一道从左到右的淡白扫光，扫完再退场到游戏
-        [self runRevealSweepWithCompletion:^{
-            if (self->_cfg.revealCollapseToLine) {
-                [self collapseToLine];
-            } else {
-                [UIView animateWithDuration:self->_cfg.revealFadeDuration delay:self->_cfg.revealHold
-                                    options:UIViewAnimationOptionCurveEaseInOut animations:^{
-                    self.view.alpha = 0;
-                } completion:^(BOOL done) {
-                    [self finish];
-                }];
-            }
+        // 阶段 3 高潮：镜面铺满 + 中央玻璃字标重现 + 扫光同步推进，再收成光缝退场
+        [self runRevealSweepWithCompletion:nil];
+        [self runExitWordmarkWithCompletion:^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) { return; }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) self3 = weakSelf;
+                if (!self3 || self3->_phase != CLNPhaseRevealing) { return; }
+                if (self3->_cfg.revealCollapseToLine) {
+                    [self3 collapseToLine];
+                } else {
+                    [UIView animateWithDuration:self3->_cfg.revealFadeDuration delay:self3->_cfg.revealHold
+                                        options:UIViewAnimationOptionCurveEaseInOut animations:^{
+                        self3.view.alpha = 0;
+                    } completion:^(BOOL done) {
+                        [self3 finish];
+                    }];
+                }
+            });
         }];
     }];
 }
 
-/// 阶段 3：触点涟漪——一圈极淡白环从触点扩散到屏宽，opacity 0.22→0，easeOutCubic。
+/// 阶段 3 高潮：中央玻璃字标重现——淡入、轻扫高光、再缓缓放大淡出，像一场小小的开幕。
+- (void)runExitWordmarkWithCompletion:(void (^_Nullable)(void))completion {
+    if (!_wordmarkBig) { if (completion) { completion(); } return; }
+    CALayer *layer = _wordmarkBig.layer;
+    [layer removeAllAnimations];
+    _wordmarkBig.alpha = 0;
+    _wordmarkBig.hidden = NO;
+    _wordmarkBig.transform = CGAffineTransformMakeScale(0.90, 0.90);
+    [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:_frames.wordmarkBigFontSize]];
+    _wordmarkBig.frame = _frames.wordmarkBig;
+    NSInteger token = _teardownToken;
+    __weak typeof(self) weakSelf = self;
+    [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        self->_wordmarkBig.alpha = 1.0;
+        self->_wordmarkBig.transform = CGAffineTransformIdentity;
+    } completion:^(BOOL finished) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || token != self->_teardownToken) { return; }
+        if (self->_cfg.wordmarkSheenEnabled) { [self->_wordmarkBig playSheen]; }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2 || token != self2->_teardownToken) { return; }
+            [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+                self2->_wordmarkBig.alpha = 0.0;
+                self2->_wordmarkBig.transform = CGAffineTransformMakeScale(1.06, 1.06);
+            } completion:^(BOOL done) {
+                __strong typeof(weakSelf) self3 = weakSelf;
+                if (!self3 || token != self3->_teardownToken) { return; }
+                self3->_wordmarkBig.hidden = YES;
+                self3->_wordmarkBig.alpha = 1.0;
+                self3->_wordmarkBig.transform = CGAffineTransformIdentity;
+                if (completion) { completion(); }
+            }];
+        });
+    }];
+}
+
+/// 阶段 3：触点涟漪——一圈极淡白环从触点扩散到屏宽 ＋ 按钮位置向外绽放柔光，opacity 0.34→0。
 - (void)runRippleAtPoint:(CGPoint)point {
     if (!_rippleView) {
         _rippleView = [[UIView alloc] initWithFrame:self.view.bounds];
@@ -1426,34 +1477,74 @@ typedef struct {
 
     CGRect bounds = self.view.bounds;
     CGFloat maxR = MAX(bounds.size.width, bounds.size.height);
-    CAShapeLayer *ring = [CAShapeLayer layer];
-    ring.fillColor = nil;
-    ring.strokeColor = [_cfg.clnWarmWhite colorWithAlphaComponent:_cfg.clnRipplePeakAlpha].CGColor;
-    ring.lineWidth = 1.5;
-    UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:point radius:maxR
-                                                   startAngle:0 endAngle:(M_PI * 2) clockwise:YES];
-    ring.path = path.CGPath;
-    ring.transform = CATransform3DMakeScale(0.02, 0.02, 1);
-    [_rippleView.layer addSublayer:ring];
+    // 1) 按钮位置的径向柔光：像玻璃被点亮的一瞬
+    if (!_exitBloomLayer) {
+        _exitBloomLayer = [CAGradientLayer layer];
+        _exitBloomLayer.type = kCAGradientLayerRadial;
+        _exitBloomLayer.colors = @[
+            (id)[_cfg.clnWarmWhite colorWithAlphaComponent:0.58].CGColor,
+            (id)[_cfg.clnWarmWhite colorWithAlphaComponent:0.18].CGColor,
+            (id)[_cfg.clnWarmWhite colorWithAlphaComponent:0.0].CGColor
+        ];
+        _exitBloomLayer.locations = @[@0, @0.38, @1];
+        [_rippleView.layer addSublayer:_exitBloomLayer];
+    }
+    _exitBloomLayer.hidden = NO;
+    _exitBloomLayer.bounds = CGRectMake(0, 0, maxR * 2.2, maxR * 2.2);
+    _exitBloomLayer.position = point;
+    _exitBloomLayer.transform = CATransform3DMakeScale(0.04, 0.04, 1);
+    _exitBloomLayer.opacity = 0;
+    CABasicAnimation *bloomScale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    bloomScale.fromValue = @0.04;
+    bloomScale.toValue = @1.0;
+    CABasicAnimation *bloomFade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    bloomFade.fromValue = @0.0;
+    bloomFade.toValue = @1.0;
+    bloomFade.duration = 0.35;
+    bloomFade.autoreverses = YES;
+    bloomFade.fillMode = kCAFillModeForwards;
+    bloomFade.removedOnCompletion = NO;
+    CAAnimationGroup *bloomGrp = [CAAnimationGroup animation];
+    bloomGrp.animations = @[bloomScale, bloomFade];
+    bloomGrp.duration = 0.95;
+    bloomGrp.fillMode = kCAFillModeForwards;
+    bloomGrp.removedOnCompletion = NO;
+    bloomGrp.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+    [_exitBloomLayer addAnimation:bloomGrp forKey:@"clnExitBloom"];
 
-    CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-    scale.fromValue = @0.02;
-    scale.toValue = @1.0;
-    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    fade.fromValue = @(_cfg.clnRipplePeakAlpha);
-    fade.toValue = @0;
+    // 2) 两圈错开的涟漪环：主环亮、次环稍晚更淡，扩散到屏宽
+    for (NSInteger k = 0; k < 2; k++) {
+        CAShapeLayer *ring = [CAShapeLayer layer];
+        ring.fillColor = nil;
+        CGFloat peak = _cfg.clnRipplePeakAlpha * (k == 0 ? 1.0 : 0.55);
+        ring.strokeColor = [_cfg.clnWarmWhite colorWithAlphaComponent:peak].CGColor;
+        ring.lineWidth = (k == 0 ? 2.2 : 1.2);
+        UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:point radius:maxR
+                                                       startAngle:0 endAngle:(M_PI * 2) clockwise:YES];
+        ring.path = path.CGPath;
+        ring.transform = CATransform3DMakeScale(0.02, 0.02, 1);
+        [_rippleView.layer addSublayer:ring];
 
-    CAAnimationGroup *group = [CAAnimationGroup animation];
-    group.animations = @[scale, fade];
-    group.duration = _cfg.clnRippleDuration;
-    group.fillMode = kCAFillModeForwards;
-    group.removedOnCompletion = NO;
-    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.333 :1.0 :0.68 :1.0];
+        CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        scale.fromValue = @0.02;
+        scale.toValue = @1.0;
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @(peak);
+        fade.toValue = @0;
 
-    [CATransaction begin];
-    [CATransaction setCompletionBlock:^{ [ring removeFromSuperlayer]; }];
-    [ring addAnimation:group forKey:@"clnRipple"];
-    [CATransaction commit];
+        CAAnimationGroup *group = [CAAnimationGroup animation];
+        group.animations = @[scale, fade];
+        group.duration = _cfg.clnRippleDuration * (k == 0 ? 1.0 : 1.18);
+        group.beginTime = CACurrentMediaTime() + (k == 0 ? 0.0 : 0.10);
+        group.fillMode = kCAFillModeBackwards;
+        group.removedOnCompletion = NO;
+        group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+
+        [CATransaction begin];
+        [CATransaction setCompletionBlock:^{ [ring removeFromSuperlayer]; }];
+        [ring addAnimation:group forKey:@"clnRipple"];
+        [CATransaction commit];
+    }
 }
 
 /// 阶段 3：全屏 flash——亮度 +clnFlashBrightness，clnFlashDuration 秒内回 0；只一层。

@@ -102,14 +102,17 @@ static UIWindow *qc_keyWindow(void) {
             } else {
                 w = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
             }
-            w.windowLevel = UIWindowLevelAlert + 50.0;
+            // R40：修复全屏吞触摸——旧实现 rootVC.view 是普通透明 UIView，而容器只负责子视图穿透；
+            // 点到空白处时命中 rootVC.view 本身 → 整个全屏窗口吞掉触摸，悬浮球/控制台/启动页全点不到。
+            // 现在把透传容器直接作为 rootVC.view，空白区域 hitTest 返回 nil，事件落到下层窗口。
+            // 层级降到 Alert+45：低于悬浮球(+50)/控制台(+150)，不再压住其它插件窗。
+            w.windowLevel = UIWindowLevelAlert + 45.0;
             w.backgroundColor = UIColor.clearColor;
             UIViewController *vc = [[UIViewController alloc] init];
-            vc.view.backgroundColor = UIColor.clearColor;
+            vc.view = self.container;
             w.rootViewController = vc;
-            self.container.frame = vc.view.bounds;
+            self.container.frame = w.bounds;
             self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            [vc.view addSubview:self.container];
             w.hidden = NO;   // 不 makeKey：不抢游戏/面板的键盘焦点
             self.ownWindow = w;
     }

@@ -10,6 +10,8 @@
 #import <mach-o/loader.h>
 #import <mach-o/nlist.h>
 #import <mach-o/dyld.h>
+#import <mach/mach.h>
+#import <mach/vm_map.h>
 #import <string.h>
 
 #pragma mark - C 层：主程序探测工具（只读）
@@ -66,8 +68,15 @@ static BOOL qc_in_bounds(uintptr_t addr, uintptr_t imgBase) {
 
 /// 读取 8 字节指针；越界返回 0
 static uint64_t qc_read_u64(uintptr_t addr, uintptr_t imgBase) {
-    if (!qc_in_bounds(addr, imgBase)) return 0;
-    return *(const uint64_t *)addr;
+    if (!qc_in_bounds(addr, imgBase) || (addr & 7ULL) != 0) return 0;
+    // R40：改用 vm_read_overwrite 安全读；旧实现直接解引用硬编码 RTTI 虚表，遇到未映射页
+    // 或版本差异时点一下快捷发言就 SIGSEGV 闪退。
+    uint64_t val = 0;
+    vm_size_t sz = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)addr,
+                                         sizeof(val), (vm_address_t)&val, &sz);
+    if (kr != KERN_SUCCESS || sz != sizeof(val)) return 0;
+    return val;
 }
 
 /// chained fixup / 运行期指针解析：raw 为 0 返回 0；已是运行期指针直接用，
@@ -223,18 +232,21 @@ static QCSendHook qc_send_hook = nil;
     _probed = YES;
     _anchorResults = [NSMutableArray array];
     _candidates = [NSMutableArray array];
+    @try {
+        mach_header_64 *h = qc_exec_header();
+        if (h == NULL) return;
 
-    mach_header_64 *h = qc_exec_header();
-    if (h == NULL) return;
+        uint8_t u[16];
+        _uuidOK = qc_read_uuid(h, u);
+        if (_uuidOK) _uuidActual = qc_uuid_string(u);
 
-    uint8_t u[16];
-    _uuidOK = qc_read_uuid(h, u);
-    if (_uuidOK) _uuidActual = qc_uuid_string(u);
-
-    if (_uuidOK && [_uuidActual isEqualToString:QCExpectedBundleUUID]) {
-        [self verifyAnchors:h slide:qc_slide_of_header(h)];
+        if (_uuidOK && [_uuidActual isEqualToString:QCExpectedBundleUUID]) {
+            [self verifyAnchors:h slide:qc_slide_of_header(h)];
+        }
+        [self collectCandidatesWithHeader:h slide:qc_slide_of_header(h)];
+    } @catch (NSException *e) {
+        NSLog(@"[QuickChat][探针] 异常已拦截：%@", e.reason);
     }
-    [self collectCandidatesWithHeader:h slide:qc_slide_of_header(h)];
 
     NSLog(@"[QuickChat][探针] UUID匹配:%@ 锚点:%lu 候选:%lu",
           _uuidOK && [_uuidActual isEqualToString:QCExpectedBundleUUID] ? @"YES" : @"NO",
@@ -322,8 +334,8 @@ static QCSendHook qc_send_hook = nil;
 
 - (BOOL)sendText:(NSString *)text
          message:(NSString * _Nullable * _Nullable)msgOut {
-    [self probeOnce];
-
+    // R40：发送入口本来就没接入；点一下黑胶囊时旧代码先跑 probeOnce 去读一堆硬编码 RTTI 地址，
+    // 某些版本页不可读直接闪退。这里不再触发探针，只返回明确失败提示（诊断报告仍可单独打开）。
     if (![NSThread isMainThread]) {
         if (msgOut) *msgOut = @"内部错误：发送未在主线程";
         return NO;
