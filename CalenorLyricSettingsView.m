@@ -540,8 +540,6 @@ typedef void (^CalenorLyricValueChange)(float value);
     row.alignment = UIStackViewAlignmentCenter;
     row.distribution = UIStackViewDistributionFill;
     row.spacing = 12;
-    BOOL padLandscape = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad) &&
-                        (UIScreen.mainScreen.bounds.size.width > UIScreen.mainScreen.bounds.size.height);
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:38.0].active = YES;
     [toggle.widthAnchor constraintEqualToConstant:44.0].active = YES;
     [toggle.heightAnchor constraintEqualToConstant:27.0].active = YES;
