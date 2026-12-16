@@ -12,6 +12,7 @@
 #import "CalenorTheme.h"
 #import "CalenorUISfx.h" // -43 R15：Dango 导航/点按/开关/成功音效收口
 #import "CalenorPlaybackStore.h" // -35 B16 心跳/脏帧签名
+#import "CalenorMusicAuth.h" // R34：账号登录态进内容签名
 #import "CalenorMenuPanel.h" // -35 A27① 玻璃轮换刷新
 #import "CalenorConsoleUI.h" // -35 B11 遮罩同步
 #import "CalenorDangoSelfCheck.h" // -36 自检门禁
@@ -1657,12 +1658,24 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     DgScreenState *s = [DgScreenState shared];
     uint64_t h = 1469598103934665603ULL;
     h = [self mix:h v:(uint64_t)s.page];
+    h = [self mix:h v:(uint64_t)(s.opened.pid)];
+    h = [self mix:h v:(uint64_t)(s.lastQuery ? s.lastQuery.hash : 0)];
+    h = [self mix:h v:(uint64_t)(s.artist.aid ? s.artist.aid.hash : (s.artist.name ? s.artist.name.hash : 0))];
+    h = [self mix:h v:(uint64_t)s.hasBackPage];
+    h = [self mix:h v:(uint64_t)s.backPage];
     h = [self mix:h v:[self bits:self.screen.tracks.scrollPos]];
     h = [self mix:h v:[self bits:self.lastAlpha]];
     h = [self mix:h v:(uint64_t)DgSpringActiveCount];
     h = [self mix:h v:(uint64_t)s.coverView];
-    h = [self mix:h v:(uint64_t)self.screen.tracks.filterText.length];
-    h = [self mix:h v:(uint64_t)[DgLibrary shared].playlists.count];
+    h = [self mix:h v:(uint64_t)(self.screen.tracks.filterText ? self.screen.tracks.filterText.hash : 0)];
+    h = [self mix:h v:(uint64_t)self.screen.tracks.filterFocused];
+    h = [self mix:h v:(uint64_t)self.screen.tracks.listRows];
+    h = [self mix:h v:(uint64_t)(self.screen.sidebar.searchText ? self.screen.sidebar.searchText.hash : 0)];
+    h = [self mix:h v:(uint64_t)self.screen.sidebar.searchFocused];
+    h = [self mix:h v:(uint64_t)self.screen.sidebar.menuOpen];
+    h = [self mix:h v:(uint64_t)self.screen.login.visible];
+    h = [self mix:h v:(uint64_t)self.screen.party.codeFocused];
+    h = [self mix:h v:(uint64_t)self.screen.party.proxyFocused];
     h = [self mix:h v:(uint64_t)self.screen.tracks.listRows];
     h = [self mix:h v:[self bits:self.screen.grid.gridPos]]; // -42 R13 E2：网格 _pos/_target 入内容签名，收尾期间签名变化不被 idle 停帧
     h = [self mix:h v:[self bits:self.screen.grid.gridTarget]];
@@ -1670,11 +1683,28 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     h = [self mix:h v:[self bits:DgFontScale]];
     // -43 R14：推荐/榜单计数、加载翻转、变体就绪计数入内容签名（打破暂停↔不请求循环）
     DgLibrary *lib = [DgLibrary shared];
+    h = [self mix:h v:(uint64_t)lib.playlists.count];
+    h = [self mix:h v:(uint64_t)lib.playlistsLoading];
     h = [self mix:h v:(uint64_t)lib.recommend.count];
     h = [self mix:h v:(uint64_t)lib.charts.count];
     h = [self mix:h v:(uint64_t)lib.recommendLoading];
     h = [self mix:h v:(uint64_t)lib.chartsLoading];
+    h = [self mix:h v:(uint64_t)(lib.searchResults ? lib.searchResults.count : 0)];
+    h = [self mix:h v:(uint64_t)lib.searching];
+    h = [self mix:h v:(uint64_t)(lib.searchError ? lib.searchError.hash : 0)];
+    h = [self mix:h v:(uint64_t)(lib.status ? lib.status.hash : 0)];
+    h = [self mix:h v:(uint64_t)lib.liking];
+    h = [self mix:h v:(uint64_t)lib.adding];
+    h = [self mix:h v:(uint64_t)(lib.addTargets ? lib.addTargets.count : 0)];
+    h = [self mix:h v:(uint64_t)lib.addTargetsLoading];
     h = [self mix:h v:(uint64_t)[DgCovers shared].variantReadyCount];
+    h = [self mix:h v:(uint64_t)[DgCovers shared].decodeOK];
+    // 列表/播放器当前播放状态（列表正在播放高亮、底栏按钮）也影响内容区
+    CalenorPlaybackStore *pb = [CalenorPlaybackStore shared];
+    h = [self mix:h v:(uint64_t)pb.trackId];
+    h = [self mix:h v:(uint64_t)pb.state];
+    h = [self mix:h v:(uint64_t)([CalenorMusicAuth shared].hasSession ? 1 : 0)];
+    h = [self mix:h v:(uint64_t)([CalenorMusicAuth shared].nickname ? [CalenorMusicAuth shared].nickname.hash : 0)];
     return h;
 }
 - (uint64_t)hoverSig {
@@ -2130,10 +2160,11 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     NSInteger rc = (NSInteger)lib.recommend.count, cc = (NSInteger)lib.charts.count;
     BOOL rl = lib.recommendLoading, cl = lib.chartsLoading;
     NSUInteger vr = [DgCovers shared].variantReadyCount;
+    BOOL sigDirty = ([self contentSig] != self.lastSigC) || ([self barSig] != self.lastSigB);
     if (appearanceChanged || ge != self.hbGlass || self.hbPlaying || !CGRectEqualToRect(cf, self.hbFrame) || pg != self.hbPage
         || tid != self.hbTrackId || dec != self.hbDecode
         || vr != self.hbVariantReady || rc != self.hbRecCount || cc != self.hbChartCount
-        || rl != self.hbRecLoad || cl != self.hbChartLoad) {
+        || rl != self.hbRecLoad || cl != self.hbChartLoad || sigDirty) {
         self.hbGlass = ge; self.hbTime = ct; self.hbFrame = cf; self.hbPage = pg;
         self.hbTrackId = tid; self.hbDecode = dec;
         self.hbVariantReady = vr; self.hbRecCount = rc; self.hbChartCount = cc;

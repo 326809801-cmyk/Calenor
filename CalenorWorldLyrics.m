@@ -119,7 +119,12 @@ enum { CalenorWLSlotCount = 2 };
         [center removeObserver:self];
         [self stopRendering];
         [_manager stop];
-        for (NSUInteger i = 0; i < CalenorWLSlotCount; i++) { _labels[i] = nil; _planes[i] = nil; }
+        for (NSUInteger i = 0; i < CalenorWLSlotCount; i++) {
+            [_fxGlow[i] removeFromSuperview]; _fxGlow[i] = nil;
+            [_fxContainer[i] removeFromSuperview]; _fxContainer[i] = nil;
+            [_fxEmitter[i] removeFromSuperlayer]; _fxEmitter[i] = nil;
+            _labels[i] = nil; _planes[i] = nil;
+        }
         [self invalidateText];
         _canvas = nil;
         _font = nil;
@@ -215,6 +220,9 @@ enum { CalenorWLSlotCount = 2 };
             _fxGlow[slot].contentMode = UIViewContentModeScaleToFill;
             _fxGlow[slot].userInteractionEnabled = NO;
             _fxGlow[slot].accessibilityElementsHidden = YES;
+        }
+        if (_fxGlow[slot].superview != plane) {
+            [_fxGlow[slot] removeFromSuperview];
             [plane insertSubview:_fxGlow[slot] atIndex:0];
         }
         _fxGlow[slot].frame = plane.bounds;
@@ -227,6 +235,9 @@ enum { CalenorWLSlotCount = 2 };
         if (!_fxContainer[slot]) {
             _fxContainer[slot] = [UIView new];
             _fxContainer[slot].userInteractionEnabled = NO;
+        }
+        if (_fxContainer[slot].superview != plane) {
+            [_fxContainer[slot] removeFromSuperview];
             [plane addSubview:_fxContainer[slot]];
         }
         if (label.superview != _fxContainer[slot]) [_fxContainer[slot] addSubview:label];
@@ -263,8 +274,11 @@ enum { CalenorWLSlotCount = 2 };
             cell.alphaSpeed = -1.0 / 0.55;
             cell.color = [UIColor whiteColor].CGColor;
             emitter.emitterCells = @[cell];
-            [plane.layer addSublayer:emitter];
             _fxEmitter[slot] = emitter;
+        }
+        if (_fxEmitter[slot].superlayer != plane.layer) {
+            [_fxEmitter[slot] removeFromSuperlayer];
+            [plane.layer addSublayer:_fxEmitter[slot]];
         }
         _fxEmitter[slot].birthRate = 0.0;
     } else if (_fxEmitter[slot]) {
@@ -274,6 +288,7 @@ enum { CalenorWLSlotCount = 2 };
 }
 
 - (void)refreshFx:(NSUInteger)slot {
+    if (!_canvas) [self ensureCanvas];
     [self applyFxConfigForSlot:slot];
     UIView *plane = _planes[slot];
     if (!plane) return;
@@ -520,18 +535,13 @@ enum { CalenorWLSlotCount = 2 };
     BOOL hadPrevious = outgoing != nil;
 
     BOOL worldLocked = _follow <= 0.001f;
-    BOOL curPlaced = current != nil && _placement[current.slot].placed;
-    BOOL skipGrab = worldLocked && _hasCamera && curPlaced && outgoing == nil &&
-        !_renderDirty && !_sizeDirty[current.slot] && !_motionActive[current.slot] &&
-        frame.appear >= 1.0f && _manager.breathPeriod <= .01;
-
+    // R34 修复：旧实现稳态 skipGrab 复用 _lastCamera，玩家转视角/移动后歌词永远粘在屏幕上；
+    // 世界锁定路线也必须每帧读相机（空闲 30Hz/15Hz 足以跟手且比每帧全重投影便宜）。
+    BOOL skipGrab = NO;
     CalenorWLCamera camera = _lastCamera;
     uintptr_t world = _world, client = _client;
     CalenorGameCameraStatus status;
-    if (skipGrab) {
-        // 世界锁定且已稳态：复用上次相机快照，本帧不抓相机、不重投影，只跑文本/特效动画。
-        status = CalenorGameCameraReady;
-    } else if (worldLocked) {
+    if (worldLocked) {
         // 世界锁定：投影用防撕裂校验后的原始相机，不走指数平滑，避免转视角时轻微摇摆。
         status = CalenorGameCameraCopyRawCamera(&camera, &world, &client);
     } else {
@@ -596,7 +606,7 @@ enum { CalenorWLSlotCount = 2 };
     BOOL idle = !cameraChanged && !_renderDirty && !settling && !animating;
     // 修复轮：静止稳态（相机/布局/淡入离场/呼吸都无变化）降到 5Hz 空轮询；一旦有活动恢复标称 30/60Hz。
     if (idle) {
-        if (!_idleLowFps) { _idleLowFps = YES; _link.preferredFramesPerSecond = 5; }
+        if (!_idleLowFps) { _idleLowFps = YES; _link.preferredFramesPerSecond = _performanceMode ? 15 : 30; }
     } else {
         if (_idleLowFps) { _idleLowFps = NO; _link.preferredFramesPerSecond = _performanceMode ? 30 : 60; }
     }
