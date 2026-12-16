@@ -989,6 +989,7 @@ static char kCalenorAssistSectionKwKey;
 
     // 1) 总开关 + 判定半径
     UIView *hookMasterCard = [self cardIn:sv y:&y width:w height:124.0];
+    hookMasterCard.tag = 0x7101;
     CGFloat hmW = hookMasterCard.bounds.size.width;
     UILabel *hMasterTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 13, hmW - 120, 20)];
     hMasterTitle.text = @"启用鱼钩增强";
@@ -1029,6 +1030,7 @@ static char kCalenorAssistSectionKwKey;
 
     // 2) 碰撞箱增强（独立卡片）
     UIView *f0BoxCard = [self cardIn:sv y:&y width:w height:182.0];
+    f0BoxCard.tag = 0x7101;
     CGFloat fbW = f0BoxCard.bounds.size.width;
     UILabel *f0BoxTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 13, fbW - 120, 20)];
     f0BoxTitle.text = @"碰撞箱增强";
@@ -1059,6 +1061,7 @@ static char kCalenorAssistSectionKwKey;
 
     // 3) 追踪吸附（独立卡片）
     UIView *homingCard = [self cardIn:sv y:&y width:w height:58.0];
+    homingCard.tag = 0x7101;
     CGFloat hcW = homingCard.bounds.size.width;
     UILabel *homingTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 18, hcW - 120, 20)];
     homingTitle.text = @"追踪吸附";

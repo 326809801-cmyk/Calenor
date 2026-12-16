@@ -454,17 +454,12 @@ static void *FHFetchBoxLogic(void *level, void *hookActor, void *box, uint64_t r
     int lrHit = (lrVA == FH_FISHFETCH_LR_STATIC);
     if (lrHit) gBoxLRHit++;
     // F-10 总开关：OFF 或宽/高都 <=0 时不换盒、不改入参，一路透传原版盒。
-    // R34：碰撞箱增强与追踪吸附彻底解耦但共用查询盒入口：
-    // - 开碰撞箱：按 W/H 扩大查询盒（滑杆半宽/半高）
-    // - 开追踪吸附：查询盒至少扩到 32 格（否则远处目标永远不会出现在候选列表里，吸附锁不到人）
+    // R36：追踪吸附不再把 BlockSource 查询盒扩到 32 格（候选列表巨大 + 每帧 F18 扫描会拖死游戏）。
+    // 查询盒只由「碰撞箱增强」开关和宽/高控制。
     float queryHalfW = 0.0f, queryHalfH = 0.0f;
     if (gF0BoxOn) {
         queryHalfW = gF0BoxW;
         queryHalfH = gF0BoxH;
-    }
-    if (gHomingOn) {
-        queryHalfW = fmaxf(queryHalfW, 32.0f);
-        queryHalfH = fmaxf(queryHalfH, 32.0f);
     }
     if (lrHit && (queryHalfW > 0.0f || queryHalfH > 0.0f)) {
         long long seq = ++gBoxFitSeq;
@@ -835,13 +830,13 @@ static volatile long long gOmniTicks    = 0;
 // 帧数熔断：同一竿内追击累计超过本次数（≈15s @20tick/s）仍未进入命中半径 → 本竿停写透传，防死循环追击。
 #define FH19_MAX_CHASE_FRAMES 300
 // 写频降半：1=隔帧写入（每两判定帧写一次），0=每帧写。判定/校验/记账每帧照常。
-#define FH19_WRITE_HALVE     0
+#define FH19_WRITE_HALVE     1
 // ── 变体编译开关 ──────────────────────────────────────────────
 // FixUI 定盘：坐标 snap 默认关（保留编译期可开），F0 宽相盒为主力命中机制。
 // A 包（默认 FH19_SNAP_DEFAULT=0）：命中兜底禁用（设计上从不接 C 通道）+ 坐标 snap 默认关，纯原版追击。
 // 需开 snap 时编译加 -DFH19_SNAP_DEFAULT=1；状态卡按实际宏打印变体标签。
 #ifndef FH19_SNAP_DEFAULT
-#define FH19_SNAP_DEFAULT    1  // R34：追踪吸附打开时启用位置 snap 路线（旧默认 0 使开关无实际效果）
+#define FH19_SNAP_DEFAULT    0  // R36：直接写位置会破坏钩子形态/卡死游戏，默认关闭；待按主程序逆向安全写通道后再启用
 #endif
 enum {
     FH19_IDLE    = 0,   // 无目标
@@ -1793,11 +1788,14 @@ static void FHF19Update(void *hookThis) {
         }
     }
 
-    // R34：不再把 +0x71C 当作强制门槛（该字段语义此前未真机闭合，若为 0 会让整条吸附永不执行）。
-    // 判定站点本身只在鱼钩判定时触发；只要存在有效目标 + 坐标可读就继续暴力吸附。
+    // R36：恢复 +0x71C 飞行态门槛；关闭/收竿后不再往钩子实体写位置（之前无门槛直写导致卡死/变形）。
     uint64_t activeRaw = 0;
     int activeOk = FHReadUnalignedU64(hook + FH19_ACTIVE_OFF, &activeRaw);
-    (void)activeOk; (void)activeRaw;
+    if (!activeOk || activeRaw == 0) {
+        FHF19ResetCast();
+        gF19PassiveFrames++;
+        return;
+    }
 
     // ── 熔断禁用：本竿已熔断 → 全程透传原版，不再写 ──
     if (gF19BreakerTripped) {
@@ -1935,12 +1933,19 @@ static void FHF19Update(void *hookThis) {
     // ── 路线 c（末选）：位置 snap（现有 F-19 三处 float 直写；编译期开关，默认 0）──
 #if FH19_SNAP_DEFAULT && FH19_WRITE_ALLOWED
     {
-        // R34 暴力吸附：不限制每帧位移，直接瞬移到目标盒心；无论钩子速度/轨迹/走位，
-        // 每个判定帧都重新取最近目标并覆盖为最新目标中心，直到原版碰撞判定触发命中。
+        // R36：恢复 5 格/帧上限与基于当前钩子位置的增量追击（直接瞬移目标中心会破坏钩子形态并卡死）。
+        float step[3] = {dx, dy, dz};
+        if (d > FH19_MAX_STEP_M) {
+            float s = FH19_MAX_STEP_M / d;
+            step[0] = dx * s;
+            step[1] = dy * s;
+            step[2] = dz * s;
+            gF19ClampCount++;
+        }
         float newPos[3] = {
-            gF19TargetCenter[0],
-            gF19TargetCenter[1],
-            gF19TargetCenter[2]
+            gF19HookPos[0] + step[0],
+            gF19HookPos[1] + step[1],
+            gF19HookPos[2] + step[2]
         };
         // R34：newPos 是世界坐标，必须用世界边界(3e7)校验；FHFinite3 是 AABB ±512 专用，
         // 世界坐标常见超过 ±512，旧守卫会每帧判非法并熔断，导致位置 snap 永远写不出。
