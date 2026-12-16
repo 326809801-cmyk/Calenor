@@ -709,9 +709,7 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
     [self ensureCanvas];
     [self attachCanvasNow];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:UISceneDidActivateNotification object:nil];
-    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIWindowSceneDidActivateNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sceneBecameActive:) name:UISceneDidActivateNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sceneBecameActive:) name:UIWindowSceneDidActivateNotification object:nil];
     // scene 可能稍后才出现：启动后再兜底补挂一次。
     __weak typeof(self) wself = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -725,7 +723,6 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
 
 - (void)stop {
     [[NSNotificationCenter defaultCenter] removeObserver:self name:UISceneDidActivateNotification object:nil];
-    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIWindowSceneDidActivateNotification object:nil];
     [self.link invalidate];
     self.link = nil;
     if (self.canvas.superview) [[CalenorLayerHost shared] detachView:self.canvas];
