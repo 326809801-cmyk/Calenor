@@ -474,7 +474,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R34·REVIEW";
+        fpLabel.text = @"R35·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -3726,7 +3726,7 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
             c.layer.masksToBounds = YES;
             c.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
             c.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 0);
-            c.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+            c.titleLabel.font = CalenorWbSettingsMenuFont();
             c.titleLabel.adjustsFontForContentSizeCategory = _usesDangoLayout;
             [c setTitle:caps[i] forState:UIControlStateNormal];
             [c setTitleColor:CalenorTheme.labelColor forState:UIControlStateNormal];
