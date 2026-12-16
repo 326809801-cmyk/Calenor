@@ -242,7 +242,9 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
 
 // [MAP] musicui/TracksPage.kt:75-77 beginFrame
 - (void)beginFrame {
-    if (!_sbDragging) _sbTotal = 0; // 没画歌单列表的页面上不响应滚动条
+    // R34：滚动条总行数不能在 prepare 清 0（按压跨帧时 scrollbarDown 会误判无可滚动而失效）；
+    // 只在离开列表页/封面墙时才失效，列表页由 draw 内每次重新写入 _sbTotal。
+    if (!self.tracksPage && !DgScreenState.shared.coverView) _sbTotal = 0;
 }
 
 // [MAP] musicui/TracksPage.kt:80-83 onPageChanged

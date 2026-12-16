@@ -2631,7 +2631,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (self.bounds.size.width > 1 && self.bounds.size.height > 1 &&
-        fabs(self.bounds.size.width - self.lastLayoutSize.width) > 0.5 || fabs(self.bounds.size.height - self.lastLayoutSize.height) > 0.5) {
+        (fabs(self.bounds.size.width - self.lastLayoutSize.width) > 0.5 ||
+         fabs(self.bounds.size.height - self.lastLayoutSize.height) > 0.5)) {
         self.lastLayoutSize = self.bounds.size;
         self.lastSigC = 0; self.lastSigB = 0; self.lastHoverSig = 0;
         [self wake];

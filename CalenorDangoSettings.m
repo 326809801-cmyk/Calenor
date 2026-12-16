@@ -619,9 +619,8 @@ static NSString *DgKeyName(int key) {
 
 // [MAP] SettingsPage.kt:127 beginFrame
 - (void)beginFrame {
-    [_pickerHitKeys removeAllObjects];
-    [_keyButtonKeys removeAllObjects];
-    [_keyResetHits removeAllObjects];
+    // R34：命中键数组不能在 prepare 清空（按压跨帧时 mouseClicked 的 onClickElsewhere 会误判点击外部而关闭 picker）；
+    // 改为在 draw: 注册本遍命中前清空，保证数组始终对应最近一次上屏命中表。
 }
 
 // [MAP] SettingsPage.kt:133 resetScroll
@@ -827,6 +826,9 @@ static DgColor DgRgbColor(int c) {
 
 // [MAP] SettingsPage.kt:293 draw
 - (void)draw:(CGRect)page {
+    [_pickerHitKeys removeAllObjects];
+    [_keyButtonKeys removeAllObjects];
+    [_keyResetHits removeAllObjects];
     [_ui headerAnim:^{
         [_ui text:DgI18nText(@"Settings") x:page.origin.x y:page.origin.y size:22 color:DgTextPrimary font:DgFontDisplay];
         [_ui text:DgI18nText(@"Changes apply instantly and are saved automatically") x:page.origin.x y:page.origin.y + 30 size:11 color:DgTextSecondary font:DgFontSemibold];
