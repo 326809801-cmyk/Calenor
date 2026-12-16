@@ -19,6 +19,7 @@
 #import <fcntl.h>   // r12：日志落盘改常驻 fd（O_APPEND），不再每行 open/seek/write/close
 #import <unistd.h>
 #import <string.h>
+#import <stdio.h>
 
 @interface CalenorPerfLog ()
 - (void)enqueueLine:(NSString *)line;
@@ -107,6 +108,29 @@ static uint64_t gSubsysActive[CalenorPerfSubsysCount]; // 0=未在段内
 enum { CalenorFrameBuckets = 5 };
 static uint64_t gFrameBuckets[CalenorFrameBuckets];    // <8.3 / 8.3~16.6 / 16.6~33 / 33~100 / >100ms
 static uint64_t gFrameTotal = 0;
+// R34 交互→首帧重绘黑匣子状态（固定环形，热路径零分配）
+enum { CalenorUiTraceCap = 32 };
+struct CalenorUiTrace {
+    char name[40];
+    uint64_t actionMach;
+    uint64_t paintMach;
+    double latencyMs;
+    int linkPaused;
+    int sigChanged;
+    int forced;
+    int painted;
+};
+static struct CalenorUiTrace gUiTrace[CalenorUiTraceCap];
+static int gUiTraceCount = 0;
+static uint64_t gUiTraceHead = 0;
+static uint64_t gUiActionCount = 0;
+static uint64_t gUiMissSigCount = 0;
+static uint64_t gUiForcedCount = 0;
+static uint64_t gUiSlowCount = 0;
+static double gUiLatSumMs = 0.0;
+static double gUiLatMaxMs = 0.0;
+struct CalenorDrawPassStat { int count; double sumMs; double maxMs; int over16; int over33; };
+static struct CalenorDrawPassStat gDrawPassStat[2];
 static uint64_t gTouchStageTs[7];                       // 触摸链路各阶段 mach 时间戳（0=未到）
 static volatile atomic_int gScrollNew, gScrollReuse;
 static volatile atomic_llong gScrollMaxFrameUs;
@@ -278,8 +302,15 @@ static void watchCaptureRegs(uint64_t *pc, uint64_t *lr, uint64_t *fp, uint64_t 
 static NSString *watchSymAddr(uint64_t addr) {
     if (addr == 0) return @"-";
     Dl_info info;
-    if (dladdr((void *)(uintptr_t)addr, &info) && info.dli_sname)
-        return [NSString stringWithFormat:@"0x%llx %s", (unsigned long long)addr, info.dli_sname];
+    memset(&info, 0, sizeof(info));
+    if (dladdr((void *)(uintptr_t)addr, &info)) {
+        // R34：没有符号名时也输出所在镜像 + 镜像内偏移，避免日志只剩裸地址/<redacted>。
+        NSString *mod = info.dli_fname ? [[NSString stringWithUTF8String:info.dli_fname] lastPathComponent] : @"?";
+        uintptr_t off = info.dli_fbase ? (uintptr_t)addr - (uintptr_t)info.dli_fbase : 0;
+        if (info.dli_sname)
+            return [NSString stringWithFormat:@"0x%llx %@+%s(off=0x%lx)", (unsigned long long)addr, mod, info.dli_sname, (unsigned long)off];
+        return [NSString stringWithFormat:@"0x%llx %@+0x%lx", (unsigned long long)addr, mod, (unsigned long)off];
+    }
     return [NSString stringWithFormat:@"0x%llx", (unsigned long long)addr];
 }
 
@@ -449,6 +480,52 @@ void CalenorPerfFrameMs(double ms) {
     int b = (ms < 8.3) ? 0 : (ms < 16.6) ? 1 : (ms < 33.0) ? 2 : (ms < 100.0) ? 3 : 4;
     gFrameBuckets[b]++;
     gFrameTotal++;
+}
+
+void CalenorPerfUiAction(const char *name, int linkPaused, int sigChanged) {
+    if (gDiagAllOff || !gPanelRecordOn) return;
+    struct CalenorUiTrace *e = &gUiTrace[gUiTraceHead % (uint64_t)CalenorUiTraceCap];
+    memset(e, 0, sizeof(*e));
+    snprintf(e->name, sizeof(e->name), "%s", name ? name : "tap");
+    e->actionMach = CalenorPerfNowMach();
+    e->linkPaused = linkPaused ? 1 : 0;
+    e->sigChanged = sigChanged ? 1 : 0;
+    e->latencyMs = -1.0;
+    gUiTraceHead++;
+    if (gUiTraceCount < CalenorUiTraceCap) gUiTraceCount++;
+    gUiActionCount++;
+    if (!sigChanged) gUiMissSigCount++;
+}
+
+void CalenorPerfUiPaintNow(int forced) {
+    if (gDiagAllOff || !gPanelRecordOn) return;
+    uint64_t now = CalenorPerfNowMach();
+    for (int k = 0; k < MIN(gUiTraceCount, CalenorUiTraceCap); k++) {
+        int idx = (int)((gUiTraceHead - 1 - (uint64_t)k + (uint64_t)(CalenorUiTraceCap * 2)) % (uint64_t)CalenorUiTraceCap);
+        struct CalenorUiTrace *e = &gUiTrace[idx];
+        if (e->painted) continue;
+        if (CalenorPerfMachMs(e->actionMach, now) > 2000.0) break;
+        double ms = CalenorPerfMachMs(e->actionMach, now);
+        e->painted = 1;
+        e->paintMach = now;
+        e->latencyMs = ms;
+        e->forced = forced ? 1 : 0;
+        if (forced) gUiForcedCount++;
+        gUiLatSumMs += ms;
+        if (ms > gUiLatMaxMs) gUiLatMaxMs = ms;
+        if (ms > 100.0) gUiSlowCount++;
+        break;
+    }
+}
+
+void CalenorPerfDrawPass(int pass, double ms) {
+    if (gDiagAllOff || !gPanelRecordOn || pass < 1 || pass > 2) return;
+    struct CalenorDrawPassStat *st = &gDrawPassStat[pass - 1];
+    st->count++;
+    st->sumMs += ms;
+    if (ms > st->maxMs) st->maxMs = ms;
+    if (ms > 16.6) st->over16++;
+    if (ms > 33.0) st->over33++;
 }
 
 void CalenorPerfTouchStage(int stage) {
@@ -1248,6 +1325,42 @@ static void panelAppendGaps(NSMutableString *out, const struct CalenorPanelEvent
     [out appendString:@"用法：滑 / 点几下 → 感到卡时按「标记最近卡顿」→ 回本页刷新看间隙 Top5 与最近流水\n"];
     [out appendString:@"------------------------------------------------------------\n"];
 
+    // R34：交互→首帧重绘（最直接暴露“点了卡住/漏刷”）与真实 drawRect 绘制遍耗时
+    [out appendString:@"— 交互→首帧重绘（R34，抓 点了没反应/一帧帧卡）—\n"];
+    if (gUiActionCount == 0) {
+        [out appendString:@"  （无交互记录）\n"];
+    } else {
+        uint64_t oldest = gUiTraceHead - (uint64_t)gUiTraceCount;
+        int shown = 0;
+        for (int i = (int)oldest; i < (int)gUiTraceHead; i++) {
+            const struct CalenorUiTrace *e = &gUiTrace[i % CalenorUiTraceCap];
+            if (i < (int)gUiTraceHead - 16) continue;
+            shown++;
+            [out appendFormat:@"  %d. [%s] 延迟=%.1fms %@ 旧签名%@ 点前%@%@\n",
+                shown, e->name,
+                e->painted ? e->latencyMs : -1.0,
+                e->painted ? (e->latencyMs > 100.0 ? @"⚠慢" : @"OK") : @"❌未重绘",
+                e->sigChanged ? @"有变" : @"未变(必漏刷)",
+                e->linkPaused ? @"暂停" : @"运行",
+                e->forced ? @" 已强制补帧" : @""];
+        }
+        [out appendFormat:@"  统计：动作 %llu 次 · 漏签名 %llu 次 · 强制补帧 %llu 次 · >100ms %llu 次 · 平均 %.1fms · 最大 %.1fms\n",
+            (unsigned long long)gUiActionCount, (unsigned long long)gUiMissSigCount,
+            (unsigned long long)gUiForcedCount, (unsigned long long)gUiSlowCount,
+            gUiActionCount ? gUiLatSumMs / (double)gUiActionCount : 0.0, gUiLatMaxMs];
+    }
+    [out appendString:@"\n— 真实绘制遍耗时（drawRect 内，补帧直方图盲区）—\n"];
+    for (int p = 0; p < 2; p++) {
+        const struct CalenorDrawPassStat *st = &gDrawPassStat[p];
+        if (st->count == 0) {
+            [out appendFormat:@"  pass%d：无记录\n", p + 1];
+        } else {
+            [out appendFormat:@"  pass%d：n=%d avg=%.2fms max=%.2fms >16.6ms=%d >33ms=%d\n",
+                p + 1, st->count, st->sumMs / (double)st->count, st->maxMs, st->over16, st->over33];
+        }
+    }
+    [out appendString:@"\n"];
+
     struct CalenorPanelEvent ev[CalenorPanelRingCap];
     int n = panelRingSnapshot(ev, CalenorPanelRingCap);
 
@@ -1437,6 +1550,11 @@ static int healthConstraintCount(UIView *v) {
     memset(gSubsys, 0, sizeof(gSubsys));
     memset(gSubsysActive, 0, sizeof(gSubsysActive));
     memset(gFrameBuckets, 0, sizeof(gFrameBuckets)); gFrameTotal = 0;
+    memset(gUiTrace, 0, sizeof(gUiTrace));
+    gUiTraceCount = 0; gUiTraceHead = 0;
+    gUiActionCount = gUiMissSigCount = gUiForcedCount = gUiSlowCount = 0;
+    gUiLatSumMs = 0.0; gUiLatMaxMs = 0.0;
+    memset(gDrawPassStat, 0, sizeof(gDrawPassStat));
     memset(gTouchStageTs, 0, sizeof(gTouchStageTs));
     atomic_store(&gScrollNew, 0); atomic_store(&gScrollReuse, 0); atomic_store(&gScrollMaxFrameUs, 0);
     atomic_store(&gCountFishhook, 0); atomic_store(&gCountOutline, 0);

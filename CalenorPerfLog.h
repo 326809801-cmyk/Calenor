@@ -126,6 +126,12 @@ void CalenorPerfNoteGlassCooldown(void);                  // 玻璃冷却命中�
 void CalenorPerfNoteGlassGiveup(void);                    // 玻璃 giveup 终态计数
 void CalenorPerfNoteGlassHealthFail(void);                // 玻璃健康检查失败计数
 
+// R34 交互→重绘黑匣子：抓“点了选项但没触发重绘/首帧延迟大”的漏刷问题。
+void CalenorPerfUiAction(const char *name, int linkPaused, int sigChanged);
+void CalenorPerfUiPaintNow(int forced);
+// R34 真实绘制遍耗时（drawRect 内 pass1/pass2，补 frameTick 外绘制耗时盲区）。
+void CalenorPerfDrawPass(int pass, double ms);
+
 + (NSString *)panelPerfHealthReport;                       // 一键体检快照（窗口/层级/约束/玻璃/鱼钩/轮廓/内存）
 
 // B：清空面板诊断记录——清内存环形缓冲/账本/直方图/死停/各计数台账，并删除 CalenorLogs 下相关落盘文件。

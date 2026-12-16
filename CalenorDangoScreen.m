@@ -65,6 +65,7 @@ typedef NS_ENUM(NSInteger, DgGrab) { // [MAP] MusicScreen.kt:324 enum Grab
 @property (nonatomic) CGRect backHitBox;
 @property (nonatomic) BOOL backHitSampled, backHitBoxInside, backHitActionNonNull, backHitInvoked;
 @property (nonatomic, copy) NSString *backHitWinnerKey;
+@property (nonatomic, copy) NSString *lastHitKey; // R34 诊断：最近一次点击命中的 key
 @property (nonatomic) NSInteger backHitWinnerIndex;
 @property (nonatomic) CGFloat backHitMx, backHitMy;
 @property (nonatomic) DgSpring edgeGlow; // [MAP] MusicScreen.kt:440 Spring(300,26)
@@ -849,6 +850,7 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     CalenorPanelPerfActivityBegin(); // R32：点击拉起自采样窗口
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagClickRoute);
     int mx = self.ui.mx, my = self.ui.my;
+    self.lastHitKey = mouseButton == 0 ? @"tap" : @"back";
     if (self.login.visible) { [self.login mouseClicked:mx my:my button:mouseButton]; return; }
     if (mouseButton == 0 && !self.frameProvider && [self beginWindowDrag:mx my:my]) return; // :532（覆盖项②：窗口拖拽由控制台承担）
     if (mouseButton == 0 && [self.settings resetKeyAt:mx my:my]) return;
@@ -901,6 +903,7 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagRouteAction); // P0-3：命中动作闭包执行段
     CalenorPerfTouchStage(2); // DeepDiag：路由动作阶段
     if (hit.action) { hit.action(); self.backHitInvoked = YES; } else { self.backHitInvoked = NO; }
+    self.lastHitKey = hit.key.length ? hit.key : (hit.action ? @"tap" : @"blank");
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagRouteAction);
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute);
     if (hit) [CalenorUISfx playClickIfSilentSince:sfxMark]; // R21：动作里没发声的命中补 Click（重复点按也各有声）
@@ -1557,6 +1560,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     return m;
 }
 - (void)recordDrawPass:(NSInteger)pass us:(double)us {
+    CalenorPerfDrawPass((int)pass, us / 1000.0);
     if (pass == 1) {
         self.drawPass1UsLast = (CGFloat)us;
         self.drawPass1UsMax = MAX(self.drawPass1UsMax, (CGFloat)us);
@@ -2187,6 +2191,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     self.lastSigC = 0; self.lastSigB = 0; // 强制下一帧双区域重绘
 }
 - (void)drawPass:(NSInteger)pass context:(CGContextRef)cg {
+    CalenorPerfUiPaintNow(1); // R34：补记 交互动作 → 首帧真正绘制 延迟
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
     DgContext *ctx = self.screen.ui.ctx;
     // R25 修②：谁重绘谁清空自己那一套，不牵连另一遍。
@@ -2590,7 +2595,11 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     CGPoint ep = DgViewToLogical(p, self.screen);
     self.screen.ui.mx = (int)ep.x;
     self.screen.ui.my = (int)ep.y;
-    if (self.moved) {
+    BOOL wasPaused = self.link.paused;
+    uint64_t sigCBefore = [self contentSig];
+    uint64_t sigBBefore = [self barSig];
+    BOOL wasMoved = self.moved;
+    if (wasMoved) {
         if (![self nativeScrollActive]) {
             if (!self.dragMode && !self.twoFinger && !DgScreenState.shared.coverView && DgScreenState.shared.page != DgPageSETTINGS)
                 [self.screen.tracks endDragWithVelocity:-self.scrollV / 41.0]; // R27 T3/T4：41pt 行距
@@ -2603,6 +2612,19 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     } else {
         [self.screen mouseClicked:0];
         [self.screen mouseReleased];
+    }
+    // R34：点按/选项切换后强制下一次绘制，避免 contentSig 白名单漏字段导致“点了卡住、下滑才出来”。
+    if (!wasMoved) {
+        uint64_t sigCAfter = [self contentSig];
+        uint64_t sigBAfter = [self barSig];
+        BOOL sigChanged = (sigCAfter != sigCBefore) || (sigBAfter != sigBBefore);
+        NSString *key = self.screen.lastHitKey.length ? self.screen.lastHitKey : @"tap";
+        CalenorPerfUiAction(key.UTF8String, wasPaused ? 1 : 0, sigChanged ? 1 : 0);
+        self.lastSigC = 0;
+        self.lastSigB = 0;
+        [self.contentView setNeedsDisplay];
+        [self.barView setNeedsDisplay];
+        [self wake];
     }
     self.lastTouch = CGPointMake(-1, -1); // 抬起后无悬停（触屏无鼠标悬停；差异点 D-HOVER）
 }
@@ -2637,6 +2659,12 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         [self.screen.tracks resetScroll];
         [self.screen.tracks resetCoverflow];
     }
+    // R34：输入过滤词长度未变但内容变化时旧签名会漏刷，统一强制重绘。
+    self.lastSigC = 0;
+    self.lastSigB = 0;
+    [self.contentView setNeedsDisplay];
+    [self.barView setNeedsDisplay];
+    [self wake];
 }
 - (void)inputReturn {
     if (self.inputTarget == 1) [self.screen doSearch];

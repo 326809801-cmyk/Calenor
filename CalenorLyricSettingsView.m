@@ -195,13 +195,16 @@ typedef void (^CalenorLyricValueChange)(float value);
     _body.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_body];
     // R26 A7：内容整体往中间收——左右留白 22pt、宽度封顶 620pt 后在内容区水平居中，不再贴边铺全宽。
+    NSLayoutConstraint *bodyFill = [_body.widthAnchor constraintEqualToAnchor:self.widthAnchor constant:-44.0];
+    bodyFill.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
         [_body.topAnchor constraintEqualToAnchor:self.topAnchor constant:8],
         [_body.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-18],
-        [_body.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:22],
-        [_body.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-22],
+        [_body.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.leadingAnchor constant:22],
+        [_body.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-22],
         [_body.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
         [_body.widthAnchor constraintLessThanOrEqualToConstant:620.0],
+        bodyFill,
     ]];
 
     UILabel *title = settingsLabel(@"歌词显示", 17, UIFontWeightBold, CalenorTheme.labelColor);
@@ -726,11 +729,21 @@ typedef void (^CalenorLyricValueChange)(float value);
         reset.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
         reset.accessibilityIdentifier = @"calenor.lyrics.reset";
         reset.accessibilityHint = @"恢复排版和外观，保留当前显示模式";
-        [reset.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
-        [reset.widthAnchor constraintEqualToConstant:260].active = YES;
-        [reset.centerXAnchor constraintEqualToAnchor:_sections.centerXAnchor].active = YES;
+        // R34 修复：reset 尚未加入视图树时不能激活与 _sections 的双向 centerX 约束，
+        // 否则 Auto Layout 在 _nearestAncestorLayoutItem 抛 NSInvalidArgumentException（无共同祖先）→ SIGABRT。
+        // 同时用容器承接居中，避免与 UIStackView fill 对齐的宽度约束冲突。
+        reset.translatesAutoresizingMaskIntoConstraints = NO;
+        UIView *resetWrap = [[UIView alloc] init];
+        [resetWrap addSubview:reset];
+        [NSLayoutConstraint activateConstraints:@[
+            [reset.centerXAnchor constraintEqualToAnchor:resetWrap.centerXAnchor],
+            [reset.topAnchor constraintEqualToAnchor:resetWrap.topAnchor],
+            [reset.bottomAnchor constraintEqualToAnchor:resetWrap.bottomAnchor],
+            [reset.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+            [reset.widthAnchor constraintEqualToConstant:260],
+        ]];
         [reset addTarget:self action:@selector(resetDisplay) forControlEvents:UIControlEventTouchUpInside];
-        [_sections addArrangedSubview:reset];
+        [_sections addArrangedSubview:resetWrap];
     } else if (!_sections.arrangedSubviews.count) {
         [_sections addArrangedSubview:settingsLabel(@"没有匹配的设置。试试「位置」或「字体」。", 13,
             UIFontWeightRegular, CalenorTheme.secondaryLabelColor)];
