@@ -2299,7 +2299,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     self.lastSigC = 0; self.lastSigB = 0; // 强制下一帧双区域重绘
 }
 - (void)drawPass:(NSInteger)pass context:(CGContextRef)cg {
-    CalenorPerfUiPaintNow(1); // R34：补记 交互动作 → 首帧真正绘制 延迟
+    if (pass == 1) CalenorPerfUiPaintNow(1); // R34：补记 交互动作 → 首帧真正绘制 延迟（仅消费一次，避免 pass2 错配）
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
     DgContext *ctx = self.screen.ui.ctx;
     // R25 修②：谁重绘谁清空自己那一套，不牵连另一遍。

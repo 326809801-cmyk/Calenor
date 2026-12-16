@@ -126,6 +126,7 @@ static uint64_t gUiTraceHead = 0;
 static uint64_t gUiActionCount = 0;
 static uint64_t gUiMissSigCount = 0;
 static uint64_t gUiForcedCount = 0;
+static uint64_t gUiPaintedCount = 0;
 static uint64_t gUiSlowCount = 0;
 static double gUiLatSumMs = 0.0;
 static double gUiLatMaxMs = 0.0;
@@ -509,8 +510,11 @@ void CalenorPerfUiPaintNow(int forced) {
         e->painted = 1;
         e->paintMach = now;
         e->latencyMs = ms;
-        e->forced = forced ? 1 : 0;
-        if (forced) gUiForcedCount++;
+        // R34：forced 语义 = 旧签名没变、靠旧逻辑本来不会重绘（漏刷）；已由调用方按 sigChanged 计算。
+        (void)forced;
+        e->forced = e->sigChanged ? 0 : 1;
+        if (e->forced) gUiForcedCount++;
+        gUiPaintedCount++;
         gUiLatSumMs += ms;
         if (ms > gUiLatMaxMs) gUiLatMaxMs = ms;
         if (ms > 100.0) gUiSlowCount++;
@@ -1344,10 +1348,11 @@ static void panelAppendGaps(NSMutableString *out, const struct CalenorPanelEvent
                 e->linkPaused ? @"暂停" : @"运行",
                 e->forced ? @" 已强制补帧" : @""];
         }
-        [out appendFormat:@"  统计：动作 %llu 次 · 漏签名 %llu 次 · 强制补帧 %llu 次 · >100ms %llu 次 · 平均 %.1fms · 最大 %.1fms\n",
-            (unsigned long long)gUiActionCount, (unsigned long long)gUiMissSigCount,
-            (unsigned long long)gUiForcedCount, (unsigned long long)gUiSlowCount,
-            gUiActionCount ? gUiLatSumMs / (double)gUiActionCount : 0.0, gUiLatMaxMs];
+        [out appendFormat:@"  统计：动作 %llu 次 · 已绘制 %llu 次 · 漏签名 %llu 次 · 旧签名会漏刷 %llu 次 · >100ms %llu 次 · 平均 %.1fms · 最大 %.1fms\n",
+            (unsigned long long)gUiActionCount, (unsigned long long)gUiPaintedCount,
+            (unsigned long long)gUiMissSigCount, (unsigned long long)gUiForcedCount,
+            (unsigned long long)gUiSlowCount,
+            gUiPaintedCount ? gUiLatSumMs / (double)gUiPaintedCount : 0.0, gUiLatMaxMs];
     }
     [out appendString:@"\n— 真实绘制遍耗时（drawRect 内，补帧直方图盲区）—\n"];
     for (int p = 0; p < 2; p++) {
@@ -1552,7 +1557,7 @@ static int healthConstraintCount(UIView *v) {
     memset(gFrameBuckets, 0, sizeof(gFrameBuckets)); gFrameTotal = 0;
     memset(gUiTrace, 0, sizeof(gUiTrace));
     gUiTraceCount = 0; gUiTraceHead = 0;
-    gUiActionCount = gUiMissSigCount = gUiForcedCount = gUiSlowCount = 0;
+    gUiActionCount = gUiMissSigCount = gUiForcedCount = gUiPaintedCount = gUiSlowCount = 0;
     gUiLatSumMs = 0.0; gUiLatMaxMs = 0.0;
     memset(gDrawPassStat, 0, sizeof(gDrawPassStat));
     memset(gTouchStageTs, 0, sizeof(gTouchStageTs));
