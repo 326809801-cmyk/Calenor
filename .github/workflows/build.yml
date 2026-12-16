@@ -15,6 +15,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Assemble launch video from chunks
+        run: |
+          cat CalenorLaunch.bundle/calenor_launch.part* > CalenorLaunch.bundle/calenor_launch.mov
+          ls -lh CalenorLaunch.bundle/calenor_launch.mov
+
       - name: Install build dependencies
         run: |
           brew update --quiet || true
