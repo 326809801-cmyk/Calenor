@@ -17,7 +17,6 @@
 
 @implementation CLNVideoView {
     AVQueuePlayer *_player;
-    AVPlayerLooper *_looper;
     AVPlayerLayer *_playerLayer;
     CGSize _videoSize;
 }
@@ -105,7 +104,9 @@
                 self->_videoSize = image.size;
                 [self setNeedsLayout];
             }
-            [self startPlaybackWithStage:0];
+            // R39：直接用普通 AVPlayerItem 循环（不再走 AVPlayerLooper 方案一），
+            // 少一层 looper/KVO 竞态；本地文件失败时静默退到首帧静态图。
+            [self startPlaybackWithStage:1];
             // 无论首帧有没有取到都要回调：上一版在 !image 时直接 return，
             // 结果播放器建好了却没人调 play，整屏是黑的
             if (completion) { completion(image); }
@@ -141,7 +142,7 @@
         // AVPlayer.volume 不是 UIView 可动画属性，用定时器分 16 步推，成本可以忽略。
         if (!self.muted && self.volume > 0) { [self fadeVolumeTo:self.volume duration:1.6]; }
     }
-    [self scheduleWatchdog];
+    if (self.stage < 2) { [self scheduleWatchdog]; }
 }
 
 - (void)fadeVolumeTo:(CGFloat)target duration:(NSTimeInterval)duration {
@@ -176,7 +177,6 @@
     // 先把音量压到 0 再暂停，避免收场瞬间一声爆音；随后再释放 looper 与队列，
     // 先放 looper 再清队列，反过来会让 looper 的 KVO 在队列变化中途回调。
     _player.volume = 0;
-    _looper = nil;
     [_player pause];
     // 三保险之一：先把 currentItem 显式置空，再清队列与 item 引用，确保解码管线彻底松手
     [_player replaceCurrentItemWithPlayerItem:nil];
@@ -191,7 +191,6 @@
     if (!self.url) { return; }
 
     if (_observed && _item) { [_item removeObserver:self forKeyPath:@"status"]; _observed = NO; }
-    _looper = nil;
     [_player removeAllItems];
 
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:self.url options:nil];
@@ -203,12 +202,8 @@
     self.item = item;
     [item addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:NULL];
     _observed = YES;
-
-    if (stage == 0) {
-        _looper = [AVPlayerLooper playerLooperWithPlayer:_player templateItem:item];
-    } else {
-        [_player insertItem:item afterItem:nil];
-    }
+    [_player insertItem:item afterItem:nil];
+    self.stage = 1;
     // 精确 seek 要从前一个关键帧解码过来，长 GOP 上要几百毫秒。
     // 给 0.3 秒容差，直接落到最近的关键帧，起播快很多，肉眼看不出差别。
     [_player seekToTime:CMTimeMakeWithSeconds(self.startAt, 600)
@@ -219,7 +214,7 @@
 }
 
 - (void)scheduleWatchdog {
-    [self scheduleWatchdogAfter:1.2];
+    [self scheduleWatchdogAfter:2.0];
 }
 
 - (void)scheduleWatchdogAfter:(NSTimeInterval)delay {
@@ -233,30 +228,31 @@
 
         if (self.item.status == AVPlayerItemStatusReadyToPlay && self->_player.rate > 0) { return; }
 
-        // 只有硬失败（文件坏 / 解码器拒绝）才立刻降级。
-        // status 还是 unknown 说明只是还在加载：25MB 视频首次落地要好几百毫秒，
-        // 之前固定 1.4 秒就判死，会把本来能播的播放器误杀成「方案一失败」。
+        // R39：不再显示“方案一失败”。判据只用于内部决定是否退到首帧静态图：
+        //   · 硬失败（文件坏/解码器拒绝）→ 立即静默降级首帧；
+        //   · 仍在加载 → 每 1.5s 复查，最多等约 9s（4K 视频首次落盘/解码都更慢），
+        //     期间只要 Ready 就自动起播，不再被固定超时误杀。
         BOOL hardFailed = self.item.status == AVPlayerItemStatusFailed || self.item.error != nil;
-        if (!hardFailed && self.softRetries < 3) {
-            self.softRetries += 1;
-            [self scheduleWatchdogAfter:2.0];
-            return;
-        }
-
-        NSString *reason = self.item.error.localizedDescription ?: @"播放器没起来";
-        [self reportFailure:[NSString stringWithFormat:@"方案%ld 失败：%@", (long)(self.stage + 1), reason]];
-        if (self.stage == 0) {
-            [self startPlaybackWithStage:1];
+        if (!hardFailed) {
+            if (self.softRetries < 5) {
+                self.softRetries += 1;
+                [self scheduleWatchdogAfter:1.5];
+                return;
+            }
+            [self reportFailure:@"视频加载超时，退到首帧"];
         } else {
-            [self fallbackToPoster];
+            [self reportFailure:[NSString stringWithFormat:@"播放器失败：%@", self.item.error.localizedDescription ?: @"解码器拒绝"]];
         }
+        [self fallbackToPoster];
     });
 }
 
 /// 最后一级：不再依赖播放器，用首帧静态图做一个缓慢推拉，画面永远不会是黑的
 - (void)fallbackToPoster {
     self.stage = 2;
-    _looper = nil;
+    [self.volumeTimer invalidate];
+    self.watchdogToken += 1;
+    if (_observed && _item) { [_item removeObserver:self forKeyPath:@"status"]; _observed = NO; }
     [_player pause];
     [_player removeAllItems];
     self.item = nil;
@@ -303,8 +299,13 @@
     if (item.status == AVPlayerItemStatusFailed) {
         [self reportFailure:[NSString stringWithFormat:@"视频项失败：%@",
                              item.error.localizedDescription ?: @"未知错误"]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.wantsPlaying && self.item == item && self.stage < 2) { [self fallbackToPoster]; }
+        });
     } else if (item.status == AVPlayerItemStatusReadyToPlay && self.wantsPlaying) {
+        [self ensureAmbientSession];
         [_player play];
+        if (!self.muted && self.volume > 0 && !self.volumeTimer) { [self fadeVolumeTo:self.volume duration:1.2]; }
     }
 }
 

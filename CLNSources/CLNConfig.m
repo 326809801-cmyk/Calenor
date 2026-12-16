@@ -56,21 +56,21 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _useSystemGlass = YES;
 #endif
 
-        _wordmarkFontRatio = 0.128;
-        _wordmarkFontMin = 30;
-        _wordmarkFontMax = 180;
-        _wordmarkLeftRatio = 0.062;
-        _wordmarkTopRatio = 0.074;
+        _wordmarkFontRatio = 0.108;
+        _wordmarkFontMin = 26;
+        _wordmarkFontMax = 120;
+        _wordmarkLeftRatio = 0.034;
+        _wordmarkTopRatio = 0.044;
 
-        _capsuleHeightRatio = 0.115;
-        _capsuleHeightMin = 50;
-        _capsuleHeightMax = 58;
-        _capsulePaddingRatio = 0.92;
-        _capsuleCornerRatio = 0.30;
-        _capsuleLeftRatio = 0.079;
-        _capsuleBottomRatio = 0.075;
-        _capsuleTitleSize = 15;
-        _capsuleTitleTracking = 5.6;
+        _capsuleHeightRatio = 0.094;
+        _capsuleHeightMin = 44;
+        _capsuleHeightMax = 50;
+        _capsulePaddingRatio = 0.90;
+        _capsuleCornerRatio = 0.50;
+        _capsuleLeftRatio = 0.042;
+        _capsuleBottomRatio = 0.044;
+        _capsuleTitleSize = 13;
+        _capsuleTitleTracking = 2.4;
         _capsuleHaloEnabled = YES;
 
         _welcomeCenterXRatio = 0.50;
@@ -93,13 +93,13 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _loadingBarCenterYRatio = 0.60;
 
         _focusPullDuration = 0.7;
-        _wordmarkFlyDuration = 0.62;   // 阶段 2：字标飞角标 620ms，cubic-bezier(0.333,1,0.667,1)
-        _capsuleMorphDuration = 0.50;   // 阶段 2：细线收拢变胶囊 0.50s，一条 CA 关键帧
+        _wordmarkFlyDuration = 0.68;   // 阶段 2：字标飞角标 620ms，cubic-bezier(0.333,1,0.667,1)
+        _capsuleMorphDuration = 0.44;   // 阶段 2：细线收拢变胶囊 0.50s，一条 CA 关键帧
         _welcomeDelay = 0.50;
-        _revealExpandDuration = 1.0;    // 阶段 3：玻璃铺开 1.0s，easeOutQuint
-        _revealHold = 0.10;
-        _revealFadeDuration = 0.5;
-        _revealCollapseDuration = 0.5;
+        _revealExpandDuration = 0.68;    // 阶段 3：玻璃铺开 1.0s，easeOutQuint
+        _revealHold = 0.06;
+        _revealFadeDuration = 0.32;
+        _revealCollapseDuration = 0.34;
 
         // —— R32 触控保险 / 超时强拆 ——
         _launchWindowTimeoutSeconds = 20.0;
@@ -117,14 +117,14 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
 
         // —— R32 铺开扫光 ——
         _revealSweepEnabled = YES;
-        _revealSweepDuration = 0.9;         // 阶段 3：整屏扫光 900ms
+        _revealSweepDuration = 0.55;         // 阶段 3：整屏扫光 900ms
         _revealSweepPeakAlpha = 0.16;       // ≤0.18
-        _revealSweepDelay = 0.0;
+        _revealSweepDelay = 0.04;
 
         // —— R32C 阶段机硬超时 / 诊断 / 后台模糊 ——
         _clnPhaseHardTimeoutExtra = 1.0;        // loadMaxDuration + 1.0s 无条件推进
         _clnPresenterWatchdogExtra = 2.0;       // presenter 看门狗 loadMaxDuration + 2.0s
-        _clnDiagnosticOverlayEnabled = YES;
+        _clnDiagnosticOverlayEnabled = NO;
         _clnDropFrameInterval = 1.5 / 60.0;    // >1.5 帧间隔记一次掉帧
         _clnBlurCacheEnabled = YES;
         _clnFullscreenFallbackControl = YES;
@@ -133,19 +133,19 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _clnStage1Duration = 2.4;               // 阶段 1 总时长 2.0~3.0
         _clnGlowBloomDuration = 0.8;
         _clnGlowBloomPeak = 0.18;
-        _clnLineGrowDuration = 0.42;
-        _clnWordmarkGrowDuration = 0.52;
+        _clnLineGrowDuration = 0.48;
+        _clnWordmarkGrowDuration = 0.66;
         _clnBarAppearDelay = 1.05;
         _clnBarAccelerateEnd = 0.55;
         _clnStage1SettleScale = 0.985;
         _clnStage1SettleDuration = 0.12;
-        _clnCharStagger = 0.045;
+        _clnCharStagger = 0.032;
         _clnPressDuration = 0.09;
         _clnPressScale = 0.96;
         _clnRippleDuration = 0.6;
         _clnRipplePeakAlpha = 0.22;
-        _clnGlassExpandDuration = 1.0;
-        _clnFlashDuration = 0.4;
+        _clnGlassExpandDuration = 0.68;
+        _clnFlashDuration = 0.32;
         _clnFlashBrightness = 0.03;
         _clnWhooshDuration = 0.4;
         _clnWhooshVolume = 0.25;

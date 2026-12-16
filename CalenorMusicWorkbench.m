@@ -474,7 +474,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R38·REVIEW";
+        fpLabel.text = @"R39·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;

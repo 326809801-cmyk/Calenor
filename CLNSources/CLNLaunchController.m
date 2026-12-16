@@ -60,7 +60,7 @@ typedef struct {
     UILabel *_welcomeLabel;
     UILabel *_noteLabel;
     CLNGlassTextView *_wordmarkBig;
-    CLNGlassTextView *_wordmarkSmall;
+    UILabel *_wordmarkSmall;                 // R39：左上角标改为纯文字（非液态玻璃）
     UIView *_sweepView;                   // R32：铺开后全屏淡白扫光
     UIImpactFeedbackGenerator *_lightHaptic;
     UIImpactFeedbackGenerator *_softHaptic;
@@ -181,11 +181,18 @@ typedef struct {
     lineW.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
     [lineLayer addAnimation:lineW forKey:@"clnLineGrow"];
 
-    // 2) 字标从细线向上长出：mask 整体由底部上推，先只露下方一条，再全露
+    // 2) 字标从细线向上长出：软边蒙版自下而上推开（上缘 32% 羽化），比硬切更丝滑、更有仪式感
     _wordmarkBig.hidden = NO;
     CAGradientLayer *mask = [CAGradientLayer layer];
     mask.frame = big;
-    mask.colors = @[(id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor];
+    mask.startPoint = CGPointMake(0.5, 0.0);
+    mask.endPoint = CGPointMake(0.5, 1.0);
+    mask.colors = @[
+        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor
+    ];
+    mask.locations = @[@0, @0.34, @1];
     _assemblyMask = mask;
     _wordmarkBig.layer.mask = mask;
     mask.frame = CGRectOffset(big, 0, big.size.height);   // 初始模型：移到视图下方
@@ -195,8 +202,8 @@ typedef struct {
     maskUp.duration = growDur;
     maskUp.beginTime = now + t0 + lineDur;
     maskUp.fillMode = kCAFillModeBackwards;
-    // easeOutCubic 控制点 (0.333, 1, 0.68, 1)
-    maskUp.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.333 :1.0 :0.68 :1.0];
+    // easeOutQuint (0.22, 1, 0.36, 1)：长尾缓停，像舞台幕布缓缓升起
+    maskUp.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
     [mask addAnimation:maskUp forKey:@"clnGrowUp"];
 
     // 最终值显式落定，去掉 mask，不依赖动画保持态
@@ -391,7 +398,14 @@ typedef struct {
     // R32：兜底 tap 已上移到窗口级（见 CLNLaunchPresenter），控制器视图不再挂手势。
 
     _wordmarkBig = [[CLNGlassTextView alloc] initWithText:@"" font:[UIFont systemFontOfSize:12]];
-    _wordmarkSmall = [[CLNGlassTextView alloc] initWithText:@"" font:[UIFont systemFontOfSize:12]];
+    // R39：左上角标不再用液态玻璃，改成干净的暖白衬线字 + 很淡投影，更克制耐看。
+    _wordmarkSmall = [[UILabel alloc] initWithFrame:CGRectZero];
+    _wordmarkSmall.numberOfLines = 1;
+    _wordmarkSmall.textAlignment = NSTextAlignmentLeft;
+    _wordmarkSmall.userInteractionEnabled = NO;
+    _wordmarkSmall.textColor = [_cfg.clnWarmWhite colorWithAlphaComponent:0.96];
+    _wordmarkSmall.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.42];
+    _wordmarkSmall.shadowOffset = CGSizeMake(0, 1);
     _wordmarkSmall.alpha = 0;
     [self.view addSubview:_wordmarkSmall];
     [self.view addSubview:_wordmarkBig];
@@ -406,15 +420,7 @@ typedef struct {
     _welcomeLabel.alpha = 0;
     [self.view addSubview:_welcomeLabel];
 
-    // 左上角单屏诊断浮层：ph / cap / win / hit / exit / drop，本身是唯一展示，不刷屏写日志
-    if (_cfg.clnDiagnosticOverlayEnabled) {
-        _diagLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 10, 420, 16)];
-        _diagLabel.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-        _diagLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
-        _diagLabel.userInteractionEnabled = NO;
-        _diagLabel.numberOfLines = 1;
-        [self.view addSubview:_diagLabel];
-    }
+    // R39：左上角代码状诊断小字已移除；调试信息只写日志，不再上屏。
 }
 
 - (void)prepareVideo {
@@ -458,31 +464,11 @@ typedef struct {
     });
 }
 
-/// 画面上给一行很小的提示，8 秒后自己消失。正常情况下不会触发。
+/// R39：播放器降级/取帧问题只写日志，不再在画面上显示“方案一失败”等调试文字。
+/// 降级由 CLNVideoView 静默完成：播放器 → 首帧静态图，画面始终有内容。
 - (void)noteProblem:(NSString *)message {
     if (message.length == 0) { return; }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self->_noteLabel) {
-            UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
-            label.numberOfLines = 2;
-            label.textAlignment = NSTextAlignmentCenter;
-            label.textColor = [UIColor colorWithWhite:1.0 alpha:0.5];
-            label.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-            label.userInteractionEnabled = NO;
-            [self.view addSubview:label];
-            self->_noteLabel = label;
-        }
-        self->_noteLabel.text = message;
-        [self->_noteLabel sizeToFit];
-        CGFloat width = MIN(CGRectGetWidth(self.view.bounds) - 32, MAX(280, CGRectGetWidth(self->_noteLabel.bounds)));
-        self->_noteLabel.frame = CGRectMake((CGRectGetWidth(self.view.bounds) - width) * 0.5,
-                                            CGRectGetHeight(self.view.bounds) - 44,
-                                            width, 30);
-        self->_noteLabel.alpha = 1;
-        [UIView animateWithDuration:0.6 delay:8 options:UIViewAnimationOptionCurveEaseIn animations:^{
-            self->_noteLabel.alpha = 0;
-        } completion:nil];
-    });
+    CLNLog(@"启动页媒体提示（不上屏）：%@", message);
 }
 
 #pragma mark - 字体与文案
@@ -505,7 +491,7 @@ typedef struct {
     return [[NSAttributedString alloc] initWithString:_cfg.launchTitle attributes:@{
         NSFontAttributeName: [self titleFont],
         NSKernAttributeName: @(_cfg.capsuleTitleTracking),
-        NSForegroundColorAttributeName: [_cfg.clnWarmWhite colorWithAlphaComponent:0.96]
+        NSForegroundColorAttributeName: [_cfg.clnWarmWhite colorWithAlphaComponent:0.98]
     }];
 }
 
@@ -529,16 +515,21 @@ typedef struct {
     CGFloat titleWidth = [_cfg.launchTitle sizeWithAttributes:@{ NSFontAttributeName: titleFont }].width
         + _cfg.capsuleTitleTracking * MAX(0, (NSInteger)_cfg.launchTitle.length - 1);
     CGFloat capWidth = titleWidth + capHeight * _cfg.capsulePaddingRatio * 2;
-    CGFloat capX = MAX(_cfg.capsuleLeftRatio * width, safe.left + 8);
+    // R39：启动按钮更靠左下；胶囊更小更精致。
+    CGFloat capX = MAX(_cfg.capsuleLeftRatio * width, safe.left + 6);
     CGFloat capY = height - safe.bottom - _cfg.capsuleBottomRatio * height - capHeight;
     _frames.capsule = CGRectMake(capX, capY, capWidth, capHeight);
     _frames.capsuleRadius = capHeight * _cfg.capsuleCornerRatio;
 
     CGFloat smallFontSize = MIN(MAX(_cfg.wordmarkFontRatio * height, _cfg.wordmarkFontMin), _cfg.wordmarkFontMax);
     UIFont *smallFont = [self wordmarkFontOfSize:smallFontSize];
-    CGSize smallSize = [CLNGlassTextView inkSizeForText:_cfg.wordmark font:smallFont];
-    _frames.wordmarkSmall = CGRectMake(MAX(_cfg.wordmarkLeftRatio * width, safe.left + 8),
-                                      MAX(_cfg.wordmarkTopRatio * height, safe.top + 8),
+    CGRect smallInk = [_cfg.wordmark boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)
+                                                 options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                                              attributes:@{ NSFontAttributeName: smallFont }
+                                                 context:nil];
+    CGSize smallSize = CGSizeMake(ceil(smallInk.size.width), ceil(smallInk.size.height));
+    _frames.wordmarkSmall = CGRectMake(MAX(_cfg.wordmarkLeftRatio * width, safe.left + 4),
+                                      MAX(_cfg.wordmarkTopRatio * height, safe.top + 4),
                                       smallSize.width, smallSize.height);
 
     CGFloat bigFontSize = MIN(_cfg.loadingWordmarkFontRatio * height, _cfg.loadingWordmarkFontMax);
@@ -613,7 +604,8 @@ typedef struct {
     _videoView.frame = self.view.bounds;
 
     [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkBigFontSize]];
-    [_wordmarkSmall setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkSmallFontSize]];
+    _wordmarkSmall.font = [self wordmarkFontOfSize:frames.wordmarkSmallFontSize];
+    _wordmarkSmall.text = _cfg.wordmark;
     _wordmarkSmall.frame = frames.wordmarkSmall;
 
     CGFloat welcomeSize = MIN(MAX(_cfg.welcomeFontRatio * height, _cfg.welcomeFontMin), _cfg.welcomeFontMax);
@@ -820,8 +812,8 @@ typedef struct {
     group.duration = _cfg.wordmarkFlyDuration;
     group.fillMode = kCAFillModeForwards;
     group.removedOnCompletion = NO;
-    // cubic-bezier(0.333, 1, 0.667, 1)，ease-out 家族，无回弹
-    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.333 :1.0 :0.667 :1.0];
+    // R39：easeOutQuint（(0.16,1,0.3,1)）——起飞更快、收尾更柔，像被轻轻安放到位
+    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.16 :1.0 :0.30 :1.0];
 
     __weak typeof(self) weakSelf = self;
     [CATransaction begin];
@@ -832,7 +824,7 @@ typedef struct {
         layer.transform = CATransform3DMakeScale(scale, scale, 1);
         self->_wordmarkBig.hidden = YES;
         self->_wordmarkSmall.alpha = 1;
-        if (self->_cfg.wordmarkSheenEnabled) { [self->_wordmarkSmall playSheen]; }
+        self->_wordmarkSmall.transform = CGAffineTransformIdentity;
     }];
     [layer addAnimation:group forKey:@"clnFly"];
     [CATransaction commit];
@@ -854,10 +846,10 @@ typedef struct {
 
     CAAnimationGroup *group = [CAAnimationGroup animation];
     group.animations = @[sc, op];
-    group.duration = 0.4;
+    group.duration = 0.32;
     group.fillMode = kCAFillModeForwards;
     group.removedOnCompletion = NO;
-    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.333 :1.0 :0.68 :1.0];
+    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
 
     [CATransaction begin];
     [CATransaction setCompletionBlock:^{
@@ -953,11 +945,16 @@ typedef struct {
 
     NSMutableDictionary *base = [NSMutableDictionary dictionaryWithDictionary:@{
         NSFontAttributeName: label.font ?: [UIFont systemFontOfSize:14],
-        NSForegroundColorAttributeName: UIColor.whiteColor
+        NSForegroundColorAttributeName: label.textColor ?: [_cfg.clnWarmWhite colorWithAlphaComponent:0.98]
     }];
     if (attributes) { [base addEntriesFromDictionary:attributes]; }
+    // R39：保存布局给的槽位；sizeToFit 后按槽位中心重新摆放，避免文字缩到胶囊左上角甚至跑出可视区。
+    CGRect slot = label.frame;
     label.attributedText = [[NSAttributedString alloc] initWithString:text attributes:base];
     [label sizeToFit];
+    if (slot.size.width > 1.0 && slot.size.height > 1.0) {
+        label.center = CGPointMake(CGRectGetMidX(slot), CGRectGetMidY(slot));
+    }
     CGRect bounds = label.bounds;
     if (bounds.size.width <= 0 || bounds.size.height <= 0) { return; }
 
@@ -1223,7 +1220,7 @@ typedef struct {
     // 1.10s 角标缩成一点淡出（400ms）；用 dispatch_after 触发，不挂在铺开动画 completion 上
     NSInteger shrinkToken = _teardownToken;
     __weak typeof(self) shrinkWeak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.10 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.72 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         __strong typeof(shrinkWeak) self = shrinkWeak;
         if (!self || shrinkToken != self->_teardownToken) { return; }
@@ -1394,7 +1391,7 @@ typedef struct {
     self.view.backgroundColor = UIColor.clearColor;
 
     __weak typeof(self) weakSelf = self;
-    [UIView animateWithDuration:0.32 delay:hold options:UIViewAnimationOptionCurveEaseOut animations:^{
+    [UIView animateWithDuration:0.24 delay:hold options:UIViewAnimationOptionCurveEaseOut animations:^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
         self->_videoView.alpha = 0;
@@ -1414,7 +1411,7 @@ typedef struct {
     _capsule.glassStrength = 0.5;
     _capsule.tintAlpha = 0;
 
-    [UIView animateWithDuration:_cfg.revealCollapseDuration delay:hold + 0.16
+    [UIView animateWithDuration:_cfg.revealCollapseDuration delay:hold + 0.10
          usingSpringWithDamping:0.86 initialSpringVelocity:0.3
                         options:UIViewAnimationOptionAllowUserInteraction animations:^{
         __strong typeof(weakSelf) self = weakSelf;
@@ -1426,7 +1423,7 @@ typedef struct {
     } completion:^(BOOL finished) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
-        [UIView animateWithDuration:0.34 delay:0.04 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+        [UIView animateWithDuration:0.26 delay:0.03 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self->_capsule.alpha = 0;
             // 拉长 + 横向铺开，像被吸走
             self->_capsule.transform = CGAffineTransformMakeScale(barScale * 1.45, barScale * 0.72);
