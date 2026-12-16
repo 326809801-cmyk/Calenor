@@ -474,7 +474,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R43·REVIEW";
+        fpLabel.text = @"R44·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -3789,6 +3789,9 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
         y += 56;
         sv.contentSize = CGSizeMake(W, y);
     }
+    // R44：返回键必须在所有内容（尤其右侧滚动区）添加完之后再置顶；
+    // 之前在前半段 bringSubviewToFront，随后创建的 right 滚动区盖住右上角返回键 → 点不到/点不动。
+    if (settingsBack) [_content bringSubviewToFront:settingsBack];
 }
 
 // 顶部当前播放 chip（示例图3 顶栏）；tag 0x8802 容器 / 0x8803 标题 / 0x8804 封面
