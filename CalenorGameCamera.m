@@ -90,7 +90,7 @@ static void CalenorWLSmoothCamera(CalenorWLCamera *camera, NSTimeInterval now) {
 }
 
 // -41 R12：状态变化环形缓冲（主线程写、主线程读，无锁）；用于加载期时序取证，裁决后续是否需要 InvalidFrame 代理。
-enum { kCalenorStatusRingCapacity = 16 };
+static const NSUInteger kCalenorStatusRingCapacity = 16;
 typedef struct {
     CalenorGameCameraStatus status;
     NSTimeInterval timestamp; // wall clock（NSDate timeIntervalSince1970）

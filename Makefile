@@ -24,7 +24,7 @@ Calenor_FILES = CLNSources/CLNConfig.m CLNSources/CLNGlassBridge.m CLNSources/CL
 # Dango 转译：ui.hits 命中表每帧重建（prepareFrame removeAllObjects），hit 块捕获 self 为瞬态引用，
 # 与源码 Kotlin 捕获 this 生命周期等价；-Werror 下该误报会阻断编译，按架构事实对该单文件关闭此单项警告（不改任何行为）。
 # 其余文件恢复 -Warc-retain-cycles 告警可见性，不再全局静音。
-Calenor_CFLAGS = -fobjc-arc -DGLES_SILENCE_DEPRECATION -ICLNSources
+Calenor_CFLAGS = -fobjc-arc -DGLES_SILENCE_DEPRECATION -ICLNSources -Wno-gnu-folding-constant
 CalenorDangoCore.m_CFLAGS = -Wno-arc-retain-cycles
 # Dango 转译统一：ui.hits 命中表每帧 prepareFrame removeAllObjects 重建，addHit 块捕获 self 为瞬态引用
 #（与源码 Kotlin 捕获 this 生命周期等价），非 retain cycle；-Werror 下该误报会阻断编译，
