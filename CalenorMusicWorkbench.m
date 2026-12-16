@@ -3683,57 +3683,50 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
         // 嵌入式音乐页仍由主面板标题栏接管（v1.8.0 口径不变，不重复加键）。
         settingsBack = [self settingsBackButton:_content];
     }
-    [self buildNowPlayingChip:8];
-    if (_usesDangoLayout) {
-        UIView *chip = [_content viewWithTag:0x8802];
-        if (chip) {
-            CalenorThemeRemoveLiquidFinish(chip);
-            // R20：顶部 chip 非必要层，frost 填充+描边替代毛玻璃。
-            [[CalenorTheme shared] applyVeilToPanel:chip material:CalenorThemeMaterialStandard];
-        }
-    }
-    // R30 项06：chip 后加会盖在返回键上，置顶保证右上角按键命中区域不被吞（仅调 z 序，不新增层）。
+    // 设置页不再挂当前播放大胶囊（不是设置项，且抢占首行空间）；仅保留右上返回键。
     if (settingsBack) [_content bringSubviewToFront:settingsBack];
 
     if (self.hudSplitLayout) {
         // R26 A1/A2/A3/A4 旧双层卡结构；R27 L1/L6：外层/内层只作透明定位锚点（frame 与 R26 一致，位置一个像素不动），
         // 两张分类卡片的表面由各自按钮走 G1（applySettingsBlockStyle:），选中态仍由 layoutHudCatSelection 上色。
-        CGFloat topY = 54.0;
-        CGFloat pad = 10.0;
-        CGFloat cardR = 20.0;
-        CGFloat cardW = MAX(150.0, W * 0.171) * 0.95;
-        CGFloat nest = 10.0;
+        CGFloat topY = 14.0;
+        CGFloat pad = 12.0;
+        CGFloat cardR = 12.0;
+        CGFloat cardW = 154.0;
+        CGFloat nest = 6.0;
 
         UIView *outer = [[UIView alloc] initWithFrame:CGRectMake(pad, topY, cardW, MAX(60.0, H - topY - pad))];
         outer.autoresizingMask = UIViewAutoresizingFlexibleHeight;
         outer.layer.cornerRadius = cardR;
         outer.layer.cornerCurve = kCACornerCurveContinuous;
-        outer.backgroundColor = [UIColor clearColor];
+        outer.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        outer.layer.borderWidth = 0.5;
+        outer.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.07].CGColor;
         [_content addSubview:outer];
 
         UIView *inner = [[UIView alloc] initWithFrame:CGRectMake(nest, nest, cardW - nest * 2.0, MAX(20.0, outer.bounds.size.height - nest * 2.0))];
         inner.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        inner.layer.cornerRadius = cardR;
+        inner.layer.cornerRadius = 8.0;
         inner.layer.cornerCurve = kCACornerCurveContinuous;
         inner.backgroundColor = [UIColor clearColor];
         [outer addSubview:inner];
 
-        // A4：双层内只有两个「有点带方的胶囊」（圆角 12pt，明显不是全胶囊 rowH/2=17.5），纯文字，点按切换右侧内容。
-        NSArray<NSString *> *caps = @[@"歌词设置", @"灵动岛设置"];
-        CGFloat rowH = 35.0;   // CalenorDangoSidebar.m:172 导航行行高
-        CGFloat rowGap = 2.0;  // CalenorDangoSidebar.m:195 行距
-        CGFloat ly = nest;
+        // 紧凑侧栏：两行扁平导航，无胶囊特效；
+        NSArray<NSString *> *caps = @[@"歌词", @"灵动岛"];
+        CGFloat rowH = 32.0;
+        CGFloat rowGap = 2.0;
+        CGFloat ly = nest - 2.0;
         for (NSUInteger i = 0; i < caps.count; i++) {
             UIButton *c = [UIButton buttonWithType:UIButtonTypeCustom];
             c.tag = 900 + (NSInteger)i;
             c.frame = CGRectMake(nest, ly, inner.bounds.size.width - nest * 2.0, rowH);
             c.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-            c.layer.cornerRadius = 12.0;
+            c.layer.cornerRadius = 7.0;
             c.layer.cornerCurve = kCACornerCurveContinuous;
             c.layer.masksToBounds = YES;
-            // L1/R27 G1：两张分类卡片走统一毛玻璃 + 淡白描边 + 高光圈；frame/位置保持 R26 原值不动（L6 入口位置锁定，只改质感）。
-            [CalenorTheme applySettingsBlockStyle:c];
-            c.titleLabel.font = CalenorWbSettingsMenuFont();
+            c.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+            c.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 0);
+            c.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
             c.titleLabel.adjustsFontForContentSizeCategory = _usesDangoLayout;
             [c setTitle:caps[i] forState:UIControlStateNormal];
             [c setTitleColor:CalenorTheme.labelColor forState:UIControlStateNormal];
@@ -3741,25 +3734,8 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
             [inner addSubview:c];
             ly += rowH + rowGap;
         }
-        // —— 右侧：设置项滚动区（iPadOS 设置风格：内容自带 16pt 圆角分组卡片）——
-        CGFloat rightX = pad + cardW + 8.0;
-        // L3/R27：顶部细条左端对齐下方「歌词显示」标题左边缘（A7 内容左右 22pt、宽封顶 620pt 后居中），
-        // 右端距面板右缘 14pt；不再为右上角返回键预留 58pt。
-        {
-            CGFloat rw = MAX(120.0, W - rightX - pad);
-            CGFloat titleX;
-            if (rw > 620.0) {
-                CGFloat scrollCenter = rightX + rw * 0.5;
-                titleX = MAX(rightX, scrollCenter - 310.0);
-            } else {
-                titleX = rightX + 22.0;
-            }
-            UIView *chip = [_content viewWithTag:0x8802];
-            UILabel *chipTitle = (UILabel *)[chip viewWithTag:0x8803];
-            CGFloat chipW = W - titleX - 14.0;
-            chip.frame = CGRectMake(titleX, 8, chipW, 38);
-            chipTitle.frame = CGRectMake(42, 0, MAX(40.0, chipW - 54.0), 38);
-        }
+        // —— 右侧：紧凑设置滚动区 ——
+        CGFloat rightX = pad + cardW + 10.0;
         UIScrollView *right = [[UIScrollView alloc] initWithFrame:CGRectMake(rightX, topY, MAX(120.0, W - rightX - pad), H - topY - pad)];
         right.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         right.showsVerticalScrollIndicator = YES;
@@ -3875,20 +3851,20 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
 
 // 双栏灵动岛设置（歌词使用独立的 CalenorLyricSettingsView）
 - (void)buildHudRows:(UIScrollView *)sv width:(CGFloat)rw {
-    CGFloat searchH = _usesDangoLayout ? 40.0 : 34.0;
-    CGFloat rowsY = searchH + 16.0;
+    CGFloat searchH = 32.0;
+    CGFloat rowsY = searchH + 14.0;
     // 搜索框只建一次（tag 0x8806），过滤只重建其下方的行容器（tag 0x8805）
     UITextField *tf = (UITextField *)[sv viewWithTag:0x8806];
     if (![tf isKindOfClass:[UITextField class]]) {
-        tf = [[UITextField alloc] initWithFrame:CGRectMake(10, 8, rw - 20, searchH)];
+        tf = [[UITextField alloc] initWithFrame:CGRectMake(0, 4, rw, 32.0)];
         tf.tag = 0x8806;
-        tf.placeholder = @"搜索设置项";
+        tf.placeholder = @"搜索";
         tf.font = [UIFont systemFontOfSize:13];
-        tf.backgroundColor = [UIColor clearColor];
-        tf.layer.cornerRadius = 17.0;
+        tf.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+        tf.layer.cornerRadius = 8.0;
         tf.layer.cornerCurve = kCACornerCurveContinuous;
-        // R27 G1：灵动岛设置搜索框走设置块毛玻璃 + 淡白描边，不再用白色 α0.45 实心块。
-        [CalenorTheme applySettingsBlockStyle:tf];
+        tf.layer.borderWidth = 0.5;
+        tf.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
         tf.text = self.hudSearch;
         tf.leftViewMode = UITextFieldViewModeAlways;

@@ -983,50 +983,41 @@ static char kCalenorAssistSectionKwKey;
     // U-8③：轮廓状态（只读）诊断卡整块删除——状态/路由/片元签名/绘制次数等只读长文本不再展示；
     // 上方 g5 保留启用开关、颜色、HEX 与边框粗细调节，链路通知不变。
 
-    // ===== R31 鱼钩增强（F-10 总开关 + 判定半径；U-8④ 精简，去冗余说明）=====
-    // 总开关绑 FHEnabled()/FHSetEnabled()：OFF 时增强链路全部失效（A 分区 F0/垫/转向三路读开关），
-    // 本侧只做控件；FHSetEnabled 内部已持久化 fh_hook_enabled 并刷新 hook，无需另建存储。
+    // ===== R34 鱼钩增强：总开关/半径、碰撞箱、追踪吸附拆成三张清晰独立卡片 =====
     [self sectionTitle:@"鱼钩增强" in:sv y:&y width:w];
-    [self assistTagSection:sv keywords:@"鱼钩 钩子 判定 半径 吸附 增强 放大"];
-    // 自适应高度：总开关行 + 分隔 + 半径行(步进器) + 碰撞箱开关 + 追踪开关 + 宽/高滑杆两行 + 状态卡 + 底部留白；
-    // 所有子项坐标都落在卡 bounds 内，最小字号/最长文案（“关（纯透传对照）”）下不截断。
-    UIView *p3Card = [self cardIn:sv y:&y width:w height:384.0];
-    p3Card.tag = 0x7101;
-    CGFloat p3W = p3Card.bounds.size.width;
+    [self assistTagSection:sv keywords:@"鱼钩 钩子 判定 半径 碰撞箱 吸附 增强 追踪"];
 
-    UILabel *p3MasterTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 15, p3W - 120, 20)];
-    p3MasterTitle.text = @"鱼钩增强";
-    p3MasterTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-    p3MasterTitle.textColor = CalenorTheme.labelColor;
-    [p3Card addSubview:p3MasterTitle];
-
+    // 1) 总开关 + 判定半径
+    UIView *hookMasterCard = [self cardIn:sv y:&y width:w height:124.0];
+    CGFloat hmW = hookMasterCard.bounds.size.width;
+    UILabel *hMasterTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 13, hmW - 120, 20)];
+    hMasterTitle.text = @"启用鱼钩增强";
+    hMasterTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    hMasterTitle.textColor = CalenorTheme.labelColor;
+    [hookMasterCard addSubview:hMasterTitle];
     UISwitch *p3Master = [[UISwitch alloc] init];
     p3Master.tag = 0x6F20;
     p3Master.onTintColor = [[CalenorTheme shared] accentColor];
     p3Master.on = FHEnabled();
-    p3Master.center = CGPointMake(p3W - 14.0 - 25.5, 25.0);
+    p3Master.center = CGPointMake(hmW - 14.0 - 25.5, 23.0);
     [p3Master addTarget:self action:@selector(fhMasterToggled:) forControlEvents:UIControlEventValueChanged];
     [p3Master addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
-    [p3Card addSubview:p3Master];
-
-    UIView *p3Divider = [[UIView alloc] initWithFrame:CGRectMake(14, 56, p3W - 28, 0.5)];
-    p3Divider.backgroundColor = CalenorTheme.hairlineColor;
-    [p3Card addSubview:p3Divider];
-
-    UILabel *p3Title = [[UILabel alloc] initWithFrame:CGRectMake(14, 68, p3W - 180.0, 20)];
-    p3Title.text = @"判定半径 R";
+    [hookMasterCard addSubview:p3Master];
+    UIView *hmDivider = [[UIView alloc] initWithFrame:CGRectMake(14, 50, hmW - 28, 0.5)];
+    hmDivider.backgroundColor = CalenorTheme.hairlineColor;
+    [hookMasterCard addSubview:hmDivider];
+    UILabel *p3Title = [[UILabel alloc] initWithFrame:CGRectMake(14, 62, hmW - 180.0, 20)];
+    p3Title.text = @"判定半径";
     p3Title.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     p3Title.textColor = CalenorTheme.labelColor;
-    [p3Card addSubview:p3Title];
-
-    UILabel *p3Value = [[UILabel alloc] initWithFrame:CGRectMake(p3W - 14.0 - 166.0, 68, 166.0, 20)];
+    [hookMasterCard addSubview:p3Title];
+    UILabel *p3Value = [[UILabel alloc] initWithFrame:CGRectMake(hmW - 14.0 - 166.0, 62, 166.0, 20)];
     p3Value.tag = 0x6F11;
     p3Value.textAlignment = NSTextAlignmentRight;
     p3Value.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
     p3Value.textColor = CalenorTheme.secondaryLabelColor;
-    [p3Card addSubview:p3Value];
-
-    UIStepper *p3Stepper = [[UIStepper alloc] initWithFrame:CGRectMake(14, 94, 110, 30)];
+    [hookMasterCard addSubview:p3Value];
+    UIStepper *p3Stepper = [[UIStepper alloc] initWithFrame:CGRectMake(14, 86, 110, 30)];
     p3Stepper.tag = 0x6F10;
     p3Stepper.minimumValue = 0.0;
     p3Stepper.maximumValue = FH_MAX_RANGE;
@@ -1034,58 +1025,55 @@ static char kCalenorAssistSectionKwKey;
     p3Stepper.continuous = YES;
     p3Stepper.value = FHP3Radius();
     [p3Stepper addTarget:self action:@selector(p3RadiusChanged:) forControlEvents:UIControlEventValueChanged];
-    [p3Card addSubview:p3Stepper];
-    [self p3RefreshRadiusLabel:p3Card];
+    [hookMasterCard addSubview:p3Stepper];
 
-    // R32 双开关：碰撞箱增强（F0 宽高盒）与追踪吸附（homing）拆成两个独立开关，互不干扰。
-    UILabel *f0BoxTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 132, p3W - 120, 20)];
+    // 2) 碰撞箱增强（独立卡片）
+    UIView *f0BoxCard = [self cardIn:sv y:&y width:w height:182.0];
+    CGFloat fbW = f0BoxCard.bounds.size.width;
+    UILabel *f0BoxTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 13, fbW - 120, 20)];
     f0BoxTitle.text = @"碰撞箱增强";
     f0BoxTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     f0BoxTitle.textColor = CalenorTheme.labelColor;
-    [p3Card addSubview:f0BoxTitle];
+    [f0BoxCard addSubview:f0BoxTitle];
     UISwitch *f0BoxSw = [[UISwitch alloc] init];
     f0BoxSw.tag = 0x6F23;
     f0BoxSw.onTintColor = [[CalenorTheme shared] accentColor];
     f0BoxSw.on = FHF0BoxEnabled();
-    f0BoxSw.center = CGPointMake(p3W - 14.0 - 25.5, 142.0);
+    f0BoxSw.center = CGPointMake(fbW - 14.0 - 25.5, 23.0);
     [f0BoxSw addTarget:self action:@selector(fhF0BoxToggled:) forControlEvents:UIControlEventValueChanged];
     [f0BoxSw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
-    [p3Card addSubview:f0BoxSw];
-
-    UILabel *homingTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 164, p3W - 120, 20)];
-    homingTitle.text = @"追踪吸附";
-    homingTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-    homingTitle.textColor = CalenorTheme.labelColor;
-    [p3Card addSubview:homingTitle];
-    UISwitch *homingSw = [[UISwitch alloc] init];
-    homingSw.tag = 0x6F24;
-    homingSw.onTintColor = [[CalenorTheme shared] accentColor];
-    homingSw.on = FHHomingEnabled();
-    homingSw.center = CGPointMake(p3W - 14.0 - 25.5, 174.0);
-    [homingSw addTarget:self action:@selector(fhHomingToggled:) forControlEvents:UIControlEventValueChanged];
-    [homingSw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
-    [p3Card addSubview:homingSw];
-
-    // 双开关状态卡（只读）：开关切换时由 p3RefreshRadiusLabel 统一刷新。
-    UILabel *fhStatusCard = [[UILabel alloc] initWithFrame:CGRectMake(14, 312, p3W - 28, 48)];
-    fhStatusCard.tag = 0x6F25;
-    fhStatusCard.numberOfLines = 2;
-    fhStatusCard.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-    fhStatusCard.textColor = CalenorTheme.secondaryLabelColor;
-    [p3Card addSubview:fhStatusCard];
-
-    // FixUI：F0 宽相盒宽（X/Z 半宽）/高（Y 半高）独立滑杆，落 fh_f0_box_w / fh_f0_box_h。
-    UISlider *f0WSl = [self sliderRowIn:p3Card y:196.0 title:@"碰撞箱宽（X/Z）"
+    [f0BoxCard addSubview:f0BoxSw];
+    UIView *fbDivider = [[UIView alloc] initWithFrame:CGRectMake(14, 50, fbW - 28, 0.5)];
+    fbDivider.backgroundColor = CalenorTheme.hairlineColor;
+    [f0BoxCard addSubview:fbDivider];
+    UISlider *f0WSl = [self sliderRowIn:f0BoxCard y:56.0 title:@"宽度（X/Z）"
                              valueText:[NSString stringWithFormat:@"%.1f", FHGetF0BoxW()]
                              min:FH_F0_W_MIN max:FH_F0_W_MAX value:FHGetF0BoxW()
                              action:@selector(fhF0WChanged:)];
     f0WSl.tag = 0x6F21;
-    UISlider *f0HSl = [self sliderRowIn:p3Card y:252.0 title:@"碰撞箱高（Y）"
+    UISlider *f0HSl = [self sliderRowIn:f0BoxCard y:116.0 title:@"高度（Y）"
                              valueText:[NSString stringWithFormat:@"%.1f", FHGetF0BoxH()]
                              min:FH_F0_H_MIN max:FH_F0_H_MAX value:FHGetF0BoxH()
                              action:@selector(fhF0HChanged:)];
     f0HSl.tag = 0x6F22;
-    [self p3RefreshRadiusLabel:p3Card];
+
+    // 3) 追踪吸附（独立卡片）
+    UIView *homingCard = [self cardIn:sv y:&y width:w height:58.0];
+    CGFloat hcW = homingCard.bounds.size.width;
+    UILabel *homingTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 18, hcW - 120, 20)];
+    homingTitle.text = @"追踪吸附";
+    homingTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    homingTitle.textColor = CalenorTheme.labelColor;
+    [homingCard addSubview:homingTitle];
+    UISwitch *homingSw = [[UISwitch alloc] init];
+    homingSw.tag = 0x6F24;
+    homingSw.onTintColor = [[CalenorTheme shared] accentColor];
+    homingSw.on = FHHomingEnabled();
+    homingSw.center = CGPointMake(hcW - 14.0 - 25.5, 28.0);
+    [homingSw addTarget:self action:@selector(fhHomingToggled:) forControlEvents:UIControlEventValueChanged];
+    [homingSw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
+    [homingCard addSubview:homingSw];
+    [self p3RefreshRadiusLabel:homingCard];
 
     // ===== R31 快捷发言 =====
     [self sectionTitle:@"快捷发言" in:sv y:&y width:w];
@@ -2654,6 +2642,13 @@ static void CalenorPreopenWrite(NSString *line) {
 
 // ===== R31 鱼钩增强（F-10 总开关 + 半径；诊断/日志只读视图已按 U-8 整块移除）=====
 - (void)p3RefreshRadiusLabel:(UIView *)card {
+    // R34：控件已拆分到多张卡片，统一从顶层容器按 tag 刷新全部控件。
+    UIView *root = card;
+    while (root.superview) {
+        if ([root.superview isKindOfClass:[UIWindow class]]) break;
+        root = root.superview;
+    }
+    card = root;
     UILabel *valueLabel = (UILabel *)[card viewWithTag:0x6F11];
     UIStepper *stepper = (UIStepper *)[card viewWithTag:0x6F10];
     BOOL enabled = FHEnabled();
