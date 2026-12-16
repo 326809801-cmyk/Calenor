@@ -474,7 +474,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R42·REVIEW";
+        fpLabel.text = @"R43·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -2219,8 +2219,10 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
         card.layer.cornerRadius = 14;
         if ([card.layer respondsToSelector:@selector(setCornerCurve:)]) card.layer.cornerCurve = kCACornerCurveContinuous;
         BOOL active = [cur isEqualToString:mode];
-        card.backgroundColor = active ? [[CalenorTheme shared] accentSoftColor]
-                                      : [UIColor colorWithWhite:1 alpha:0.32];
+        card.layer.masksToBounds = YES;
+        [CalenorTheme applySettingsBlockStyle:card];
+        card.backgroundColor = active ? [[[CalenorTheme shared] accentColor] colorWithAlphaComponent:0.18] : UIColor.clearColor;
+        card.layer.borderColor = (active ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
         card.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
         card.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 12);
         NSString *title = [NSString stringWithFormat:@"%@\n%@", mode, [CalenorMusicWorkbench roamModeDesc:mode]];
@@ -3706,8 +3708,6 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
             c.layer.cornerRadius = 14.0;
             c.layer.cornerCurve = kCACornerCurveContinuous;
             c.layer.masksToBounds = YES;
-            c.layer.borderWidth = 0.5;
-            c.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
             c.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
             c.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 12);
             c.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 10);
@@ -3716,6 +3716,7 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
             c.titleLabel.font = CalenorWbSettingsMenuFont();
             [c setTitle:caps[i] forState:UIControlStateNormal];
             [c addTarget:self action:@selector(hudCatTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [CalenorTheme applySettingsBlockStyle:c];
             [_content addSubview:c];
             ly += cardH + cardGap;
         }
@@ -3829,8 +3830,9 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
         UIButton *c = (UIButton *)[_content viewWithTag:900 + i];
         if (![c isKindOfClass:[UIButton class]]) continue;
         BOOL sel = (self.hudCat == i);
-        c.backgroundColor = sel ? [[CalenorTheme shared] accentSoftColor] : [UIColor colorWithWhite:1.0 alpha:0.55];
-        c.layer.borderColor = (sel ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:0.0 alpha:0.08]).CGColor;
+        // 选中态：玻璃上叠一层很淡的强调色 + 强调描边/文字，而不是整块紫色
+        c.backgroundColor = sel ? [[[CalenorTheme shared] accentColor] colorWithAlphaComponent:0.18] : UIColor.clearColor;
+        c.layer.borderColor = (sel ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
         [c setTitleColor:sel ? [[CalenorTheme shared] accentColor] : CalenorTheme.labelColor forState:UIControlStateNormal];
         c.tintColor = sel ? [[CalenorTheme shared] accentColor] : CalenorTheme.secondaryLabelColor;
     }
@@ -3847,11 +3849,11 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
         tf.tag = 0x8806;
         tf.placeholder = @"搜索";
         tf.font = [UIFont systemFontOfSize:13];
-        tf.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.72];
-        tf.layer.cornerRadius = 8.0;
+        tf.backgroundColor = UIColor.clearColor;
+        tf.layer.cornerRadius = 10.0;
         tf.layer.cornerCurve = kCACornerCurveContinuous;
-        tf.layer.borderWidth = 0.5;
-        tf.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
+        tf.layer.masksToBounds = YES;
+        [CalenorTheme applySettingsBlockStyle:tf];
         tf.clearButtonMode = UITextFieldViewModeWhileEditing;
         tf.text = self.hudSearch;
         tf.leftViewMode = UITextFieldViewModeAlways;
@@ -4031,6 +4033,14 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
 - (CGFloat)islandForceIdleRowIn:(UIView *)sv width:(CGFloat)rw y:(CGFloat)y {
     BOOL pad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
     CGFloat rowH = _usesDangoLayout ? CalenorWbDangoDynamicHeight(64.0) : (pad ? 52.0 : 40.0);
+    UIView *glassCard = [[UIView alloc] initWithFrame:CGRectMake(0, y, rw, rowH)];
+    glassCard.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    glassCard.layer.cornerRadius = 14.0;
+    glassCard.layer.cornerCurve = kCACornerCurveContinuous;
+    glassCard.layer.masksToBounds = YES;
+    [sv addSubview:glassCard];
+    [CalenorTheme applySettingsBlockStyle:glassCard];
+
     CGFloat titleH = _usesDangoLayout ? MAX(24.0, rowH * 0.38) : 20;
     CGFloat subY = y + (_usesDangoLayout ? MAX(24.0, rowH * 0.42) : (pad ? 21.0 : 16.0));
     UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(12, y, rw - 110, titleH)];
@@ -4071,8 +4081,12 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     row.frame = CGRectMake(0, y, rw, rowH);
     row.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     row.backgroundColor = [UIColor clearColor];
+    row.layer.cornerRadius = 14.0;
+    row.layer.cornerCurve = kCACornerCurveContinuous;
+    row.layer.masksToBounds = YES;
     [row addTarget:self action:@selector(neteaseAccountTapped) forControlEvents:UIControlEventTouchUpInside];
     [sv addSubview:row];
+    [CalenorTheme applySettingsBlockStyle:row];
 
     UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(12, y, rw - 60, 20)];
     t.text = @"网易云账号";
@@ -4123,6 +4137,14 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     BOOL pad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
     // B2b/§11.6：手机行高 40（含一行 10.5pt 副标题，30pt 会压副标题）；iPad/dango 回退 R19。
     CGFloat rowH = _usesDangoLayout ? CalenorWbDangoDynamicHeight(64.0) : (pad ? 52.0 : 40.0);
+    UIView *glassCard = [[UIView alloc] initWithFrame:CGRectMake(0, y, rw, rowH)];
+    glassCard.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    glassCard.layer.cornerRadius = 14.0;
+    glassCard.layer.cornerCurve = kCACornerCurveContinuous;
+    glassCard.layer.masksToBounds = YES;
+    [sv addSubview:glassCard];
+    [CalenorTheme applySettingsBlockStyle:glassCard];
+
     CGFloat titleH = _usesDangoLayout ? MAX(24.0, rowH * 0.38) : 20;
     CGFloat subY = y + (_usesDangoLayout ? MAX(24.0, rowH * 0.42) : (pad ? 21.0 : 16.0));
     UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(12, y, rw - 110, titleH)];
@@ -4154,6 +4176,14 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     BOOL pad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
     // B2b/§11.6：手机行高 30（段控件 28pt 可容纳）；iPad/dango 回退 R19。
     CGFloat rowH = _usesDangoLayout ? CalenorWbDangoDynamicHeight(48.0) : (pad ? 40.0 : 30.0);
+    UIView *glassCard = [[UIView alloc] initWithFrame:CGRectMake(0, y, rw, rowH)];
+    glassCard.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    glassCard.layer.cornerRadius = 14.0;
+    glassCard.layer.cornerCurve = kCACornerCurveContinuous;
+    glassCard.layer.masksToBounds = YES;
+    [sv addSubview:glassCard];
+    [CalenorTheme applySettingsBlockStyle:glassCard];
+
     UILabel *stl = [[UILabel alloc] initWithFrame:CGRectMake(12, y, MAX(100.0, rw - 260.0), _usesDangoLayout ? rowH : 24)];
     stl.text = @"灵动岛样式";
     stl.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
@@ -4230,7 +4260,11 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     CGFloat rowH = _usesDangoLayout ? CalenorWbDangoDynamicHeight(60.0) : (pad ? 52.0 : 44.0);
     UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, rowH)];
     row.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    row.layer.cornerRadius = 14.0;
+    row.layer.cornerCurve = kCACornerCurveContinuous;
+    row.layer.masksToBounds = YES;
     [sv addSubview:row];
+    [CalenorTheme applySettingsBlockStyle:row];
 
     UILabel *t = [[UILabel alloc] init];
     t.translatesAutoresizingMaskIntoConstraints = NO;

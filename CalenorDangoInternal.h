@@ -133,6 +133,7 @@ NSString *DgDeviceClassReason(void);
 - (BOOL)mouseDown:(int)mx my:(int)my;
 - (void)mouseDrag:(int)mx my:(int)my;
 - (void)mouseUp;
+- (BOOL)isAdjusting;
 @end
 
 // ---------------------------------------------------------------- TracksPage（musicui/TracksPage.kt）

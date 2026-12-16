@@ -33,9 +33,9 @@ static UIStackView *card(void) {
     stack.layer.cornerRadius = 12;
     stack.layer.cornerCurve = kCACornerCurveContinuous;
     // 紧凑、干净的平面分组卡：实色浅底 + 发丝描边；不堆渐变/高光/玻璃特效。
-    stack.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.78];
-    stack.layer.borderWidth = 0.5;
-    stack.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
+    // R43：设置分组卡统一走全插件液态玻璃材质（与主页控制台设置块同一套 applySettingsBlockStyle），
+    // 不再用半透明白实心块，避免“别处玻璃、这里白块”的割裂感。
+    [CalenorTheme applySettingsBlockStyle:stack];
     // R30 项19：卡片必须把 fx / veil / 顶部高光圈 / 行内装饰全部裁进自身圆角路径。
     // 主题层挂的顶部高光 `kCalenorTagGlassTopHi` 是矩形子视图，建壳时 bounds 仍为 .zero，
     // 其 frame 宽 = W − cornerRadius 会算出负值并停在卡片左缘（详见报告根因）；卡片自身
@@ -218,13 +218,14 @@ typedef void (^CalenorLyricValueChange)(float value);
         b.tag = i;
         [b setTitle:modeTitles[i] forState:UIControlStateNormal];
         b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-        b.layer.cornerRadius = 8;
+        b.layer.cornerRadius = 9;
         b.layer.cornerCurve = kCACornerCurveContinuous;
-        b.layer.borderWidth = 0.5;
+        b.layer.masksToBounds = YES;
         [b.heightAnchor constraintEqualToConstant:40].active = YES;
         b.accessibilityLabel = modeTitles[i];
         b.accessibilityIdentifier = [NSString stringWithFormat:@"calenor.lyrics.mode.%ld", (long)i];
         [b addTarget:self action:@selector(modeCapsuleTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [CalenorTheme applySettingsBlockStyle:b];
         [capsules addObject:b];
         [_modeCapsuleRow addArrangedSubview:b];
     }
@@ -254,11 +255,11 @@ typedef void (^CalenorLyricValueChange)(float value);
         _search.font = [UIFont systemFontOfSize:14];
         [_search.heightAnchor constraintEqualToConstant:38].active = YES;
         [_search addTarget:self action:@selector(rebuildSections) forControlEvents:UIControlEventEditingChanged];
-        _search.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.72];
-        _search.layer.cornerRadius = 8.0;
+        _search.backgroundColor = UIColor.clearColor;
+        _search.layer.cornerRadius = 10.0;
         _search.layer.cornerCurve = kCACornerCurveContinuous;
-        _search.layer.borderWidth = 0.5;
-        _search.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
+        _search.layer.masksToBounds = YES;
+        [CalenorTheme applySettingsBlockStyle:_search];
         [_body addArrangedSubview:_search];
     }
     _sections = column(10);
@@ -363,8 +364,9 @@ typedef void (^CalenorLyricValueChange)(float value);
     CalenorLyricModeValue mode = [CalenorLyricMode shared].mode;
     for (UIButton *b in _modeCapsules) {
         BOOL on = (b.tag == (NSInteger)mode);
-        b.backgroundColor = on ? [CalenorTheme shared].accentSoftColor : [UIColor colorWithWhite:1.0 alpha:0.55];
-        b.layer.borderColor = on ? [CalenorTheme shared].accentColor.CGColor : CalenorTheme.hairlineColor.CGColor;
+        // 选中只给很淡的强调色玻璃染色 + 强调字色，不再铺整块紫色实底
+        b.backgroundColor = on ? [[[CalenorTheme shared] accentColor] colorWithAlphaComponent:0.16] : UIColor.clearColor;
+        b.layer.borderColor = (on ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
         [b setTitleColor:on ? [CalenorTheme shared].accentColor : CalenorTheme.labelColor forState:UIControlStateNormal];
         b.tintColor = on ? [CalenorTheme shared].accentColor : CalenorTheme.secondaryLabelColor;
     }

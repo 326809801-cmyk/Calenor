@@ -1488,9 +1488,12 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         }
     }
     BOOL offsetRepaint = migrated && proxyActive; // 已迁移页 offset 驱动的 CG 整壳重绘关闭
+    // R43：底栏音量/进度/音效滑杆拖动时只重绘底栏；不再因为 moved/active 触发整页内容重绘
+    // （之前拖音量每帧连歌单封面一起重绘 → 滑块一帧一帧、卡顿）。同时强制底栏每帧重绘，滑块跟手丝滑。
+    BOOL barAdjust = [self.screen.bar isAdjusting];
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagFrameCommit); // P0-3：帧提交段（脏区失效+内容/底栏重绘+背景层）
     // -36 R4：rect 级脏区——滚动/活动=内容全幅；仅 hover=新旧行带 union；其余不重绘
-    if ((chC || active) && !offsetRepaint) {
+    if ((chC || (active && !barAdjust)) && !offsetRepaint) {
         self.dirtyFullFrames++;
         self.lastDirtyRect = self.bounds;
         [self.contentView setNeedsDisplay];
@@ -1513,7 +1516,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         self.lastHoverRow = newRow;
     }
     // -43 R20：底栏仅在签名变化（播放进度/弹窗/悬停/弹簧）时重绘；滚动期间底栏内容不变，不再跟随 active 整幅重绘
-    if (chB) {
+    if (chB || barAdjust) {
         [self.barView setNeedsDisplay];
         if (self.scrollSessionActive) self.scrollRedrawPerOffsetChange++; // 整壳口径：底栏 CG 失效也计入 offset 重绘
     }
@@ -1796,7 +1799,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     h = [self mix:h v:(uint64_t)(pb.coverURL ? pb.coverURL.hash : 0)];
     h = [self mix:h v:(uint64_t)(int64_t)(pb.duration * 4)];
     h = [self mix:h v:(uint64_t)(pb.lastError ? pb.lastError.hash : 0)];
-    h = [self mix:h v:(uint64_t)(int64_t)(dp.volume * 100)];
+    h = [self mix:h v:[self bits:(double)dp.volume]]; // R43：不再量化到 1%，滑块逐像素连续重绘
+    h = [self mix:h v:(uint64_t)[self.screen.bar isAdjusting]];
     h = [self mix:h v:(uint64_t)dp.shuffle];
     h = [self mix:h v:(uint64_t)dp.repeatOne];
     h = [self mix:h v:(uint64_t)(dp.queue ? dp.queue.count : 0)];

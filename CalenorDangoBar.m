@@ -782,6 +782,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
     NSMutableSet *_failedMembers;
     CGRect _progRect, _volRect;
     BOOL _seeking;
+    BOOL _volDragging;
     CGFloat _seekFraction;
 
     DgAnim *_prevA, *_playA, *_nextA, *_queueA, *_shuffleA, *_repeatA;
@@ -1179,6 +1180,10 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
 }
 
 // [MAP] PlayerBar.kt:296-311 mouseDown
+- (BOOL)isAdjusting {
+    return _seeking || _volDragging || [_tune dragging] || [_eq dragging];
+}
+
 - (BOOL)mouseDown:(int)mx my:(int)my {
     if ([_tune mouseDown:mx my:my]) return YES;
     if ([_eq mouseDown:mx my:my]) return YES;
@@ -1190,6 +1195,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
         return YES;
     }
     if (DgContainsInt(DgExpand(_volRect, 6, 8), mx, my)) {
+        _volDragging = YES;
         [self setVolumeAt:mx];
         return YES;
     }
@@ -1201,13 +1207,17 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
     if (_tune.dragging) { [_tune mouseDrag:mx]; return; }
     if (_eq.dragging) { [_eq mouseDrag:my]; return; }
     if (_seeking) { _seekFraction = [self fractionAt:mx]; return; }
-    if (DgContainsInt(DgExpand(_volRect, 12, 12), mx, my)) [self setVolumeAt:mx];
+    if (_volDragging || DgContainsInt(DgExpand(_volRect, 12, 12), mx, my)) {
+        _volDragging = YES;
+        [self setVolumeAt:mx];
+    }
 }
 
 // [MAP] PlayerBar.kt:331-338 mouseUp
 - (void)mouseUp {
     [_tune mouseUp];
     [_eq mouseUp];
+    _volDragging = NO;
     [DgPlayer.shared persistVolume]; // 音量拖动中只调增益，抬手统一落盘，避免逐帧 UserDefaults 写盘抢占
     if (!_seeking) return;
     _seeking = NO;

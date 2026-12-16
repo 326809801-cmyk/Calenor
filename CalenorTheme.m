@@ -87,16 +87,16 @@ static CalenorGlassTierParams CalenorTierParamsFor(CalenorGlassTier tier) {
 
 // P1-2：设置块/搜索栏玻璃与主面板同源（Standard veil 基准），仅在档位倍率之上叠 1.12 微磨砂，
 // 比主面板厚一点点即可，不再高透；旧值 0.55 把蒙版压到比主面板还薄，是区块“太透”的根因。
-static const CGFloat kCalenorSettingsBlockVeilMul = 1.12;
+static const CGFloat kCalenorSettingsBlockVeilMul = 1.16; // R43：与左导航同基准，仅微微深一点（约 0.066 vs 0.057）
 // 自定义背景生效时：设置区块白底降到 8%~14% 白蒙版（取 0.10），照片可透出来，
 // 轻磨砂层由系统模糊承担；遮罩深度滑杆只管照片暗化，不进这套蒙版。
 static const CGFloat kCalenorSettingsBlockCustomBgVeilAlpha = 0.10;
 // R27 G2：设置块描边宽度（淡白 0.8pt）+ 玻璃关闭时保留的高光圈 alpha。
-static const CGFloat kCalenorSettingsBlockBorderWidth = 0.8;
+static const CGFloat kCalenorSettingsBlockBorderWidth = 0.5; // R43：描边与导航同细，降低白块割裂感
 static const CGFloat kCalenorSettingsBlockOffHiAlpha  = 0.18;
 // 外圈/区块描边统一纯白（杜绝 accent 青蓝圈）：淡白泛光 α 0.08~0.12，普通层 0.10，设置块 0.12。
 static const CGFloat kCalenorBorderAlphaStandard = 0.10;
-static const CGFloat kCalenorBorderAlphaBlock   = 0.12;
+static const CGFloat kCalenorBorderAlphaBlock   = 0.10; // R43：与普通玻璃同一描边强度
 
 @implementation CalenorTheme {
     _Atomic NSUInteger _glassFxCreateCount;
@@ -488,9 +488,9 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         case CalenorThemeMaterialSelection: return [CalenorTheme musicSelectionVeilAlpha];
         case CalenorThemeMaterialBar: return [CalenorTheme musicBarVeilAlpha];
         case CalenorThemeMaterialStandard: return [CalenorTheme musicWindowVeilAlpha];
-        // P1-2：设置块/搜索栏跟随主窗口液态玻璃基准（musicWindowVeilAlpha），再在 applyGlass 内
-        // 乘档位倍率与 1.12 微磨砂；旧版误挂侧栏基准（0.057）再乘 0.55，蒙版偏薄显高透。
-        case CalenorThemeMaterialSettingsBlock: return [CalenorTheme musicWindowVeilAlpha];
+        // R43：设置块/搜索栏与左导航同基准（musicSidebarVeilAlpha），再叠 1.16 微磨砂：
+        // 通透度跟导航一致，只微微深一点点做层次，不再像独立白块一样跳出来。
+        case CalenorThemeMaterialSettingsBlock: return [CalenorTheme musicSidebarVeilAlpha];
     }
     return [CalenorTheme musicWindowVeilAlpha];
 }
