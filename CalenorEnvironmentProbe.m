@@ -124,11 +124,15 @@ BOOL CalenorProbeActive(void) { CalenorEnvironmentProbe *p = [CalenorEnvironment
     // 上一拍后台勘察尚未回主线程则跳过本拍，避免串行队列积压；内存读取绝不放主线程。
     if (self.reading) return;
     self.reading = YES;
+    // R34：相机链是主线程独占状态（防撕裂/合并/状态环均非线程安全），必须在主线程取快照；
+    // 只把目标进程内存读取(eye/指纹)下沉到后台队列。
+    CalenorWLCamera cameraSnapshot;
+    uintptr_t worldSnapshot = 0, clientSnapshot = 0;
+    CalenorGameCameraStatus chain = CalenorGameCameraCopyCamera(&cameraSnapshot, &worldSnapshot, &clientSnapshot);
+    uintptr_t imageBase = CalenorGameCameraImageBase();
+    (void)cameraSnapshot; (void)worldSnapshot;
     dispatch_async(self.probeQueue, ^{
-        CalenorWLCamera camera;
-        uintptr_t world = 0, client = 0;
-        CalenorGameCameraStatus chain = CalenorGameCameraCopyCamera(&camera, &world, &client);
-        (void)world;
+        uintptr_t client = clientSnapshot;
         BOOL chainValid = (chain == CalenorGameCameraReady && client != 0);
         BOOL eyeValid = NO;
         int fingerprintReadable = 0;
@@ -138,10 +142,9 @@ BOOL CalenorProbeActive(void) { CalenorEnvironmentProbe *p = [CalenorEnvironment
             if (client <= UINTPTR_MAX - 0x5B8 && CalenorProbeSafeRead(client + 0x5B8, eye, sizeof(eye))) {
                 eyeValid = isfinite(eye[0]) && isfinite(eye[1]) && isfinite(eye[2]);
             }
-            uintptr_t base = CalenorGameCameraImageBase();
             const uintptr_t candidates[] = {0x103d0018c, 0x103d81b80, 0x103e5b890, 0x10e28ecae};
             for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
-                if (CalenorProbeFingerprintReadable(candidates[i], base)) fingerprintReadable += 1;
+                if (CalenorProbeFingerprintReadable(candidates[i], imageBase)) fingerprintReadable += 1;
             }
         }
 
