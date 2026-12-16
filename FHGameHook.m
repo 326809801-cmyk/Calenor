@@ -295,15 +295,16 @@ static volatile long long gFetchGuardTrip  = 0;   // 守卫解除次数
 
 // 6 个 float 是否构成"可信 AABB"：有限、量级合理、三轴有真实体积且不过大
 static int FHBoxPlausible(const float f[6]) {
+    // R34：不再用 ±512 绝对坐标限制！Minecraft 世界坐标很容易超过 512，旧检查在远坐标区域
+    // 会把合法查询盒判成非法并静默透传，表现就是“碰撞箱有时有效、走远就失效、滑杆调大没用”。
     for (int i = 0; i < 6; i++) {
         uint32_t b;
         memcpy(&b, &f[i], 4);
         if (((b >> 23) & 0xFF) == 0xFF) return 0;              // NaN/Inf
-        if (f[i] > 512.0f || f[i] < -512.0f) return 0;         // 量级（盒坐标不太可能超 ±512）
     }
     float ex = f[3] - f[0], ey = f[4] - f[1], ez = f[5] - f[2];
-    if (ex < 0.25f || ey < 0.25f || ez < 0.25f) return 0;      // 无体积 → 不是搜索盒
-    if (ex > 64.0f || ey > 64.0f || ez > 64.0f) return 0;      // 过大 → 不像鱼钩搜索盒
+    if (!(ex >= 0.25f && ey >= 0.25f && ez >= 0.25f)) return 0; // 无体积/非有限 → 不是搜索盒
+    if (!(ex <= 64.0f && ey <= 64.0f && ez <= 64.0f)) return 0; // 过大 → 不像鱼钩搜索盒
     return 1;
 }
 
@@ -453,9 +454,19 @@ static void *FHFetchBoxLogic(void *level, void *hookActor, void *box, uint64_t r
     int lrHit = (lrVA == FH_FISHFETCH_LR_STATIC);
     if (lrHit) gBoxLRHit++;
     // F-10 总开关：OFF 或宽/高都 <=0 时不换盒、不改入参，一路透传原版盒。
-    // 开关A「碰撞箱增强」：gF0BoxOn 关 或 宽/高都 <=0 时不换盒、不改入参，一路透传原版盒。
-    // 宽（X/Z 半宽）/高（Y 半高）取缓存 gF0BoxW/gF0BoxH（滑杆值已在 FHCommon 夹紧；OFF 落 0）。
-    if (lrHit && gF0BoxOn && (gF0BoxW > 0.0f || gF0BoxH > 0.0f)) {
+    // R34：碰撞箱增强与追踪吸附彻底解耦但共用查询盒入口：
+    // - 开碰撞箱：按 W/H 扩大查询盒（滑杆半宽/半高）
+    // - 开追踪吸附：查询盒至少扩到 32 格（否则远处目标永远不会出现在候选列表里，吸附锁不到人）
+    float queryHalfW = 0.0f, queryHalfH = 0.0f;
+    if (gF0BoxOn) {
+        queryHalfW = gF0BoxW;
+        queryHalfH = gF0BoxH;
+    }
+    if (gHomingOn) {
+        queryHalfW = fmaxf(queryHalfW, 32.0f);
+        queryHalfH = fmaxf(queryHalfH, 32.0f);
+    }
+    if (lrHit && (queryHalfW > 0.0f || queryHalfH > 0.0f)) {
         long long seq = ++gBoxFitSeq;
         uint64_t w0 = 0, w1 = 0, w2 = 0;
         int ok = FHSafeReadU64((uint64_t)box, &w0);
@@ -471,7 +482,7 @@ static void *FHFetchBoxLogic(void *level, void *hookActor, void *box, uint64_t r
         if (FHProbeBudgetAllow() && (seq <= 5 || seq % 200 == 0)) {
             FHLog(@"鱼盒#%lld 盒=[%.2f,%.2f,%.2f]-[%.2f,%.2f,%.2f] 形状=%d W=%.2f H=%.2f",
                   seq, f[0], f[1], f[2], f[3], f[4], f[5], shape,
-                  (double)gF0BoxW, (double)gF0BoxH);
+                  (double)queryHalfW, (double)queryHalfH);
         }
         if (shape) {
             // 盒心不动；X/Z 半宽 = max(原半宽, gF0BoxW)，Y 半高 = max(原半高, gF0BoxH)。
@@ -495,9 +506,9 @@ static void *FHFetchBoxLogic(void *level, void *hookActor, void *box, uint64_t r
                 memcpy(gF0PrevHook, cur, sizeof(gF0PrevHook));
                 gF0PrevHookOk = 1;
             }
-            float hx = fmaxf(0.5f * (f[3] - f[0]), gF0BoxW) + sweep[0];
-            float hy = fmaxf(0.5f * (f[4] - f[1]), gF0BoxH) + sweep[1];
-            float hz = fmaxf(0.5f * (f[5] - f[2]), gF0BoxW) + sweep[2];
+            float hx = fmaxf(0.5f * (f[3] - f[0]), queryHalfW) + sweep[0];
+            float hy = fmaxf(0.5f * (f[4] - f[1]), queryHalfH) + sweep[1];
+            float hz = fmaxf(0.5f * (f[5] - f[2]), queryHalfW) + sweep[2];
             gFishBox[0] = cx - hx; gFishBox[1] = cy - hy; gFishBox[2] = cz - hz;
             gFishBox[3] = cx + hx; gFishBox[4] = cy + hy; gFishBox[5] = cz + hz;
             boxArg = (void *)gFishBox;
@@ -506,7 +517,7 @@ static void *FHFetchBoxLogic(void *level, void *hookActor, void *box, uint64_t r
                 FHLog(@"鱼盒换入#%lld [%.2f..%.2f][%.2f..%.2f][%.2f..%.2f]（W=%.2f H=%.2f 扫掠=[%.2f,%.2f,%.2f]）",
                       sc, gFishBox[0], gFishBox[3], gFishBox[1], gFishBox[4],
                       gFishBox[2], gFishBox[5],
-                      (double)gF0BoxW, (double)gF0BoxH,
+                      (double)queryHalfW, (double)queryHalfH,
                       (double)sweep[0], (double)sweep[1], (double)sweep[2]);
             }
         } else {
@@ -824,7 +835,7 @@ static volatile long long gOmniTicks    = 0;
 // 帧数熔断：同一竿内追击累计超过本次数（≈15s @20tick/s）仍未进入命中半径 → 本竿停写透传，防死循环追击。
 #define FH19_MAX_CHASE_FRAMES 300
 // 写频降半：1=隔帧写入（每两判定帧写一次），0=每帧写。判定/校验/记账每帧照常。
-#define FH19_WRITE_HALVE     1
+#define FH19_WRITE_HALVE     0
 // ── 变体编译开关 ──────────────────────────────────────────────
 // FixUI 定盘：坐标 snap 默认关（保留编译期可开），F0 宽相盒为主力命中机制。
 // A 包（默认 FH19_SNAP_DEFAULT=0）：命中兜底禁用（设计上从不接 C 通道）+ 坐标 snap 默认关，纯原版追击。
@@ -1782,15 +1793,11 @@ static void FHF19Update(void *hookThis) {
         }
     }
 
-    // ── 闸① 飞行态：+0x71C 指针态非空。读不到/为空 = 非 active（收竿/命中/回收/离竿）──
-    // 锚点清空视为本竿结束：清零故障/熔断/目标，下一竿干净开始。
+    // R34：不再把 +0x71C 当作强制门槛（该字段语义此前未真机闭合，若为 0 会让整条吸附永不执行）。
+    // 判定站点本身只在鱼钩判定时触发；只要存在有效目标 + 坐标可读就继续暴力吸附。
     uint64_t activeRaw = 0;
     int activeOk = FHReadUnalignedU64(hook + FH19_ACTIVE_OFF, &activeRaw);
-    if (!activeOk || activeRaw == 0) {
-        FHF19ResetCast();
-        gF19PassiveFrames++;
-        return;
-    }
+    (void)activeOk; (void)activeRaw;
 
     // ── 熔断禁用：本竿已熔断 → 全程透传原版，不再写 ──
     if (gF19BreakerTripped) {
@@ -1928,18 +1935,12 @@ static void FHF19Update(void *hookThis) {
     // ── 路线 c（末选）：位置 snap（现有 F-19 三处 float 直写；编译期开关，默认 0）──
 #if FH19_SNAP_DEFAULT && FH19_WRITE_ALLOWED
     {
-        float step[3] = {dx, dy, dz};
-        if (d > FH19_MAX_STEP_M) {
-            float s = FH19_MAX_STEP_M / d;
-            step[0] = dx * s;
-            step[1] = dy * s;
-            step[2] = dz * s;
-            gF19ClampCount++;
-        }
+        // R34 暴力吸附：不限制每帧位移，直接瞬移到目标盒心；无论钩子速度/轨迹/走位，
+        // 每个判定帧都重新取最近目标并覆盖为最新目标中心，直到原版碰撞判定触发命中。
         float newPos[3] = {
-            gF19HookPos[0] + step[0],
-            gF19HookPos[1] + step[1],
-            gF19HookPos[2] + step[2]
+            gF19TargetCenter[0],
+            gF19TargetCenter[1],
+            gF19TargetCenter[2]
         };
         // R34：newPos 是世界坐标，必须用世界边界(3e7)校验；FHFinite3 是 AABB ±512 专用，
         // 世界坐标常见超过 ±512，旧守卫会每帧判非法并熔断，导致位置 snap 永远写不出。

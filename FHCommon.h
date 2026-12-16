@@ -45,7 +45,7 @@ extern void FHSaveSettings(void);
 #define FH_F0_H_MAX       8.0f
 #define FH_F0_H_DEFAULT   2.0f
 // 穿体扫掠膨胀上限（各轴，格/tick）：查询盒按钩子本 tick 位移膨胀，超出截断；热路径零分配。
-#define FH_F0_SWEEP_MAX   1.0f
+#define FH_F0_SWEEP_MAX   8.0f
 
 // F0 宽相盒宽/高读取与写入（滑杆联动；内部按上述区间夹紧，落 fh_f0_box_w / fh_f0_box_h）。
 extern float FHGetF0BoxW(void);
