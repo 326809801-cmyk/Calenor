@@ -299,6 +299,7 @@ static NSString *const kAuthUA    = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 li
 @property (nonatomic, readwrite) NSInteger vipType;
 @property (nonatomic, readwrite) long long accountId;
 @property (nonatomic, readwrite) BOOL verifiedThisLaunch;
+@property (nonatomic) BOOL cachedHasSession; // R34：内存缓存，避免 contentSig 每帧 SecItemCopyMatching
 @end
 
 @implementation CalenorMusicAuth
@@ -318,11 +319,12 @@ static NSString *const kAuthUA    = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 li
         _vipType = [d integerForKey:kDefVip];
         _accountId = [[d objectForKey:@"music_account_id_cache"] respondsToSelector:@selector(longLongValue)]
                      ? [[d objectForKey:@"music_account_id_cache"] longLongValue] : 0;
+        _cachedHasSession = [self sessionCookie].length > 0;
     }
     return self;
 }
 
-- (BOOL)hasSession { return [self sessionCookie].length > 0; }
+- (BOOL)hasSession { return _cachedHasSession; }
 
 #pragma mark Keychain（凭证唯一存放处）
 
@@ -351,6 +353,7 @@ static NSString *const kAuthUA    = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 li
     if (st != errSecSuccess) {
         NSLog(@"[CalenorMusicAuth] saveSessionCookie SecItemAdd status=%d（凭证未落盘，本次会话仍可用）", (int)st);
     }
+    _cachedHasSession = (st == errSecSuccess);
     _verifiedThisLaunch = NO;
 }
 
@@ -359,6 +362,7 @@ static NSString *const kAuthUA    = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 li
                         (__bridge id)kSecAttrService:  kKCService,
                         (__bridge id)kSecAttrAccount:  kKCAccount};
     SecItemDelete((__bridge CFDictionaryRef)q);
+    _cachedHasSession = NO;
 }
 
 - (void)logout {

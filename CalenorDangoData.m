@@ -22,6 +22,12 @@ const long long DgRecentID = -163004; // 【A6/D-NAV】最近播放伪歌单：�
 const long long DgRoamID   = -163005; // 【A6/D-NAV】私人漫游伪歌单：NemApi privateRoam（需登录）
 const long long DgLocalID  = -163006; // 【B19】本地音乐伪歌单：Documents/音乐导入
 
+// R34：数据层异步完成后主动通知宿主标脏唤醒（复用既有封面通知通道）。
+static void DgNotifyUiDirty(void) {
+    void (^post)(void) = ^{ [[NSNotificationCenter defaultCenter] postNotificationName:@"CalenorDangoCoverCacheDidChange" object:nil]; };
+    if ([NSThread isMainThread]) post(); else dispatch_async(dispatch_get_main_queue(), post);
+}
+
 static NSSet<NSString *> *DgLocalVisibleExtensions(void) {
     static NSSet *s; static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -317,6 +323,7 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
         }
         [self.tracksLoading removeObject:key];
         if (error) { [self.tracksFailed addObject:key]; self.statusText = DgI18nText(@"Source unavailable. Please retry."); self.statusExpiresNanos = 0; }
+        DgNotifyUiDirty();
     };
     if (pid == DgRecentID) { // 【A6】最近播放：读旧工作台同键存储，条目格式 {id,name,ar,al,dt,pt} 与 fromSongDict 兼容
         id v = [[NSUserDefaults standardUserDefaults] objectForKey:@"music_recent_v1"];
@@ -425,6 +432,7 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
         self.searchResults = error ? @[] : out;
         self.searchError = error ? DgI18nText(@"Source unavailable. Please retry.") : @"";
         self.searching = NO;
+        DgNotifyUiDirty();
     }];
 }
 - (void)softRefresh { // Library.kt:201-213
@@ -593,7 +601,7 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
     [[CalenorNemApi shared] artistSongs:aid.longLongValue limit:50 offset:0 completion:^(id result, NSError *error) {
         typeof(self) self = wself; if (!self) return;
         [self.artistLoading removeObject:aid];
-        if (error || ![result isKindOfClass:[NSArray class]]) { [self.artistFailedIds addObject:aid]; return; }
+        if (error || ![result isKindOfClass:[NSArray class]]) { [self.artistFailedIds addObject:aid]; DgNotifyUiDirty(); return; }
         DgArtist *a = [DgArtist new];
         a.aid = aid; a.hotSongs = @[];
         NSMutableArray *songs = [NSMutableArray array];
@@ -602,6 +610,7 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
         a.songCount = songs.count;
         self.artists[aid] = a;
         self.artistAlbumLists[aid] = @[]; // 专辑列表接口未接入（差异点登记）
+        DgNotifyUiDirty();
     }];
 }
 - (NSString *)artistIdFor:(NSString *)name {
@@ -621,6 +630,7 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
             }
         }
         self.artistIds[name] = found;
+        DgNotifyUiDirty();
     }];
     return nil;
 }

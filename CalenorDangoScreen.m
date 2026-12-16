@@ -358,7 +358,8 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     int64_t now = DgNowNanos();
     self.ui.frameDt = self.lastNanos == 0 ? 16 : MIN(50, (now - self.lastNanos) / 1e6f); // :274
     self.lastNanos = now;
-    DgSpringActiveCountReset(); // -42 R13 E1：每帧 prepare 入口清零弹簧活跃计数（配套 E2 网格保活）
+    // R34：弹簧活跃计数改到 frameTick 末尾（active 判定之后）清零，避免上一帧 draw 期内
+    // tick 的 sidebar/bar/rowFade/progress 弹簧在 active 求值前被清掉导致动画只跑一帧。
     [self.grid tick];
     [self.tracks tick];
     [self.artistPage tick];
@@ -1032,6 +1033,7 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
 @property (nonatomic) CGFloat headerCollapse, lastHeaderCollapse;
 @property (nonatomic, strong) CADisplayLink *link;
 @property (nonatomic) CGPoint lastTouch;
+@property (nonatomic) CGSize lastLayoutSize; // R34：bounds 变化强制置脏重绘
 @property (nonatomic) CGPoint touchStart;
 @property (nonatomic) CGPoint lastScrollPoint; // 【B2】逐次 delta 基准
 @property (nonatomic) CGFloat scrollV;         // 【-34 SCROLL】手指速度 pt/ms（指数平滑）
@@ -1328,7 +1330,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         // -35 A27/B16：快捷动作通知 + 2Hz 心跳
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(quickAction:) name:CalenorDangoSidebarQuickActionNotification object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(coverCacheDidChange) name:@"CalenorDangoCoverCacheDidChange" object:nil];
-        _hbTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(heartbeat) userInfo:nil repeats:YES];
+        _hbTimer = [NSTimer timerWithTimeInterval:0.5 target:self selector:@selector(heartbeat) userInfo:nil repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:_hbTimer forMode:NSRunLoopCommonModes];
         // R32 判决性对照：静态壳模式下绕过画布链（contentView/barView/文字层/原生容器摘离），
         // 只挂一次性静态层；窗口/玻璃宿主/代理滚动容器/手势全部保留。
         if (self.expStaticShell) [self installStaticShell];
@@ -1379,12 +1382,9 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     if (self.expStaticShell) return; // 静态壳无画布视图，封面通知不触任何重绘
     if ([self nativeScrollActive]) {
         [self refreshNativeCovers]; // 已迁移页：封面局部刷新，不重跑布局遍/不整幅 CG 重绘
-    } else {
-        self.lastSigC = 0;
-        [self.contentView setNeedsDisplay];
     }
-    self.lastSigB = 0;
-    [self.barView setNeedsDisplay];
+    // R34：统一标脏后由 frameTick 在 prepare 之后重绘，避免用上一帧 ui/lastDirtyRect 先画一帧。
+    self.lastSigC = 0; self.lastSigB = 0; self.lastHoverSig = 0;
     [self wake];
 }
 - (void)pointerHover:(UIHoverGestureRecognizer *)g { // 【B3】鼠标/指针悬停才启用 hover 高亮
@@ -1408,6 +1408,13 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         self.link.paused = NO; // -35 B16
     } else if (!self.window && self.link) {
         [self.link invalidate]; self.link = nil;
+    }
+    // R34：复用视图 teardown 时 hbTimer 被销毁，重新入窗必须重建，否则封面/异步数据/进度永不唤醒。
+    if (self.window && !self.hbTimer) {
+        self.hbTimer = [NSTimer timerWithTimeInterval:0.5 target:self selector:@selector(heartbeat) userInfo:nil repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:self.hbTimer forMode:NSRunLoopCommonModes];
+    } else if (!self.window && self.hbTimer) {
+        [self.hbTimer invalidate]; self.hbTimer = nil;
     }
 }
 - (void)frameTick {
@@ -1455,10 +1462,11 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     uint64_t sc = [self contentSig], sb = [self barSig], hv = [self hoverSig];
     // M-3 嫌疑①：静态按住（self.touching）不再强制 active 全幅重绘——按压反馈由 DgSpringActiveCount 弹簧计数
     // 承担；只有真正拖动（moved/dragMode）或代理滚动在跑才保持 active。避免手指静止期间每帧 setNeedsDisplay 全幅。
+    BOOL pageIntroAnim = (self.screen.ui.pageAt > 0 && (DgNowMillis() - self.screen.ui.pageAt) < 900);
     BOOL active = DgSpringActiveCount > 0 || self.screen.tracks.animating || self.screen.grid.animating
         || (self.moved || self.dragMode) || proxyActive
         || self.screen.textInputActive || (alpha > 0.001 && alpha < 0.999)
-        || self.screen.pageFadeAlpha < 0.999; // -42 R13 E2：网格收尾并入 active 保活
+        || self.screen.pageFadeAlpha < 0.999 || pageIntroAnim; // R34：header/item 入场最长 870ms，不能 120ms 就停帧
     // M-3 根因③：hbPlaying（播放进度变化）不再作为内容区全屏重绘的 active 条件——
     // 进度刷新已由 barSig 的 currentTime 量化签名（chB，仅重绘底栏）覆盖；
     // 旧实现让播放期间 active 恒真，每帧 setNeedsDisplay 整壳，正文内容 0.25s 内并无变化，属纯浪费。
@@ -1520,6 +1528,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     else if (wasPaused && !self.link.paused) self.idlePauseExits++;
     self.wasPaused = self.link.paused;
     self.settledAlpha = alpha;
+    // R34：active/pause 判定完成后清零；紧接着 UIKit drawRect 中的弹簧步进会把计数带回下一帧。
+    DgSpringActiveCountReset();
     self.lastFrameTickMs = (CACurrentMediaTime() - frameNow) * 1000.0;
     if (self.scrollSessionActive) self.scrollMainThreadMaxMs = MAX(self.scrollMainThreadMaxMs, self.lastFrameTickMs);
     CalenorPerfFrameMs(self.lastFrameTickMs); // DeepDiag：帧时长入直方图
@@ -1609,12 +1619,24 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         h = [self mix:h v:sp.fontName.hash];
         h = [self mix:h v:[self bits:sp.logical.origin.x]];
         h = [self mix:h v:[self bits:sp.logical.origin.y]];
-        h = [self mix:h v:[self bits:sp.color.a]];
+        h = [self mix:h v:[self bits:sp.logical.size.width]];
+        h = [self mix:h v:[self bits:sp.logical.size.height]];
+        // R34：颜色 RGB/透明度/视口变换都进 diff 键；不然换色/页面淡入/窗口移动时 UILabel 不更新。
+        h = [self mix:h v:[self bits:sp.color.r]]; h = [self mix:h v:[self bits:sp.color.g]];
+        h = [self mix:h v:[self bits:sp.color.b]]; h = [self mix:h v:[self bits:sp.color.a]];
+        h = [self mix:h v:[self bits:sp.opacity]];
+        h = [self mix:h v:[self bits:sp.logical.size.width]];
+        h = [self mix:h v:[self bits:self.screen.winRect.origin.x]]; h = [self mix:h v:[self bits:self.screen.winRect.origin.y]];
+        h = [self mix:h v:[self bits:self.screen.winRect.size.width]]; h = [self mix:h v:[self bits:self.screen.winRect.size.height]];
+        h = [self mix:h v:[self bits:self.screen.ui.scale]];
+        h = [self mix:h v:[self bits:DgContentScale]]; h = [self mix:h v:[self bits:DgFontScale]];
+        h = [self mix:h v:[self bits:self.bounds.size.width]]; h = [self mix:h v:[self bits:self.bounds.size.height]];
         NSNumber *prev = hashes[i];
         uint64_t prevH = prev ? prev.unsignedLongLongValue : 0;
         if (prevH != h) {
             lb.text = sp.text;
             lb.textColor = DgUIColor(sp.color);
+            lb.alpha = MAX(0.0, MIN(1.0, sp.opacity));
             // R25 修④：字体改走唯一入口 DgLabelFont（与 DgMixedText 的宽度测量同一套），
             // 原来这里写死 [UIFont systemFontOfSize:weight:]、而测量走私有 Inter CTFont，
             // 两套字体宽度不同 → 设置胶囊齿轮+文字不居中、网易云胶囊宽度算错、截断/换行偏移。
@@ -1697,14 +1719,42 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     h = [self mix:h v:(uint64_t)lib.adding];
     h = [self mix:h v:(uint64_t)(lib.addTargets ? lib.addTargets.count : 0)];
     h = [self mix:h v:(uint64_t)lib.addTargetsLoading];
+    // R34：歌单曲目异步加载 / 歌手页解析与加载必须进签名（listRows 只是视口行数）
+    long long openedPid = s.opened.pid;
+    if (openedPid != 0) {
+        NSArray *openedTracks = [lib tracks:openedPid];
+        NSArray *openedProgress = [lib trackProgress:openedPid];
+        h = [self mix:h v:(uint64_t)(openedTracks ? openedTracks.count : 0)];
+        h = [self mix:h v:(uint64_t)[lib loadingTracks:openedPid]];
+        h = [self mix:h v:(uint64_t)(openedProgress ? openedProgress.count : 0)];
+    }
+    if (s.artist.aid.length) {
+        DgArtist *ar = [lib artist:s.artist.aid];
+        NSArray *albums = [lib artistAlbums:s.artist.aid];
+        h = [self mix:h v:(uint64_t)(ar ? 1 : 0)];
+        h = [self mix:h v:(uint64_t)(ar ? ar.hotSongs.count : 0)];
+        h = [self mix:h v:(uint64_t)(albums ? albums.count : 0)];
+        h = [self mix:h v:(uint64_t)[lib artistFailed:s.artist.aid]];
+    }
     h = [self mix:h v:(uint64_t)[DgCovers shared].variantReadyCount];
     h = [self mix:h v:(uint64_t)[DgCovers shared].decodeOK];
+    h = [self mix:h v:(uint64_t)[DgCovers shared].fetchFail];
+    h = [self mix:h v:(uint64_t)[DgCovers shared].decodeFail];
     // 列表/播放器当前播放状态（列表正在播放高亮、底栏按钮）也影响内容区
     CalenorPlaybackStore *pb = [CalenorPlaybackStore shared];
     h = [self mix:h v:(uint64_t)pb.trackId];
     h = [self mix:h v:(uint64_t)pb.state];
-    h = [self mix:h v:(uint64_t)([CalenorMusicAuth shared].hasSession ? 1 : 0)];
-    h = [self mix:h v:(uint64_t)([CalenorMusicAuth shared].nickname ? [CalenorMusicAuth shared].nickname.hash : 0)];
+    DgPlayer *dp = [DgPlayer shared];
+    h = [self mix:h v:(uint64_t)(dp.queue ? dp.queue.count : 0)];
+    h = [self mix:h v:(uint64_t)dp.shuffle];
+    h = [self mix:h v:(uint64_t)dp.repeatOne];
+    h = [self mix:h v:(uint64_t)(dp.message ? dp.message.hash : 0)];
+    h = [self mix:h v:(uint64_t)([DgAccount shared].avatarUrl ? [DgAccount shared].avatarUrl.hash : 0)];
+    // 窗口/视口变化（拖动/缩放/旋转）也必须视为内容变化
+    CGRect wr = self.screen.winRect;
+    h = [self mix:h v:[self bits:wr.origin.x]]; h = [self mix:h v:[self bits:wr.origin.y]];
+    h = [self mix:h v:[self bits:wr.size.width]]; h = [self mix:h v:[self bits:wr.size.height]];
+    h = [self mix:h v:[self bits:self.bounds.size.width]]; h = [self mix:h v:[self bits:self.bounds.size.height]];
     return h;
 }
 - (uint64_t)hoverSig {
@@ -1737,6 +1787,24 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     h = [self mix:h v:[self bits:pr.size.width]]; h = [self mix:h v:[self bits:pr.size.height]];
     h = [self mix:h v:(uint64_t)self.screen.ui.mx]; h = [self mix:h v:(uint64_t)self.screen.ui.my];
     h = [self mix:h v:(uint64_t)DgSpringActiveCount];
+    CalenorPlaybackStore *pb = [CalenorPlaybackStore shared];
+    DgPlayer *dp = [DgPlayer shared];
+    h = [self mix:h v:(uint64_t)pb.trackId];
+    h = [self mix:h v:(uint64_t)pb.state];
+    h = [self mix:h v:(uint64_t)(pb.title ? pb.title.hash : 0)];
+    h = [self mix:h v:(uint64_t)(pb.artist ? pb.artist.hash : 0)];
+    h = [self mix:h v:(uint64_t)(pb.coverURL ? pb.coverURL.hash : 0)];
+    h = [self mix:h v:(uint64_t)(int64_t)(pb.duration * 4)];
+    h = [self mix:h v:(uint64_t)(pb.lastError ? pb.lastError.hash : 0)];
+    h = [self mix:h v:(uint64_t)(int64_t)(dp.volume * 100)];
+    h = [self mix:h v:(uint64_t)dp.shuffle];
+    h = [self mix:h v:(uint64_t)dp.repeatOne];
+    h = [self mix:h v:(uint64_t)(dp.queue ? dp.queue.count : 0)];
+    h = [self mix:h v:(uint64_t)self.screen.lastPageSeen];
+    h = [self mix:h v:(uint64_t)self.screen.login.visible];
+    CGRect br = self.screen.barRect;
+    h = [self mix:h v:[self bits:br.origin.x]]; h = [self mix:h v:[self bits:br.origin.y]];
+    h = [self mix:h v:[self bits:br.size.width]]; h = [self mix:h v:[self bits:br.size.height]];
     return h;
 }
 - (void)openPanelSettings { [self.screen openPanelSettings]; } // -35 A25 公开入口
@@ -2122,7 +2190,14 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     for (DgGlassPanelView *v in self.glassPoolA) { v.hidden = YES; [v removeFromSuperview]; }
     for (DgGlassPanelView *v in self.glassPoolB) { v.hidden = YES; [v removeFromSuperview]; }
     [self.glassPoolA removeAllObjects]; [self.glassPoolB removeAllObjects];
-    self.lastSigC = 0; self.lastSigB = 0;
+    // R34：复用视图复位全部瞬时状态；玻璃池清空后哈希必须同步失效，否则复用后 syncGlass 早退不建池。
+    self.moved = NO; self.dragMode = NO; self.twoFinger = NO; self.touching = NO;
+    self.inputTarget = 0; self.lastTouch = CGPointMake(-1, -1);
+    self.lastSigC = 0; self.lastSigB = 0; self.lastHoverSig = 0; self.lastHoverRow = -1;
+    self.lastSlotHashA = 0; self.lastSlotHashB = 0;
+    self.lastSyncGlassOnA = !DgGlassBackendEnabled; self.lastSyncGlassOnB = !DgGlassBackendEnabled;
+    self.settledAlpha = -1.0;
+    [self.screen.ui.hits removeAllObjects];
 }
 - (void)setHidden:(BOOL)hidden {
     [super setHidden:hidden];
@@ -2161,7 +2236,9 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     BOOL rl = lib.recommendLoading, cl = lib.chartsLoading;
     NSUInteger vr = [DgCovers shared].variantReadyCount;
     BOOL sigDirty = ([self contentSig] != self.lastSigC) || ([self barSig] != self.lastSigB);
-    if (appearanceChanged || ge != self.hbGlass || self.hbPlaying || !CGRectEqualToRect(cf, self.hbFrame) || pg != self.hbPage
+    BOOL frameChanged = !CGRectEqualToRect(cf, self.hbFrame);
+    if (frameChanged) { self.lastSigC = 0; self.lastSigB = 0; self.lastHoverSig = 0; }
+    if (appearanceChanged || ge != self.hbGlass || self.hbPlaying || frameChanged || pg != self.hbPage
         || tid != self.hbTrackId || dec != self.hbDecode
         || vr != self.hbVariantReady || rc != self.hbRecCount || cc != self.hbChartCount
         || rl != self.hbRecLoad || cl != self.hbChartLoad || sigDirty) {
@@ -2386,6 +2463,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     // -36 R4：槽签名不变且玻璃门控不变→整段跳过（滚动期禁玻璃槽重建/重应用）
     uint64_t hh = 1469598103934665603ULL ^ (uint64_t)slots.count;
     for (DgGlassSlot *s in slots) {
+        hh = [self mix:hh v:[self bits:s.opacity]]; // R34：淡入/淡出/调音面板 alpha 必须进签名，否则早退不更新 alpha
         hh = [self mix:hh v:[self bits:s.bounds.origin.x]];
         hh = [self mix:hh v:[self bits:s.bounds.origin.y]];
         hh = [self mix:hh v:[self bits:s.bounds.size.width]];
@@ -2414,7 +2492,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     BOOL *lastOn = (host == self.glassHostA) ? &_lastSyncGlassOnA : &_lastSyncGlassOnB;
     // 哈希/门控不变先早退：兜底重试由 didMoveToWindow / layoutSubviews 的 retryGlassPending 与
     // 下方真实挂载面板逐槽 retry 承担，避免每一绘制遍都遍历池并调用 Theme 重试入口。
-    if (hh == *lastH && DgGlassBackendEnabled == *lastOn) return;
+    if (hh == *lastH && DgGlassBackendEnabled == *lastOn && pool.count >= slots.count) return;
     *lastH = hh; *lastOn = DgGlassBackendEnabled; self.lastSyncGlassOn = DgGlassBackendEnabled;
     CGFloat winR = (host == self.glassHostA && self.screen.cornerRadiusProvider) ? self.screen.cornerRadiusProvider() : -1; // -37 J3 窗槽身份
     BOOL glassOn = DgGlassBackendEnabled;
@@ -2552,6 +2630,14 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
+    if (self.bounds.size.width > 1 && self.bounds.size.height > 1 &&
+        fabs(self.bounds.size.width - self.lastLayoutSize.width) > 0.5 || fabs(self.bounds.size.height - self.lastLayoutSize.height) > 0.5) {
+        self.lastLayoutSize = self.bounds.size;
+        self.lastSigC = 0; self.lastSigB = 0; self.lastHoverSig = 0;
+        [self wake];
+    } else if (self.lastLayoutSize.width < 0.5) {
+        self.lastLayoutSize = self.bounds.size;
+    }
     [self retryGlassPending];
 }
 // ---------------------------------------------------------------- 触控映射（差异点 D-TOUCH）
@@ -2572,6 +2658,10 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     CGPoint p = [t locationInView:self];
     self.lastTouch = p;
     if (!self.touching) return;
+    // R34：拖动期立即更新逻辑坐标，避免底栏滑块/滚动条/窗口拖拽用上一帧旧坐标滞后一帧。
+    CGPoint lpm = DgViewToLogical(p, self.screen);
+    self.screen.ui.mx = (int)lpm.x;
+    self.screen.ui.my = (int)lpm.y;
     CGFloat dx = p.x - self.touchStart.x, dy = p.y - self.touchStart.y;
     if (!self.moved && dx * dx + dy * dy > 64.0) { // 平方距离比较，避免拖动阈值判定走 sqrt
         self.moved = YES;
@@ -2644,26 +2734,36 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         [self.screen mouseClicked:0];
         [self.screen mouseReleased];
     }
-    // R34：点按/选项切换后强制下一次绘制，避免 contentSig 白名单漏字段导致“点了卡住、下滑才出来”。
+    // R34：点按/选项切换/拖动结束都统一标脏+唤醒，由下一帧 frameTick 在 prepare 之后重绘
+    // （不直接 setNeedsDisplay，避免用上一帧 ui/lastDirtyRect 先画一帧）。
     if (!wasMoved) {
         uint64_t sigCAfter = [self contentSig];
         uint64_t sigBAfter = [self barSig];
         BOOL sigChanged = (sigCAfter != sigCBefore) || (sigBAfter != sigBBefore);
         NSString *key = self.screen.lastHitKey.length ? self.screen.lastHitKey : @"tap";
         CalenorPerfUiAction(key.UTF8String, wasPaused ? 1 : 0, sigChanged ? 1 : 0);
-        self.lastSigC = 0;
-        self.lastSigB = 0;
-        [self.contentView setNeedsDisplay];
-        [self.barView setNeedsDisplay];
-        [self wake];
     }
+    // R34：moved/dragMode 必须在抬手时复位，旧实现只在 touchesBegan 清，导致拖动后 active 恒真、
+    // 下一次点击又被复位后停帧（“下滑一下加载出来、点一下又卡住”）。
+    self.moved = NO;
+    self.dragMode = NO;
+    self.twoFinger = NO;
+    self.lastSigC = 0;
+    self.lastSigB = 0;
+    self.lastHoverSig = 0;
+    [self wake];
     self.lastTouch = CGPointMake(-1, -1); // 抬起后无悬停（触屏无鼠标悬停；差异点 D-HOVER）
 }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     self.touching = NO;
     CalenorPanelPerfActivityEnd(); // R32：取消同样收口闲时计时
-    if (self.moved && !self.dragMode && ![self nativeScrollActive] && DgScreenState.shared.page != DgPageSETTINGS) [self.screen.tracks endDragWithVelocity:0];
+    BOOL wasMoved = self.moved;
+    BOOL wasDrag = self.dragMode;
+    if (wasMoved && !wasDrag && ![self nativeScrollActive] && DgScreenState.shared.page != DgPageSETTINGS) [self.screen.tracks endDragWithVelocity:0];
     [self.screen mouseReleased];
+    self.moved = NO; self.dragMode = NO; self.twoFinger = NO;
+    self.lastSigC = 0; self.lastSigB = 0; self.lastHoverSig = 0;
+    [self wake];
     self.lastTouch = CGPointMake(-1, -1);
 }
 // ---------------------------------------------------------------- 输入桥接（搜索/筛选）
@@ -2690,16 +2790,16 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         [self.screen.tracks resetScroll];
         [self.screen.tracks resetCoverflow];
     }
-    // R34：输入过滤词长度未变但内容变化时旧签名会漏刷，统一强制重绘。
+    // R34：输入过滤词长度未变但内容变化时旧签名会漏刷，统一标脏交给下一帧 frameTick 重绘。
     self.lastSigC = 0;
     self.lastSigB = 0;
-    [self.contentView setNeedsDisplay];
-    [self.barView setNeedsDisplay];
     [self wake];
 }
 - (void)inputReturn {
     if (self.inputTarget == 1) [self.screen doSearch];
     else if (self.inputTarget == 2) self.screen.tracks.filterFocused = NO;
+    self.lastSigC = 0; self.lastSigB = 0;
+    [self wake];
 }
 @end
 

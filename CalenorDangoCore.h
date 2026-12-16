@@ -179,6 +179,7 @@ extern NSUInteger DgHitsCreatedTotal;
 @property (nonatomic, copy) NSString *text;
 @property (nonatomic, copy) NSString *fontName;
 @property (nonatomic) DgColor color;
+@property (nonatomic) CGFloat opacity;       // 收集时 ctx 透明度（UILabel 覆盖层须同步乘回）
 @property (nonatomic) NSTextAlignment align;
 @property (nonatomic) CGRect clip;           // UI-7：收集时所在裁剪区；CGRectIsNull=无裁剪
 @end

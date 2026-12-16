@@ -1500,8 +1500,7 @@ static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
                 hasDist = 1;
             }
             if (tc == FH_TGT_PLAYER) {
-                if (gF18TargetPlayer == NULL || !hasDist || gF18TargetDist2 < 0.0f ||
-                    (hasDist && d2 < gF18TargetDist2)) {
+                if (gF18TargetPlayer == NULL || (hasDist && (gF18TargetDist2 < 0.0f || d2 < gF18TargetDist2))) {
                     gF18TargetPlayer = (void *)(uintptr_t)e;
                     strncpy(gF18TargetName, name, sizeof(gF18TargetName) - 1);
                     gF18TargetName[sizeof(gF18TargetName) - 1] = '\0';
@@ -1511,8 +1510,7 @@ static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
                     gF18TargetDist2 = hasDist ? d2 : -1.0f;
                 }
             } else {
-                if (gF18TargetMob == NULL || !hasDist || gF18MobDist2 < 0.0f ||
-                    (hasDist && d2 < gF18MobDist2)) {
+                if (gF18TargetMob == NULL || (hasDist && (gF18MobDist2 < 0.0f || d2 < gF18MobDist2))) {
                     gF18TargetMob = (void *)(uintptr_t)e;
                     strncpy(gF18MobName, name, sizeof(gF18MobName) - 1);
                     gF18MobName[sizeof(gF18MobName) - 1] = '\0';
@@ -1835,7 +1833,14 @@ static void FHF19Update(void *hookThis) {
     int hookWorld = gF19HookPosOk && FH19CoordValidWorld(gF19HookPos);
     int tgtWorld  = FH19CoordValidWorld(gF19TargetCenter);
     // R34：检查本帧目标距离 srcDist2；旧代码读上一帧/重置后的 gF19Dist2(-1) → 每竿必熔断、追踪吸附永不生效。
-    if (srcDist2 < 0.0f || !tgtWorld || !hookWorld) {
+    // R34：目标盒/钩子距离暂时读不到（srcDist2<0）只是本帧无数据，不计故障；否则玩家 AABB 尚未
+    // 解析出来的第一帧就会熔断。只有坐标非法（NaN/超界）才累计故障。
+    if (srcDist2 < 0.0f) {
+        gF19SrcRangeFail++;
+        gF19PassiveFrames++;
+        return;
+    }
+    if (!tgtWorld || !hookWorld) {
         gF19SrcRangeFail++;
         gF19WriteSkipBadCoord++;
         FHF19BreakerOnFault();
@@ -1936,7 +1941,9 @@ static void FHF19Update(void *hookThis) {
             gF19HookPos[1] + step[1],
             gF19HookPos[2] + step[2]
         };
-        if (!FHFinite3(newPos)) {
+        // R34：newPos 是世界坐标，必须用世界边界(3e7)校验；FHFinite3 是 AABB ±512 专用，
+        // 世界坐标常见超过 ±512，旧守卫会每帧判非法并熔断，导致位置 snap 永远写不出。
+        if (!FH19CoordValidWorld(newPos)) {
             FHF19BreakerOnFault();
             gF19PassiveFrames++;
             return;

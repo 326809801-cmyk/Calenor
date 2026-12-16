@@ -1039,6 +1039,7 @@ NSUInteger DgHitsCreatedTotal = 0;
     if (!text.length) return;
     DgTextSpec *sp = [DgTextSpec new];
     sp.logical = logical; sp.text = text; sp.fontName = font ?: DgFontRegular; sp.color = color;
+    sp.opacity = self.ctx.getOpacity;
     sp.align = NSTextAlignmentLeft;
     sp.clip = self.mt.hasClip ? self.mt.clip : CGRectNull; // UI-7：随规格带出当前裁剪区，供覆盖层标签同步隐藏
     // R25 修②：按当前绘制区域分流，内容区与底栏互不覆盖
@@ -1172,7 +1173,11 @@ NSUInteger DgHitsCreatedTotal = 0;
     [self addHit:DgIntersect(DgExpand(b, 4, 4), clip) key:nil action:action];
 }
 - (CGFloat)easeOut:(CGFloat)t { CGFloat u = 1 - MIN(1, MAX(0, t)); return 1 - u*u*u; } // Ui.kt:206-209
-- (CGFloat)approach:(CGFloat)pos target:(CGFloat)target timeMs:(CGFloat)timeMs { return pos + (target-pos)*(1 - expf(-self.frameDt/timeMs)); } // Ui.kt:212
+- (CGFloat)approach:(CGFloat)pos target:(CGFloat)target timeMs:(CGFloat)timeMs { // Ui.kt:212
+    CGFloat next = pos + (target-pos)*(1 - expf(-self.frameDt/timeMs));
+    if (fabs(target - next) > 0.002f) DgSpringActiveCount++; // R34：prepare 阶段的趋近动画也要保活
+    return next;
+}
 - (CGFloat)easeScroll:(CGFloat)pos target:(int)target snapRows:(int)snapRows { // Ui.kt:215-219
     // -42 R13 B-R1：距离超 snapRows 不再直跳目标（异步数组收缩场景会瞬间回跳）；改短时长趋近，位置由趋近跟随
     CGFloat timeMs = (fabs(pos-target) > snapRows) ? 24.0f : 70.0f;

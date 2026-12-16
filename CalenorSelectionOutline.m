@@ -685,17 +685,47 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
     [self.canvas.layer addSublayer:self.diagText];
 }
 
-- (void)start {
-    if (self.link) return;
-    [self ensureCanvas];
+- (void)attachCanvasNow {
+    if (!self.canvas) return;
     [[CalenorLayerHost shared] attachView:self.canvas];
     diagAttachOk = 1;
+}
+
+- (void)sceneBecameActive:(__unused NSNotification *)note {
+    // R34：dylib constructor 里启动时 UIWindowScene 还没就绪，CalenorLayerHost 会建出无 scene 的窗；
+    // scene 激活后重新 attachView 让 ensureWindow 绑定 scene，避免覆盖层永不上屏。
+    __weak typeof(self) wself = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(wself) self = wself;
+        if (self && self.link) [self attachCanvasNow];
+    });
+}
+
+- (void)start {
+    if (self.link) {
+        [self attachCanvasNow];
+        return;
+    }
+    [self ensureCanvas];
+    [self attachCanvasNow];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UISceneDidActivateNotification object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIWindowSceneDidActivateNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sceneBecameActive:) name:UISceneDidActivateNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sceneBecameActive:) name:UIWindowSceneDidActivateNotification object:nil];
+    // scene 可能稍后才出现：启动后再兜底补挂一次。
+    __weak typeof(self) wself = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(wself) self = wself;
+        if (self && self.link) [self attachCanvasNow];
+    });
     self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(renderFrame:)];
     self.link.preferredFramesPerSecond = 60;
     [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
 - (void)stop {
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UISceneDidActivateNotification object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIWindowSceneDidActivateNotification object:nil];
     [self.link invalidate];
     self.link = nil;
     if (self.canvas.superview) [[CalenorLayerHost shared] detachView:self.canvas];

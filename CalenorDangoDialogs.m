@@ -36,14 +36,6 @@ static UIWindow *DgActiveKeyWindow(void) {
 
 // [DIFF D-QR] 源码二维码轮询登录；Calenor 无二维码后端 → 走项目既有官方登录承接页
 // （CalenorMusicAuth.presentLoginOnWindow:completion:；成功后 refreshAll 等价 Data.m openLoginFromView: 完成回调）
-static void DgBridgeLogin(void) {
-    UIWindow *w = DgActiveKeyWindow();
-    [[CalenorMusicAuth shared] presentLoginOnWindow:w completion:^(BOOL success) {
-        if (success) { [CalenorUISfx play:CalenorSfxSuccess];
-            [[CalenorMusicAuth shared] refreshAccountInfo:^(BOOL ok) { (void)ok; [[DgLibrary shared] refreshAll]; }];
-        } // A.4：登录成功 Success
-    }];
-}
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -289,6 +281,31 @@ static NSString *DgMusicSourceLabel(DgMusicSource s) { // MusicSource.label（Mu
     // [DIFF D-QR] 源码 cancel() 结束轮询/会话；无后端 → 空转（保留调用时序：close 先于 cancel 语义位置）
 }
 
+// R34：原生登录承接完成后必须关闭 Dango 登录层并刷新账号，否则二维码占位层会永远挡住。
+- (void)bridgeLogin {
+    __weak typeof(self) weakSelf = self;
+    UIWindow *w = DgActiveKeyWindow();
+    [[CalenorMusicAuth shared] presentLoginOnWindow:w completion:^(BOOL success) {
+        DgLoginDialog *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_visible = NO;
+        strongSelf->_loginState = success ? DgLoginSuccess : DgLoginIdle;
+        if (success) {
+            [CalenorUISfx play:CalenorSfxSuccess];
+            [[CalenorMusicAuth shared] refreshAccountInfo:^(BOOL ok) {
+                (void)ok;
+                [[DgLibrary shared] refreshAll];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[NSNotificationCenter defaultCenter] postNotificationName:@"CalenorDangoCoverCacheDidChange" object:nil];
+                });
+            }];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"CalenorDangoCoverCacheDidChange" object:nil];
+        });
+    }];
+}
+
 // [MAP] LoginDialog.kt:54-63 uploadQr()：新二维码传成贴图；版本+音源未变则空转；旧贴图删除、重新上传
 - (void)uploadQr {
     UIImage *img = nil; // [DIFF D-QR] image = native? NativeLogin.qrImage : NeteaseLogin.qrImage；恒 nil
@@ -328,8 +345,6 @@ static NSString *DgMusicSourceLabel(DgMusicSource s) { // MusicSource.label（Mu
     // :78-83 state == SUCCESS：关闭弹窗、cancel、Library.refreshAll()、return
     if (state == DgLoginSuccess) {
         _visible = NO;
-        // [DIFF D-QR] 源码 NativeLogin.cancel()/NeteaseLogin.cancel()；无后端空转
-        [[CalenorMusicAuth shared] refreshAccountInfo:^(BOOL ok) { (void)ok; [[DgLibrary shared] refreshAll]; }];
         return;
     }
 
@@ -388,7 +403,7 @@ static NSString *DgMusicSourceLabel(DgMusicSource s) { // MusicSource.label（Mu
 
     // [DIFF D-QR] 源码二维码本身即登录入口；无扫码后端 → 占位区登记一个等价命中，桥接项目既有登录承接页
     // （等价 Data.h DgAccount.openLoginFromView: 入口；本弹窗上下文无 UIView，直接走 CalenorMusicAuth keyWindow 承接）
-    [self addLocalHit:qrBox action:^{ DgBridgeLogin(); }];
+    [self addLocalHit:qrBox action:^{ [weakSelf bridgeLogin]; }];
 
     // :119-130 状态提示文案 msg（when state；WAITING 再按 provider 分支）
     NSString *msg;
@@ -441,7 +456,7 @@ static NSString *DgMusicSourceLabel(DgMusicSource s) { // MusicSource.label（Mu
         [self addLocalHit:b action:^{
             // [DIFF D-QR] 源码 native? NativeLogin.start(provider) : NeteaseLogin.start() 重新拉码；
             // 无后端 → 复用既有登录承接入口
-            DgBridgeLogin();
+            [weakSelf bridgeLogin];
         }];
     }
 }
@@ -500,7 +515,7 @@ static NSString *DgMusicSourceLabel(DgMusicSource s) { // MusicSource.label（Mu
         CGRect b = DgB(box.origin.x + (w - bw) / 2.0f, DgBottom(box) - 44.0f, bw, 28.0f);
         [ctx drawShape:b style:DgShape(DgRed, 14.0f)];
         [_ui text:label x:b.origin.x + 14.0f y:b.origin.y + 9.0f size:12.0f color:DgTextPrimary font:DgFontMedium];
-        [self addLocalHit:b action:^{ DgBridgeLogin(); }]; // [DIFF D-QR]
+        [self addLocalHit:b action:^{ [weakSelf bridgeLogin]; }]; // [DIFF D-QR]
     }
 }
 
