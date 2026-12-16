@@ -1,0 +1,17 @@
+N=15000, slots=7, mean_count=2142.857
+min_count=2142, max_count=2143
+slot_count_variation=0.047%
+heat_hits=0
+adjacent_same_slot=0
+max_side_run=2
+range1 min_abs_side_horizontal_block=5.700
+range1 max_abs_horizontal_block=6.000 (limit=6.0)
+range1 max_abs_vertical_block=4.000 (random limit=4.0)
+manual+random max_abs_total_vertical_block=8.000 (total limit=8.0)
+range=0.00 min_abs_horizontal_block=1.250 max_abs_vertical_block=0.000
+range=0.50 min_abs_horizontal_block=3.475 max_abs_vertical_block=2.150
+range=1.00 min_abs_horizontal_block=5.700 max_abs_vertical_block=4.000
+billboard_normal_dot_toward_camera=5.000 for 0 degrees
+billboard_normal_dot_toward_camera=5.000 for 90 degrees
+billboard_normal_dot_toward_camera=5.000 for 180 degrees
+billboard_normal_dot_toward_camera=5.000 for 270 degrees

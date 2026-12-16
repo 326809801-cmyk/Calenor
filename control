@@ -1,0 +1,9 @@
+Package: com.yuxiang.minecraftmusic
+Name: Calenor
+Version: 1.9.20-53-R32E
+Architecture: iphoneos-arm64
+Description: Calenor R32E · 启动页触控竞态根治与动效重做 + 私人漫游 35 项场景接入与 38 项接口探测 + 收藏歌单全量分页 + 悬浮底栏浮岛材质 + 面板卡顿对照实验开关
+Maintainer: Calenor
+Author: Calenor
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 15.0)

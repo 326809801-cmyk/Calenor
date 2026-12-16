@@ -1,0 +1,5 @@
+.theos/
+packages/
+out/
+build.log
+.DS_Store

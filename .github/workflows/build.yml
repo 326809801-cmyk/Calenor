@@ -1,0 +1,69 @@
+name: Build Calenor
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          brew update --quiet || true
+          brew install ldid dpkg --quiet || brew install ldid dpkg
+
+      - name: Setup Theos
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/theos/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/theos/sdks"
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "Using Xcode iOS SDK $SDK_VER at $SDK_PATH"
+          ln -sfn "$SDK_PATH" "$RUNNER_TEMP/theos/sdks/iPhoneOS${SDK_VER}.sdk"
+          ls -la "$RUNNER_TEMP/theos/sdks"
+
+      - name: Build package
+        run: |
+          set -o pipefail
+          source ./env.sh
+          make clean || true
+          make package FINALPACKAGE=1 2>&1 | tee build.log
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p out
+          cp packages/*.deb out/ 2>/dev/null || true
+          DYLIB="$(find .theos -name 'Calenor.dylib' -type f | head -n 1)"
+          if [ -n "$DYLIB" ]; then cp "$DYLIB" out/Calenor.dylib; fi
+          ls -la out || true
+          tail -n 120 build.log || true
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Calenor-build-${{ github.run_number }}
+          path: |
+            out/*
+            build.log
+
+      - name: Publish latest release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ls out/*.deb out/Calenor.dylib >/dev/null 2>&1; then
+            gh release delete latest --yes --cleanup-tag 2>/dev/null || true
+            gh release create latest out/* --title "Latest Calenor build" --notes "Automated build from ${GITHUB_SHA}" --prerelease
+          fi

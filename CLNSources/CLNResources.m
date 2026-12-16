@@ -1,0 +1,208 @@
+#import "CLNResources.h"
+#import "CLNGlassBridge.h"
+#import <CoreText/CoreText.h>
+#import <CoreImage/CoreImage.h>
+
+static NSBundle *CLNLaunchBundle(void) {
+    static NSBundle *bundle;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<NSURL *> *candidates = [NSMutableArray array];
+        const char *dylibPath = CLNDylibPath();
+        if (dylibPath) {
+            NSURL *dylibURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:dylibPath]];
+            [candidates addObject:[[dylibURL URLByDeletingLastPathComponent]
+                                   URLByAppendingPathComponent:@"CalenorLaunch.bundle"]];
+        }
+        [candidates addObject:[NSURL fileURLWithPath:@"/Library/MobileSubstrate/DynamicLibraries/CalenorLaunch.bundle"]];
+        [candidates addObject:[NSURL fileURLWithPath:@"/var/jb/Library/MobileSubstrate/DynamicLibraries/CalenorLaunch.bundle"]];
+        for (NSURL *url in candidates) {
+            NSBundle *found = [NSBundle bundleWithURL:url];
+            if (found) { bundle = found; return; }
+        }
+        bundle = [NSBundle mainBundle];
+    });
+    return bundle;
+}
+
+static NSString *gLastResourceError;
+
+NSString *CLNLastResourceError(void) {
+    return gLastResourceError;
+}
+
+NSURL *CLNResourceURL(NSString *name, NSString *extension) {
+    NSURL *url = [CLNLaunchBundle() URLForResource:name withExtension:extension];
+    if (url) { return url; }
+
+    // bundle 没有 Info.plist 时 NSBundle 可能认不出来，直接按路径拼一次
+    NSString *fileName = extension.length ? [name stringByAppendingPathExtension:extension] : name;
+    const char *dylibPath = CLNDylibPath();
+    if (dylibPath) {
+        NSString *dir = [[NSString stringWithUTF8String:dylibPath] stringByDeletingLastPathComponent];
+        NSString *direct = [dir stringByAppendingPathComponent:
+                            [@"CalenorLaunch.bundle" stringByAppendingPathComponent:fileName]];
+        if ([NSFileManager.defaultManager fileExistsAtPath:direct]) {
+            return [NSURL fileURLWithPath:direct];
+        }
+    }
+    return nil;
+}
+
+#pragma mark - 内嵌资源（链接时用 -sectcreate 塞进 __CLN 段，不依赖任何文件读取）
+
+#import <mach-o/getsect.h>
+#import <mach-o/loader.h>
+#include <dlfcn.h>
+
+static NSData *CLNEmbeddedData(NSString *fileName) {
+    const char *section = NULL;
+    if ([fileName isEqualToString:@"calenor_launch.mov"]) {
+        section = "__video";
+    } else if ([fileName isEqualToString:@"CalenorSerif-Black.ttf"]) {
+        section = "__font1";
+    } else if ([fileName isEqualToString:@"CalenorLabel-SemiBold.otf"]) {
+        section = "__font2";
+    }
+    if (!section) { return nil; }
+
+    // ld64.lld 不提供 _mh_execute_header，用 dladdr 拿到本镜像基址（就是 mach header）
+    Dl_info info;
+    if (dladdr((const void *)&CLNEmbeddedData, &info) == 0 || info.dli_fbase == NULL) { return nil; }
+    const struct mach_header_64 *header = (const struct mach_header_64 *)info.dli_fbase;
+
+    unsigned long size = 0;
+    uint8_t *bytes = getsectiondata(header, "__CLN", section, &size);
+    if (!bytes || size == 0) { return nil; }
+    return [NSData dataWithBytesNoCopy:bytes length:size freeWhenDone:NO];
+}
+
+
+NSData *CLNResourceData(NSString *name, NSString *extension) {
+    NSString *fileName = extension.length ? [name stringByAppendingPathExtension:extension] : name;
+    NSURL *url = CLNResourceURL(name, extension);
+    if (url) {
+        NSData *data = [NSData dataWithContentsOfURL:url];
+        if (data.length > 0) { return data; }
+        gLastResourceError = [NSString stringWithFormat:@"bundle 里的 %@ 读不出来", fileName];
+    }
+    NSData *embedded = CLNEmbeddedData(fileName);
+    if (embedded.length > 0) { return embedded; }
+    gLastResourceError = [NSString stringWithFormat:@"%@ 既不在 bundle 里也没有内嵌副本", fileName];
+    return nil;
+}
+
+NSURL *CLNVideoFileURL(NSString *name, NSString *extension) {
+    NSString *fileName = extension.length ? [name stringByAppendingPathExtension:extension] : name;
+
+    // 1) bundle 里的原文件能读就直接用，省一次拷贝
+    NSURL *url = CLNResourceURL(name, extension);
+    if (url && [NSFileManager.defaultManager isReadableFileAtPath:url.path]) {
+        NSData *probe = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:NULL];
+        if (probe.length > 0) { return url; }
+    }
+
+    // 2) 读不到：把内嵌数据写进 App 自己的缓存目录
+    NSData *data = CLNEmbeddedData(fileName);
+    if (data.length == 0) {
+        gLastResourceError = [NSString stringWithFormat:@"视频 %@ 没有内嵌副本", fileName];
+        return nil;
+    }
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    if (!caches) {
+        gLastResourceError = @"拿不到缓存目录";
+        return nil;
+    }
+    NSString *dir = [caches stringByAppendingPathComponent:@"CalenorLaunch"];
+    NSError *error = nil;
+    [NSFileManager.defaultManager createDirectoryAtPath:dir
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:&error];
+    NSString *path = [dir stringByAppendingPathComponent:fileName];
+    NSNumber *existing = [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL][NSFileSize];
+    if (!existing || existing.unsignedLongLongValue != data.length) {
+        if (![data writeToFile:path options:NSDataWritingAtomic error:&error]) {
+            gLastResourceError = [NSString stringWithFormat:@"写缓存失败：%@", error.localizedDescription];
+            return nil;
+        }
+    }
+    return [NSURL fileURLWithPath:path];
+}
+
+
+NSString *CLNRegisterFont(NSString *fileName) {
+    static NSMutableDictionary<NSString *, id> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+
+    id cached = cache[fileName];
+    if (cached) { return cached == NSNull.null ? nil : cached; }
+
+    NSString *base = fileName.stringByDeletingPathExtension;
+    NSString *extension = fileName.pathExtension;
+    NSData *data = CLNResourceData(base, extension);
+    NSString *name = nil;
+    if (data) {
+        CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+        if (provider) {
+            CGFontRef font = CGFontCreateWithDataProvider(provider);
+            if (font) {
+                CTFontManagerRegisterGraphicsFont(font, NULL);
+                name = (__bridge_transfer NSString *)CGFontCopyPostScriptName(font);
+                CGFontRelease(font);
+            }
+            CGDataProviderRelease(provider);
+        }
+    }
+    cache[fileName] = name ?: (id)NSNull.null;
+    return name;
+}
+
+UIImage *CLNBlurredBackdrop(UIImage *image,
+                            CGSize targetSize,
+                            CGFloat anchorY,
+                            CGFloat blurRatio,
+                            CGFloat brightness,
+                            CGFloat saturation) {
+    if (targetSize.width <= 1 || targetSize.height <= 1) { return nil; }
+
+    // 底图最终只是背景虚化，按最长边 1600 渲染再放大，省一半以上内存
+    CGFloat shrink = MIN(1.0, 1600.0 / MAX(targetSize.width, targetSize.height));
+    CGSize renderSize = CGSizeMake(targetSize.width * shrink, targetSize.height * shrink);
+
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:renderSize format:format];
+    UIImage *composed = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGSize imageSize = image.size;
+        CGFloat scale = MAX(renderSize.width / imageSize.width, renderSize.height / imageSize.height);
+        CGFloat width = imageSize.width * scale;
+        CGFloat height = imageSize.height * scale;
+        [image drawInRect:CGRectMake((renderSize.width - width) * 0.5,
+                                     (renderSize.height - height) * anchorY,
+                                     width, height)];
+    }];
+    if (!composed.CGImage) { return nil; }
+
+    CIImage *input = [CIImage imageWithCGImage:composed.CGImage];
+    CIImage *output = [[input imageByClampingToExtent]
+        imageByApplyingFilter:@"CIGaussianBlur"
+           withInputParameters:@{ kCIInputRadiusKey: @(renderSize.height * blurRatio) }];
+    if (brightness != 0 || saturation != 1) {
+        output = [output imageByApplyingFilter:@"CIColorControls"
+                            withInputParameters:@{
+                                kCIInputBrightnessKey: @(brightness),
+                                kCIInputSaturationKey: @(saturation)
+                            }];
+    }
+    static CIContext *context;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ context = [CIContext contextWithOptions:nil]; });
+    CGImageRef result = [context createCGImage:output fromRect:input.extent];
+    if (!result) { return nil; }
+    UIImage *backdrop = [UIImage imageWithCGImage:result];
+    CGImageRelease(result);
+    return backdrop;
+}

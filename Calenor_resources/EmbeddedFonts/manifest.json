@@ -1,0 +1,37 @@
+{
+  "HappyZcool.ttf": {
+    "bytes": 1669784,
+    "sha256": "302d8dee7d2cb7d25d6bc89399e43513d2cafd031862bd46bce47f573c68807e",
+    "payload": "Calenor_resources/EmbeddedFonts/happy.bin",
+    "compressed_bytes": 1182825,
+    "compressed_sha256": "a8884a241f033a1be8710a53d544015da582b9c3a8c2758da471867e55fa12f7"
+  },
+  "AlimamaFangYuanTi.ttf": {
+    "bytes": 7402152,
+    "sha256": "b0b8c4c057af7dbc6ccb52a3ad00138fed41d1ad37d4f4a666b6cd431c913d94",
+    "payload": "Calenor_resources/EmbeddedFonts/round.bin",
+    "compressed_bytes": 4031682,
+    "compressed_sha256": "085d8010c5ba0061682154977fbb4ca3f0efa0d282bf99e70c90573c531e4a94"
+  },
+  "AlimamaDongFangDaKai.ttf": {
+    "bytes": 5223260,
+    "sha256": "8835438afaafefbc51d8f9395908611cfbe5c14bed886ffdac3aef25189f0a55",
+    "payload": "Calenor_resources/EmbeddedFonts/kai.bin",
+    "compressed_bytes": 3178004,
+    "compressed_sha256": "25ef4b80c5fd2811d41b54ee1e83068870031b3d66adcf22f7dba2d283854a74"
+  },
+  "zcoolqingkehuangyouti.ttf": {
+    "bytes": 9745240,
+    "sha256": "0b23e5f227144c60cb604321ad036c98f4c6414ba9cc346766f09e5d3e02179d",
+    "payload": "Calenor_resources/EmbeddedFonts/butter.bin",
+    "compressed_bytes": 4029557,
+    "compressed_sha256": "a726d5ded514e8aac8df511d66a34787c0bad102e3f6756725654b274ee31feb"
+  },
+  "zcoolwenyiti.ttf": {
+    "bytes": 3973176,
+    "sha256": "92f38e2c2cfbfe2760a26a4273c3505c1a1aec41aada725eeba416c15e131fbd",
+    "payload": "Calenor_resources/EmbeddedFonts/art.bin",
+    "compressed_bytes": 2012031,
+    "compressed_sha256": "b5aa972889de4b130780de674118ecf5a673ca15188f7bbf42408aa79658bc76"
+  }
+}

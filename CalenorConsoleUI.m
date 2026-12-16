@@ -1,0 +1,2732 @@
+// CalenorConsoleUI.m — 五页：首页 / 辅助功能 / 视觉美化 / 音乐 / 关于。
+// 接线原则：只接真实存在的能力（CalenorFPSHUD/CalenorCPSHUD/CalenorConfig/CalenorVisualFXCenter/CalenorMenuPanel 暴露口），
+// 不做“动了 UI 不动真机”的假开关；音乐页按用户要求为纯占位（网页假数据不搬进 OC）。
+#import "CalenorConsoleUI.h"
+#import "CalenorMenuPanel.h"
+#import "CalenorTheme.h"
+#import "CalenorVinylPlayerPopup.h"
+#import "CalenorMod.h"
+#import "CalenorConfig.h"
+#import "CalenorOverlay.h"
+#import "CalenorFPSHUD.h"
+#import "CalenorCPSHUD.h"
+#import "CalenorIslandHUD.h"
+#import "CalenorMusicAuth.h" // M1：网易云账号登录会话
+#import "CalenorMusicWorkbench.h" // M2-M4：音乐工作台（左导航+内容+底部播放条，结构按示例图）
+#import "CalenorNemApi.h" // R32C：接口失败取证（全量体检内展示漫游等接口报错）
+#import "CalenorLyricSettingsView.h" // -35 A25：旧 HUD 设置承载（证明可用路径）
+#import "CalenorDangoScreen.h" // Dango 1:1：iPad 横屏全屏音乐面板宿主
+#import "CalenorWorldLyrics.h" // r24：游戏优先档暂停歌词渲染（真 3D）
+#import "CalenorChatLyrics.h" // v1.9.4：2D 聊天栏歌词（游戏优先档暂停）
+#import "CalenorLyricMode.h" // r21：歌词模式单选
+#import "CalenorAutoClicker.h" // v1.9.5：腱鞘炎健康辅助连点器（辅助功能页设置）
+#import "CalenorUISfx.h"      // r6：UI 音效（开关/按钮/翻页）
+#import "CalenorFontManager.h" // r6：歌词字体选择（音乐 HUD 设置）
+#import "CalenorPerfLog.h"    // r6：性能运行日志开关
+#import "MGSettings.h"         // -43 R17：MotionGlass 并入辅助功能页
+#import "MGBlurEngine.h"
+#import "CalenorSelectionOutline.h" // R20：方块选中轮廓（运行时纹理拦截；固定配置键）
+#import "CalenorPanelBackdropBlur.h" // R27 追加1：面板背后背景轻模糊（快照方案，默认关）
+#import "CalenorBuildInfo.h"    // R20 P0：页头短 build UUID（运行时读取，不写死）
+#import "CalenorCrashDump.h"      // R32：崩溃日志双写 + 插件内崩溃日志页
+#import <objc/runtime.h> // r6：性能日志浮层窗口关联引用
+#import "FHCommon.h"           // R31：鱼钩 FHP3Radius / FHSetP3Radius / FH_MAX_RANGE（半径调节保留；诊断/日志卡已按 U-8 整块移除）
+#import "QuickChatPanel.h"     // R31：快捷发言面板区块（输入框+列表，挂进辅助功能页）
+
+// CalenorToastView 实现在 Calenor.m（同一 dylib），补声明即可链接。
+@interface CalenorToastView : UIView
++ (void)showToast:(NSString *)message isError:(BOOL)isError;
+@end
+
+// R10 界面组可选实现的接线口；未实现时安全跳过，不触碰工作台结构。
+@interface CalenorMusicWorkbench (R10Integration)
+- (void)refreshThemeAppearance;
+- (void)setMusicAnimationsEnabled:(BOOL)enabled;
+@end
+// 定义在 Calenor.m（同一 dylib），补声明即可链接（v1.9.0 隐藏悬浮球）
+@interface FloatingBallWindow : UIWindow
++ (instancetype)shared;
+- (void)show;
+- (void)hide;
+@end
+
+// P1：关于页首帧重排——构建期容器 bounds 为 0/旧值时行宽按 fallback 展开；真实 bounds 到达后一次性重建，早退不每帧重排。
+@interface CalenorAboutPageScroll : UIScrollView
+@property (nonatomic, weak) id aboutOwner;
+@property (nonatomic, assign) CGFloat builtWidth;
+@property (nonatomic, assign) BOOL aboutDidReflow;
+@end
+@implementation CalenorAboutPageScroll
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (_aboutDidReflow) return;
+    CGFloat w = self.bounds.size.width;
+    if (w < 240.0 || w <= _builtWidth + 1.0) return;
+    _aboutDidReflow = YES;
+    if ([_aboutOwner respondsToSelector:@selector(rebuildCurrentPageAnimated:)]) {
+        [_aboutOwner performSelector:@selector(rebuildCurrentPageAnimated:) withObject:nil];
+    }
+}
+@end
+
+static const NSInteger kCalenorNavTagBase = 0x6200;
+
+@implementation CalenorConsoleUI {
+    __weak UIView *_card;
+    CGFloat _contentTop;
+    UIView *_navBar;
+    UIView *_contentWrap;   // 同一内容容器（页面在此内淡入+轻位移切换）
+    UIView *_chromeWrap;    // R25 修②：内容整体容器（遮罩实际挂在它上面，不是 _contentWrap）
+    UIView *_currentPage;
+    NSInteger _currentIndex;
+    BOOL _navWide;          // 宽卡片：导航栏宽档；窄卡片：窄档
+    NSMutableArray<UIButton *> *_navButtons;
+    NSUInteger _lastBuiltConfigVersion; // r7：当前页面树对应的配置版本（同版本不重建）
+    __weak CalenorMusicWorkbench *_musicWorkbench; // R10：材质/性能开关变化时只刷新现有音乐页，不重建整棵树
+    NSString *_assistFilterText; // U-9：辅助功能页搜索关键字（空=全部显示）
+}
+
++ (instancetype)shared {
+    static CalenorConsoleUI *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ inst = [[CalenorConsoleUI alloc] init]; });
+    return inst;
+}
+
+#pragma mark - 构建骨架
+
+- (BOOL)r10ConsoleLandscape {
+    return [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad
+        && _card.bounds.size.width > _card.bounds.size.height;
+}
+
+- (BOOL)r10ConsoleReadability {
+    // 截图可能是竖屏照片：可读性遮罩与底部 inset 覆盖所有 iPad 方向；音乐 UI 仍只改横屏。
+    return [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad;
+}
+
+- (void)buildInCard:(UIView *)card contentTop:(CGFloat)top {
+    _card = card;
+    _contentTop = top;
+    _currentIndex = 0;
+    _navBar = nil;
+    _contentWrap = nil;
+    _chromeWrap = nil;
+    _currentPage = nil;
+    [self rebuildChromeAnimated:NO];
+}
+
+- (void)relayoutForCard:(UIView *)card contentTop:(CGFloat)top {
+    if (card != _card || !card) return;
+    _contentTop = top;
+    [self rebuildChromeAnimated:NO];
+}
+
+- (void)syncFromConfig {
+    if (!_card) return;
+    // r7：只有配置真的变过才重建当前页。
+    // 旧实现每次面板 show 都无条件整页重建（音乐页 = 上千个控件的视图树），
+    // 快速开关面板时等于反复构建/销毁整棵页面树 → 主线程 HANG 117ms 的直接来源。
+    NSUInteger ver = [CalenorConfig shared].configVersion;
+    if (ver == _lastBuiltConfigVersion && _currentPage && _currentPage.superview) return;
+    [self rebuildCurrentPageAnimated:NO];
+}
+
+- (void)rebuildChromeAnimated:(BOOL)animated {
+#pragma unused(animated)
+    if (!_card) return;
+    // r7：页面视图在 chrome 重建中存活（先摘下再挂回新容器），只重建导航壳。
+    // 旧实现把 _currentPage 置空 → 每次 applyCardFrame/relayout 都整页重建。
+    UIView *keptPage = _currentPage;
+    [keptPage removeFromSuperview];
+    [_navBar removeFromSuperview];
+    [_contentWrap removeFromSuperview];
+    [_chromeWrap removeFromSuperview]; // R25 修②：旧壳容器一并摘除，避免两层面板叠在一起
+    _currentPage = nil;
+
+    CGFloat W = _card.bounds.size.width;
+    CGFloat H = _card.bounds.size.height;
+    _navWide = (W >= 700.0);
+    CGFloat navW = _navWide ? MAX(180.0, MIN(200.0, W * 0.18)) : MAX(64.0, MIN(112.0, W * 0.14));
+
+    // v1.8.0 音乐页独立整页：隐藏控制台导航，工作台占满面板全宽（音乐页内部有自己的左导航）
+    BOOL musicPage = (_currentIndex == 3);
+
+    // 内容整体容器（裁底部圆角；顶部与标题栏相接为直角）
+    UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, _contentTop, W, H - _contentTop)];
+    wrap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    wrap.clipsToBounds = YES;
+    // iPad 横屏控制台内容区加浅色遮罩，阻止游戏 HUD 文字透过玻璃干扰阅读；音乐页保持透明材质。
+    // -35 B11：灰带根因=该遮罩与玻璃开关无关恒 α0.94；玻璃 ON 时改 clear（透光由 _card 玻璃承担），OFF 保留可读性遮罩
+    // R23 修复「自定义背景只有顶部一小条」：遮罩本来是为了玻璃关掉时的可读性，
+    // 但它不透明（α≈0.94）会把铺在卡片上的自定义背景图整块盖住，只剩标题栏露一条。
+    // 自定义背景开启时遮罩必须让路（图片自带的 scrim 已经保证可读性），玻璃开时也照旧走 clear。
+    // R25 修②：遮罩必须挂在 wrap 上并被 refreshWrapScrim 复用同一只视图；
+    // 原实现把 wrap 当局部变量，refreshWrapScrim 却去刷 _contentWrap（它的子视图）→ 永远刷不到。
+    wrap.backgroundColor = [self wrapScrimColor];
+    _chromeWrap = wrap;
+    wrap.layer.cornerRadius = _card.layer.cornerRadius;
+    if ([wrap.layer respondsToSelector:@selector(setCornerCurve:)]) wrap.layer.cornerCurve = kCACornerCurveContinuous;
+    if (@available(iOS 11.0, *)) {
+        wrap.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    }
+    [_card addSubview:wrap];
+
+    _navBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, musicPage ? 0.0 : navW, wrap.bounds.size.height)];
+    _navBar.autoresizingMask = UIViewAutoresizingFlexibleHeight;
+    _navBar.hidden = musicPage; // v1.8.0：音乐页无控制台导航，防双导航/穿模
+    // 导航层只比右侧内容区稍差一点点通透感：极浅磨砂（5%），去掉色块感；内容区保持 clear。
+    _navBar.backgroundColor = [CalenorTheme.lightFrostFill colorWithAlphaComponent:0.05];
+    [wrap addSubview:_navBar];
+    [self buildNavItems];
+
+    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(navW - 1.0, 12, 1.0, wrap.bounds.size.height - 24)]; // v1.9.0：分隔线加粗至 1pt
+    sep.backgroundColor = CalenorTheme.hairlineColor;
+    sep.autoresizingMask = UIViewAutoresizingFlexibleHeight;
+    [_navBar addSubview:sep];
+
+    CGFloat cw = musicPage ? 0.0 : navW; // v1.8.0：音乐页内容起点 x=0，占满整卡
+    _contentWrap = [[UIView alloc] initWithFrame:CGRectMake(cw, 0, W - cw, wrap.bounds.size.height)];
+    _contentWrap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [wrap addSubview:_contentWrap];
+    [self applyTextAlpha]; // r14：恢复“文字/控件浓度”（自定义背景下可调，默认 100%）
+
+    // 挂到卡片（确保位于飘雪层之上）：wrap 是最后 addSubview，天然在雪层之上。
+    if (keptPage) {
+        // 复用上一棵页面树：autoresizing 跟随新容器尺寸，零重建
+        keptPage.frame = _contentWrap.bounds;
+        [_contentWrap addSubview:keptPage];
+        _currentPage = keptPage;
+    } else {
+        [self rebuildCurrentPageAnimated:NO];
+    }
+}
+
+#pragma mark - 导航
+
+- (NSArray<NSString *> *)navTitles { return @[@"首页", @"辅助功能", @"视觉美化", @"音乐", @"关于"]; }
+- (NSArray<NSString *> *)navIcons  { return @[@"house", @"slider.horizontal.3", @"paintbrush", @"music.note", @"info.circle"]; }
+
+- (void)buildNavItems {
+    if (!_navButtons) _navButtons = [NSMutableArray array];
+    for (UIButton *b in _navButtons) [b removeFromSuperview];
+    CGFloat navW = _navBar.bounds.size.width;
+    // 原版导航：图标 + 文字 + 圆角胶囊；未选胶囊用更薄的磨砂（比旧版更通透），选中强调柔底 + 细描边。
+    CGFloat itemH = _navWide ? 44.0 : 40.0;
+    CGFloat itemGap = _navWide ? 10.0 : 8.0;
+    CGFloat xPad = 10.0;
+    CGFloat y = 14.0;
+    NSArray<NSString *> *titles = [self navTitles];
+    NSArray<NSString *> *icons = [self navIcons];
+    for (NSInteger i = 0; i < (NSInteger)titles.count; i++) {
+        UIButton *b = (i < (NSInteger)_navButtons.count) ? _navButtons[(NSUInteger)i] : nil;
+        UIImage *img = [UIImage systemImageNamed:icons[(NSUInteger)i]];
+        if (!b) {
+            b = [UIButton buttonWithType:UIButtonTypeCustom];
+            b.layer.cornerRadius = CalenorTheme.radiusControl;
+            if ([b.layer respondsToSelector:@selector(setCornerCurve:)]) b.layer.cornerCurve = kCACornerCurveContinuous;
+            b.layer.masksToBounds = YES;
+            b.layer.borderWidth = 0.5;
+            [b addTarget:self action:@selector(navTapped:) forControlEvents:UIControlEventTouchUpInside];
+            UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            iv.tag = 1;
+            [b addSubview:iv];
+            [_navButtons addObject:b];
+        }
+        b.tag = kCalenorNavTagBase + i;
+        b.frame = CGRectMake(xPad, y, navW - xPad * 2.0, itemH);
+        UIImageView *iv = (UIImageView *)[b viewWithTag:1];
+        iv.image = img;
+        UILabel *lb = (UILabel *)[b viewWithTag:2];
+        if (_navWide) {
+            iv.frame = CGRectMake(14, (itemH - 18) / 2.0, 18, 18);
+            if (!lb) {
+                lb = [[UILabel alloc] initWithFrame:CGRectMake(42, (itemH - 20) / 2.0, navW - xPad * 2.0 - 48, 20)];
+                lb.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium];
+                lb.lineBreakMode = NSLineBreakByTruncatingTail;
+                lb.tag = 2;
+                [b addSubview:lb];
+            }
+            lb.text = titles[(NSUInteger)i];
+            lb.hidden = NO;
+        } else {
+            iv.frame = CGRectMake((navW - xPad * 2.0 - 20) / 2.0, (itemH - 20) / 2.0, 20, 20);
+            if (lb) lb.hidden = YES;
+        }
+        [_navBar addSubview:b];
+        y += itemH + itemGap;
+    }
+    [self updateNavSelection];
+}
+
+- (void)updateNavSelection {
+    UIColor *accent = [[CalenorTheme shared] accentColor];
+    for (UIView *v in _navBar.subviews) {
+        if (![v isKindOfClass:[UIButton class]]) continue;
+        if (v.tag < kCalenorNavTagBase || v.tag >= kCalenorNavTagBase + 100) continue;
+        BOOL on = (v.tag - kCalenorNavTagBase == _currentIndex);
+        if (on) {
+            v.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+            v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor; // R32 P0-2：淡白高光，去 accent 青蓝圈
+        } else {
+            // 未选胶囊：更薄的浅磨砂，去掉色块感。
+            v.backgroundColor = [CalenorTheme.lightFrostFill colorWithAlphaComponent:CalenorTheme.lightFrostVeilAlpha * 0.5];
+            v.layer.borderColor = CalenorTheme.hairlineColor.CGColor;
+        }
+        UIImageView *iv = (UIImageView *)[v viewWithTag:1];
+        UILabel *lb = (UILabel *)[v viewWithTag:2];
+        iv.tintColor = on ? accent : CalenorTheme.secondaryLabelColor;
+        lb.textColor = on ? accent : CalenorTheme.secondaryLabelColor;
+    }
+}
+
+- (void)navTapped:(UIButton *)sender {
+    NSInteger idx = sender.tag - kCalenorNavTagBase;
+    if (idx == _currentIndex && _currentPage) return;
+    [self switchToPage:idx];
+}
+
+#pragma mark - 页面切换（同一容器，淡入+轻位移；销毁重建保证与配置一致）
+
+- (void)switchToPage:(NSInteger)idx {
+    // -42 R13 P0-2：离开音乐页/切页先清 HUD 设置残层（白斑根因之一），取证 cleared_on_exit
+    if (s_hudOverlay) { s_ovClearedOnExit = YES; [self closeMusicHudSettings]; }
+    // R20 P0 第六轮：切页兜底回收 HUD 编辑会话，防止会话未正常结束时连点按钮被永久隐藏。
+    if (s_hudEditActive) [self endHudEditSession];
+    _currentIndex = idx;
+    [self updateNavSelection];
+    [CalenorUISfx play:CalenorSfxPage]; // r6：翻页音效（轻琶音）
+    CalenorTheme *theme = [CalenorTheme shared];
+    BOOL r10PageTransition = [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad
+                             && _card.bounds.size.width > _card.bounds.size.height;
+    // 仅 iPad 横屏接入音乐/性能动画开关；手机与其他方向保持原版恒定 YES 路径。
+    BOOL animateWindow = r10PageTransition ? (idx == 3 ? theme.musicAnimationsEnabled : theme.transitionEnabled) : YES;
+    [CalenorMenuPanel setMusicMode:(idx == 3) animated:animateWindow];
+    if (r10PageTransition && idx == 3) {
+        // -37 J2：圆角单源在 MenuPanel applyCardFrame（控制台同值），删除事后覆盖防 16/30 振荡
+        [[CalenorTheme shared] refreshChromeForPanel:_card];
+    }
+    // 仅 iPad 横屏强制校正导航壳；手机保持原有切换路径。
+    if (r10PageTransition) [self rebuildChromeAnimated:NO];
+    BOOL animatePage = r10PageTransition ? (idx == 3 ? theme.musicAnimationsEnabled : theme.transitionEnabled) : YES;
+    [self rebuildCurrentPageAnimated:animatePage];
+}
+
+- (void)refreshMusicWorkbenchR10 {
+    CalenorMusicWorkbench *wb = _musicWorkbench;
+    if (!wb) return;
+    if ([wb respondsToSelector:@selector(setMusicAnimationsEnabled:)]) {
+        [wb setMusicAnimationsEnabled:[CalenorTheme shared].musicAnimationsEnabled];
+    }
+    if ([wb respondsToSelector:@selector(refreshThemeAppearance)]) [wb refreshThemeAppearance];
+}
+
+- (void)rebuildCurrentPageAnimated:(BOOL)animated {
+    if (!_contentWrap) return;
+    _lastBuiltConfigVersion = [CalenorConfig shared].configVersion; // r7：记录本次构建对应的配置版本
+    UIView *old = _currentPage;
+    // R25 需求2：切页/返回前先把旧页可能挂在 window 上的全屏音乐面板立刻撤下，
+    // 不等锚点 dealloc（原来要等 0.3s 动画 completion）→ 消除「卡一下 + 两层内容穿模」。
+    if ([old isKindOfClass:[CalenorDangoPageAnchor class]]) {
+        [(CalenorDangoPageAnchor *)old teardownForPageTransition];
+    }
+    if (s_hudOverlay) { [self closeMusicHudSettings]; } // R25：HUD 设置浮层同样不能残留到下一页
+    UIView *next = [self buildPage:_currentIndex];
+    next.frame = _contentWrap.bounds;
+    next.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    // R10/N1: 10×10 创建后必须在真实 bounds 上显式布一次，避免 nav/content 保留旧宽度。
+    [next setNeedsLayout];
+    [next layoutIfNeeded];
+    [_contentWrap addSubview:next];
+    _currentPage = next;
+    if (animated) {
+        NSTimeInterval dur = CalenorTheme.transitionDuration;
+        // R25：进入动画前把 next 的 alpha/transform 显式复位。
+        // 原实现只写 next.alpha=0 / transform=translate(0,10)，若上一次动画被打断（页面树被
+        // rebuildChromeAnimated: 摘下再挂回），next 可能带着残留 transform 叠加位移。
+        next.alpha = 0.0;
+        next.transform = CGAffineTransformMakeTranslation(0, 10);
+        old.userInteractionEnabled = NO;
+        old.hidden = YES; // R25：旧页立刻隐藏，不再与新页同时可见（消除穿模）
+        [UIView animateWithDuration:dur delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            next.alpha = 1.0;
+            next.transform = CGAffineTransformIdentity;
+        } completion:^(__unused BOOL finished) {
+            // R25：无论动画是否被打断都清干净旧页，避免残留 alpha/transform 叠加
+            old.alpha = 1.0; old.transform = CGAffineTransformIdentity;
+            [old removeFromSuperview];
+        }];
+    } else {
+        old.alpha = 1.0; old.transform = CGAffineTransformIdentity;
+        [old removeFromSuperview];
+    }
+}
+
+- (UIView *)buildPage:(NSInteger)idx {
+    switch (idx) {
+        case 0: return [self buildHomePage];
+        case 1: return [self buildAssistPage];
+        case 2: return [self buildBeautyPage];
+        case 3: return [self buildMusicPage];
+        case 4: return [self buildAboutPage];
+        default: return [self buildHomePage];
+    }
+}
+
+#pragma mark - 行/卡片工厂
+
+- (UIScrollView *)newPageScroll {
+    UIScrollView *sv = [[UIScrollView alloc] initWithFrame:_contentWrap.bounds];
+    sv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    sv.showsVerticalScrollIndicator = NO;
+    sv.alwaysBounceVertical = YES;
+    if ([self r10ConsoleReadability]) {
+        // 底部 HUD 编辑/恢复按钮必须能滚离屏幕底边，避免贴边、越界或被游戏 HUD 遮挡。
+        // R32E：内容从悬浮底栏下方穿过（浮岛观感来源），底部至少留出底栏高 + 24。
+        CGFloat islandInset = [CalenorIslandHUD recommendedContentBottomInset];
+        sv.contentInset = UIEdgeInsetsMake(0.0, 0.0, MAX(32.0, islandInset), 0.0);
+        if (@available(iOS 11.0, *)) sv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    }
+    return sv;
+}
+
+- (void)sectionTitle:(NSString *)text in:(UIScrollView *)sv y:(CGFloat *)y width:(CGFloat)w {
+    BOOL r10 = [self r10ConsoleLandscape];
+    CGFloat x = r10 ? 14.0 : 16.0;
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, *y, w - x - (r10 ? 14.0 : 16.0), 20)];
+    lb.text = text;
+    lb.font = [CalenorTheme fontSectionTitle]; // R32C P2：字号层级单源
+    lb.textColor = CalenorTheme.secondaryLabelColor;
+    if (r10) {
+        lb.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.5];
+        lb.shadowOffset = CGSizeMake(0, 0.5);
+    }
+    [sv addSubview:lb];
+    *y += r10 ? 36.0 : 32.0; // iPad 横屏分区标题与卡片留出更明确的呼吸间距
+}
+
+#pragma mark - U-9 辅助页搜索过滤（构建期分组，无热路径循环）
+
+static char kCalenorAssistSectionKwKey;
+
+- (NSString *)assistFilterTrimmed {
+    return [(_assistFilterText ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+}
+
+// 分区标题注册：标题标签 tag 0x7100，关键字挂关联对象；分区内卡片由 card.tag 0x7101 标记。
+- (void)assistTagSection:(UIScrollView *)sv keywords:(NSString *)kw {
+    UILabel *t = (UILabel *)sv.subviews.lastObject;
+    if ([t isKindOfClass:[UILabel class]]) {
+        t.tag = 0x7100;
+        objc_setAssociatedObject(t, &kCalenorAssistSectionKwKey, kw, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+}
+
+- (BOOL)assistKeyword:(NSString *)kw contains:(NSString *)f {
+    if (f.length == 0) return YES;
+    return [kw.lowercaseString containsString:f];
+}
+
+// 按关键字过滤分区：不匹配的标题/整块卡片隐藏；可见分区在搜索栏下方紧凑重排。
+- (void)applyAssistFilter:(UIScrollView *)sv {
+    NSString *f = [self assistFilterTrimmed];
+    NSMutableArray<NSMutableArray<UIView *> *> *groups = [NSMutableArray array];
+    NSMutableArray<UIView *> *cur = nil;
+    for (UIView *v in sv.subviews) {
+        if (v.tag == 0x7100) {
+            cur = [NSMutableArray arrayWithObject:v];
+            [groups addObject:cur];
+        } else if (v.tag == 0x7101 && cur) {
+            [cur addObject:v];
+        }
+    }
+    CGFloat cursor = 54.0; // 搜索栏（y14 + h40）下方
+    for (NSMutableArray *g in groups) {
+        UIView *title = g.firstObject;
+        NSString *kw = objc_getAssociatedObject(title, &kCalenorAssistSectionKwKey) ?: @"";
+        BOOL match = (f.length == 0) || [self assistKeyword:kw contains:f];
+        for (UIView *v in g) v.hidden = !match;
+        if (!match) continue;
+        CGRect tf = title.frame;
+        title.frame = CGRectMake(tf.origin.x, cursor, tf.size.width, tf.size.height);
+        cursor += 36.0;
+        for (NSUInteger i = 1; i < g.count; i++) {
+            UIView *card = g[i];
+            CGRect cf = card.frame;
+            card.frame = CGRectMake(cf.origin.x, cursor, cf.size.width, cf.size.height);
+            cursor += cf.size.height + 16.0;
+        }
+    }
+    sv.contentSize = CGSizeMake(sv.bounds.size.width, cursor + 16.0);
+}
+
+- (void)assistSearchChanged:(UITextField *)tf {
+    _assistFilterText = tf.text ?: @"";
+    [self rebuildCurrentPageAnimated:NO];
+}
+
+- (UIView *)cardIn:(UIScrollView *)sv y:(CGFloat *)y width:(CGFloat)w height:(CGFloat)h {
+    UIView *c = [[UIView alloc] initWithFrame:CGRectMake(14, *y, w - 28, h)];
+    c.backgroundColor = CalenorTheme.cardFillColor;
+    c.layer.cornerRadius = CalenorTheme.radiusCard;
+    c.layer.borderWidth = 1.0;
+    c.layer.borderColor = CalenorTheme.hairlineColor.CGColor;
+    if ([c.layer respondsToSelector:@selector(setCornerCurve:)]) c.layer.cornerCurve = kCACornerCurveContinuous;
+    c.layer.masksToBounds = YES;
+    // R27 G1（用户最满意、优先级最高）：控制台所有设置白色区块统一改毛玻璃。
+    // cardIn: 是控制台五页所有设置卡片的唯一工厂 —— 在这里接入 = 一次覆盖全部，不漏任何一块。
+    // 主题侧 G2 描边（淡白 0.8pt）+ 高光圈、G3 专用磨砂度（介于两档之间）都在 applySettingsBlockStyle: 内完成；
+    // 玻璃总开关关闭时走 applyGlassToPanel: 的 off 分支，同样保留 G2 描边 + 高光圈，不退回纯白实心块。
+    [CalenorTheme applySettingsBlockStyle:c];
+    [sv addSubview:c];
+    *y += h + (w >= 700.0 ? 16.0 : 14.0); // R32C P2：手机档 12→14，统一呼吸节奏（iPad 16 不变）
+    return c;
+}
+
+- (UISwitch *)switchRowIn:(UIView *)card y:(CGFloat)y title:(NSString *)title subtitle:(NSString *)sub on:(BOOL)on action:(SEL)action {
+    CGFloat w = card.bounds.size.width;
+    UISwitch *sw = [[UISwitch alloc] init];
+    [sw sizeToFit];
+    CGFloat controlWidth = CGRectGetWidth(sw.bounds);
+    BOOL iPadRow = [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad
+                   && w >= 700.0 && card.bounds.size.width > card.bounds.size.height;
+    // iPad 横屏整行排版：标签与开关按行高垂直居中，不再误用手机双列宽度。
+    BOOL landscapeSplit = !iPadRow && w >= 560.0 && sub.length == 0 && title.length <= 12;
+    CGFloat colW = (w - 12.0) / 2.0;
+    CGFloat colX = (landscapeSplit && fabs(y - 56.0) < 1.0) ? colW + 12.0 : 0.0;
+    CGFloat labelW = (landscapeSplit ? colW : w) - controlWidth - 44.0;
+    CGFloat rowH = iPadRow ? 52.0 : 48.0;
+    if (!iPadRow) {
+        UIView *rowCapsule = [[UIView alloc] initWithFrame:CGRectMake(14.0 + colX, y,
+                                                                       landscapeSplit ? colW : w - 28.0,
+                                                                       rowH - 6.0)];
+        rowCapsule.backgroundColor = UIColor.clearColor;
+        rowCapsule.layer.borderWidth = 0.5;
+        rowCapsule.layer.borderColor = CalenorTheme.hairlineColor.CGColor;
+        rowCapsule.layer.cornerRadius = 11.0;
+        if ([rowCapsule.layer respondsToSelector:@selector(setCornerCurve:)]) rowCapsule.layer.cornerCurve = kCACornerCurveContinuous;
+        [card addSubview:rowCapsule];
+    }
+    // U-5：单行开关标题在行内垂直居中，不沉底、不贴顶；带副文案的行保持上标题下次级。
+    CGFloat labelY = iPadRow ? (sub.length ? y + 4.0 : y + (rowH - 22.0) / 2.0)
+                             : y + (sub.length ? 6.0 : (rowH - 20.0) / 2.0);
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(14 + colX, labelY, labelW, iPadRow ? 22.0 : 20)];
+    lb.text = title;
+    lb.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    lb.textColor = CalenorTheme.labelColor;
+    lb.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.45];
+    lb.shadowOffset = CGSizeMake(0, 0.5);
+    [card addSubview:lb];
+    if (sub.length) {
+        UILabel *sl = [[UILabel alloc] initWithFrame:CGRectMake(14 + colX, iPadRow ? y + 28.0 : y + 26, labelW, 14)];
+        sl.text = sub;
+        sl.font = [UIFont systemFontOfSize:12];
+        sl.textColor = CalenorTheme.tertiaryLabelColor;
+        if (iPadRow) {
+            sl.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.4];
+            sl.shadowOffset = CGSizeMake(0, 0.5);
+        }
+        [card addSubview:sl];
+    }
+    CGFloat rowRight = colX + (landscapeSplit ? colW : w);
+    sw.center = CGPointMake(rowRight - 20.0 - controlWidth / 2.0, y + rowH / 2.0);
+    sw.onTintColor = [[CalenorTheme shared] accentColor];
+    sw.on = on;
+    [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [sw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
+    [card addSubview:sw];
+    if (iPadRow) {
+        UIView *divider = [[UIView alloc] initWithFrame:CGRectMake(14.0, y + rowH - 0.5, w - 28.0, 0.5)];
+        divider.backgroundColor = CalenorTheme.hairlineColor;
+        [card addSubview:divider];
+    }
+    return sw;
+}
+
+- (void)yx_switchSfx:(UISwitch *)sw { CalenorPanelPerfActivityBegin(); [CalenorUISfx play:(sw.isOn ? CalenorSfxOn : CalenorSfxOff)]; }
+
+- (UISlider *)sliderRowIn:(UIView *)card y:(CGFloat)y title:(NSString *)title
+                 valueText:(NSString *)vt min:(float)minV max:(float)maxV value:(float)v action:(SEL)action {
+    CGFloat w = card.bounds.size.width;
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(14, y, w - 100, 20)];
+    lb.text = title;
+    lb.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    lb.textColor = CalenorTheme.labelColor;
+    lb.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.45]; // v3 同 switchRow：暗底可读
+    lb.shadowOffset = CGSizeMake(0, 0.5);
+    [card addSubview:lb];
+    UILabel *val = [[UILabel alloc] initWithFrame:CGRectMake(w - 14 - 64, y, 64, 20)];
+    val.text = vt;
+    val.textAlignment = NSTextAlignmentRight;
+    val.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
+    val.textColor = CalenorTheme.secondaryLabelColor;
+    val.tag = 0x6301;
+    [card addSubview:val];
+    UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(14, y + 24, w - 28, 28)];
+    sl.minimumValue = minV;
+    sl.maximumValue = maxV;
+    sl.value = v;
+    sl.minimumTrackTintColor = [[CalenorTheme shared] accentColor];
+    [sl addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [sl addTarget:self action:@selector(sliderTouchEnded:)
+        forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [card addSubview:sl];
+    return sl;
+}
+
+// 滑杆松手统一出口：滑动过程中各 changed 只写配置，松手才应用到真实 HUD/粒子，避免高频重建。
+- (void)sliderTouchEnded:(UISlider *)sl {
+    switch (sl.tag) {
+        // v1.9.0：0x6501（FPS 大小）/0x6503（刷新率）滑杆已删；0x6504/0x6505/0x6506 实时生效
+        case 0x6601: // 粒子密度
+        case 0x6603: // 粒子大小
+        case 0x6604: // 飘落速度
+        case 0x6605: // 柔光强度
+            [[CalenorVisualFXCenter shared] reloadSnowAppearance]; break;
+        case 0x6A20: // 选中轮廓边框百分比：松手落盘并通知核心模块
+            [[CalenorConfig shared] saveNow];
+            CalenorSelectionOutlineNotifyConfigChanged();
+            break;
+        default: break;
+    }
+}
+
+// v1.9.7 修复：滑杆数值标签全局共用 tag 0x6301，viewWithTag 永远命中卡片里第一个标签
+// （症状：拖"粒子大小"，动的却是"粒子密度"那行的数字）。改为按几何就近匹配本行标签。
+- (UILabel *)valueLabelForSlider:(UISlider *)sl {
+    UIView *card = sl.superview;
+    if (!card) return nil;
+    CGFloat targetY = sl.frame.origin.y - 24.0;
+    UILabel *best = nil;
+    CGFloat bestD = CGFLOAT_MAX;
+    for (UIView *v in card.subviews) {
+        if (v.tag == 0x6301 && [v isKindOfClass:[UILabel class]]) {
+            CGFloat d = ABS(v.frame.origin.y - targetY);
+            if (d < bestD) { bestD = d; best = (UILabel *)v; }
+        }
+    }
+    return best;
+}
+
+- (UIButton *)buttonRowIn:(UIView *)card y:(CGFloat)y title:(NSString *)title destructive:(BOOL)destructive secondary:(BOOL)secondary action:(SEL)action {
+    CGFloat w = card.bounds.size.width;
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(12, y, w - 24, 44);
+    b.layer.cornerRadius = CalenorTheme.radiusControl;
+    if ([b.layer respondsToSelector:@selector(setCornerCurve:)]) b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.layer.masksToBounds = YES;
+    b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    if (destructive) {
+        b.backgroundColor = [[CalenorTheme dangerColor] colorWithAlphaComponent:0.12];
+        [b setTitleColor:[CalenorTheme dangerColor] forState:UIControlStateNormal];
+    } else if (secondary) {
+        b.backgroundColor = UIColor.clearColor;
+        b.layer.borderWidth = 1.0;
+        b.layer.borderColor = CalenorTheme.hairlineColor.CGColor;
+        [b setTitleColor:CalenorTheme.secondaryLabelColor forState:UIControlStateNormal];
+    } else {
+        b.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+        [b setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    }
+    [b setTitle:title forState:UIControlStateNormal];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [b addTarget:self action:@selector(yx_buttonSfx) forControlEvents:UIControlEventTouchUpInside]; // [r6] 点按音效
+    [card addSubview:b];
+    return b;
+}
+
+- (void)yx_buttonSfx { CalenorPanelPerfActivityBegin(); [CalenorUISfx play:CalenorSfxClick]; }
+
+- (UISegmentedControl *)segmentRowIn:(UIView *)card y:(CGFloat)y items:(NSArray<NSString *> *)items
+                            selected:(NSInteger)selected action:(SEL)action {
+    CGFloat w = card.bounds.size.width;
+    UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:items];
+    seg.frame = CGRectMake(12, y, w - 24, 32);
+    seg.selectedSegmentIndex = selected;
+    if (@available(iOS 13.0, *)) seg.selectedSegmentTintColor = [[CalenorTheme shared] accentColor];
+    [seg addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [card addSubview:seg];
+    return seg;
+}
+
+#pragma mark - 文案池（v1.9.10：用户精选 82 句 · 中/日/英三语 · 每次打开随机抽一句）
+
+- (NSArray<NSString *> *)quotePool {
+    return @[
+        // —— 中文 · 忧郁深情（56）——
+        @"承诺淡如清水",
+        @"抬头看同一片天空就当我们见面了",
+        @"即使你留给我的只有背影 我也甘之如饴",
+        @"我爱人方式贫瘠 看着你 是我唯一方式",
+        @"我这颗心 对你来说也无所谓吗",
+        @"我只想 一生一世一双人",
+        @"我在一万颗星星中找到了你",
+        @"我欲等你 何惧一两个春秋",
+        @"许你一世无忧 愿你一世平安",
+        @"你总说我是唯一的星 但宇宙中的星太多",
+        @"我缺乏一点到此为止的勇气",
+        @"于是 这一生缓慢铺陈",
+        @"你我之间 只剩我执念",
+        @"誓言是一场有时差的雨",
+        @"时间 淡忘一切",
+        @"我知这世界本如露水短暂 然而然而",
+        @"下一个晴天还要多久",
+        @"有一天 我不再把离别当失去",
+        @"人这辈子可以天真的时候实在太短",
+        @"顺顺利利^ - ^",
+        @"我总是试图寻找一个可以依靠的肩膀 却忘了陪伴都是阶段性的",
+        @"其实我还有很多话想说 但是我忍住了 我知道 有些话说了只会让自己更无助",
+        @"我好像丢失了什么 但是又好像从未拥有过",
+        @"细腻的心脏总在雨天沉寂 所以你总是在等待着雨停",
+        @"今天 明天 后天 有什么区别",
+        @"同一片天空 为什么好久不见",
+        @"我对你有了依赖性 而你对我没了新鲜感",
+        @"【地球online】☆☆☆☆☆退游了 根本没有人攻略我 一直都在攻击我",
+        @"再一次听到你的名字我还是会愣几秒",
+        @"抓住幸福比忍耐痛苦更需要勇气",
+        @"拥有你 我从未后悔",
+        @"泪水是无言的序章",
+        @"眼泪是腐蚀心的硫酸",
+        @"眼角的泪痣洇出水色的雨季",
+        @"为你 我愿意等一个世纪的雪",
+        @"你的出现是降临于世的 DAWN",
+        @"我们是两片裂痕吻合的玻璃碎片",
+        @"酸涩的幻想 像雨滴一样砸进我的眼睛",
+        @"思念未停 你是我未寄出的第十一封信",
+        @"能永远纠缠在一起吗 头发 命运 我和你",
+        @"生命像忧郁的古钟 一旦生锈就发出刺耳的悲鸣",
+        @"你说长痛不如短痛 我说短痛如鲠在喉 长痛细水长流",
+        @"时间会让酸涩的浆果变得愈发甜腻",
+        @"当第一片雪浸入我的骨髓 我才开始感受到你手心的温度",
+        @"我本想等雨停后再去找你 哪知这场雨连绵不绝",
+        @"幸福就像雨点 落不到每片树叶",
+        @"可惜我不是你的only one",
+        @"疼痛就像绵绵的梅雨 温润不过是平铺腐朽的一切前奏",
+        @"他们说十指连心 我终于分清 你松开我的那一刻 痛的是哪里",
+        @"我的人生是一个巨大的溃烂的伤口 需要不停掐伤口旁的肉缓解疼痛 于是我痛 哪哪都痛",
+        @"名为你的一场雨 淋的我一病不起",
+        @"生锈的感情又逢下雨天",
+        @"为何痛苦如影随形",
+        @"我的城市不常下雪 记忆却堆满冷的感觉",
+        @"因为幸福总是一阵一阵的 我开始讨厌任何人对我好",
+        @"隔着屏幕流泪的时候 你的城市也在下雨吗",
+        // —— 日文 · 忧郁（13）——
+        @"苦い涙は幸福の前奏である",
+        @"時間は鎮静剤を混ぜた偽の解薬だ",
+        @"愛は天の時地の利の迷信である",
+        @"月明かりだけが 僕の沈黙を照らしている",
+        @"桜の花びらが舞うたび 君の欠片を思い出す",
+        @"終わらない雨の中で 傘を捨てた",
+        @"君の声が遠ざかる 世界が少しずつ冷える",
+        @"思い出は硝子の破片 拾うたび手が滲む",
+        @"季節は巡るのに 僕だけが止まったまま",
+        @"夜の底で 星に名前を呼んでも届かない",
+        @"さよならは言わずに 花だけを残した",
+        @"心の傷跡に 毎晩雨が降る",
+        @"君がいた夏は 今も色褪せない夢",
+        // —— 英文 · 忧郁（13）——
+        @"It's like I've lost something but it's like I never had it",
+        @"Tears the cause of pain",
+        @"Don't leave me",
+        @"Some flowers bloom only for the rain",
+        @"I kept your name in a place where silence lives",
+        @"We were a song that ended before the chorus",
+        @"Grief is just love with nowhere to go",
+        @"The stars are old light pretending to be alive",
+        @"I miss the person I was before the storm",
+        @"Every goodbye wears the face of someone I loved",
+        @"The moon is just a scar in the night sky",
+        @"I loved you in a language you never learned",
+        @"Some winters happen inside a person",
+    ];
+}
+
+#pragma mark - ① 首页#pragma mark - ① 首页（默认落地；做减法：状态+常用开关+验收提示）
+
+- (UIView *)buildHomePage {
+    UIScrollView *sv = [self newPageScroll];
+    CGFloat w = sv.bounds.size.width;
+    CGFloat y = 14.0;
+
+    // v1.9.7：左上角 Calenor 品牌字标（衬线英文字体）。R20 P0：右上角版本芯片已删，详细版本号仅关于页一处。
+    UILabel *brand = [[UILabel alloc] initWithFrame:CGRectMake(16, y + 1, 120, 22)];
+    brand.font = [UIFont fontWithName:@"Didot" size:17.0]
+              ?: [UIFont fontWithName:@"AvenirNext-DemiBold" size:15.0]
+              ?: [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    brand.text = @"Calenor";
+    brand.textColor = CalenorTheme.labelColor;
+    brand.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.45];
+    brand.shadowOffset = CGSizeMake(0, 0.5);
+    [sv addSubview:brand];
+    y += 30;
+
+    // v1.9.4 文案卡（置顶）：50 句忧郁 + 5 句欢迎入池，每次打开随机抽一句。
+    // 高度按同字体同宽度实测（boundingRect）动态计算，杜绝文字穿出卡片；字号舒适不缩成蚊子腿。
+    NSArray<NSString *> *quotePool = [self quotePool];
+    NSString *quote = quotePool[arc4random_uniform((uint32_t)quotePool.count)];
+    // v1.9.7：按用户要求恢复 v1.9.5 原版文案卡（左布局 / 原字号 / 原卡片，无小题）
+    CGFloat qPadX = 16.0, qPadY = 12.0;
+    CGFloat qFontSz = (w >= 700.0) ? 16.0 : 14.0; // 宽屏（iPad）稍大，其余舒适档
+    UIFont *qFont = [UIFont fontWithName:@"Songti SC" size:qFontSz] ?: [UIFont systemFontOfSize:qFontSz];
+    CGFloat qTextW = (w - 28.0) - qPadX * 2.0; // cardIn 已左右各内缩 14
+    CGRect qFit = [quote boundingRectWithSize:CGSizeMake(qTextW, CGFLOAT_MAX)
+                                      options:NSStringDrawingUsesLineFragmentOrigin
+                                   attributes:@{NSFontAttributeName: qFont} context:nil];
+    CGFloat qTextH = MAX(20.0, ceil(qFit.size.height));
+    UIView *note = [self cardIn:sv y:&y width:w height:qTextH + qPadY * 2.0];
+    UILabel *nt = [[UILabel alloc] initWithFrame:CGRectMake(qPadX, qPadY, qTextW, qTextH)];
+    nt.numberOfLines = 0;
+    nt.font = qFont;
+    nt.textColor = CalenorTheme.secondaryLabelColor;
+    nt.text = quote;
+    [note addSubview:nt];
+
+    // 状态芯片（3 枚横排）
+    CalenorConfig *cfg = [CalenorConfig shared];
+    BOOL fpsOn = [CalenorFPSHUDManager shared].isEnabled;
+    BOOL cpsOn = [CalenorCPSHUDManager shared].isEnabled;
+    NSArray<NSString *> *chipNames = @[@"悬浮球", @"FPS", @"CPS"];
+    NSArray<NSNumber *> *chipOn = @[@(YES), @(fpsOn), @(cpsOn)];
+    CGFloat gap = 8.0;
+    CGFloat chipW = (w - 28 - gap * 2) / 3.0;
+    for (NSInteger i = 0; i < 3; i++) {
+        UIView *c = [[UIView alloc] initWithFrame:CGRectMake(14 + i * (chipW + gap), y, chipW, 44)];
+        c.layer.cornerRadius = CalenorTheme.radiusControl;
+        if ([c.layer respondsToSelector:@selector(setCornerCurve:)]) c.layer.cornerCurve = kCACornerCurveContinuous;
+        c.layer.masksToBounds = YES;
+        // U-2：状态芯片与其它设置区块同步——玻璃磨砂底 + 高光轮廓描边（走设置块材质路径）。
+        [CalenorTheme applySettingsBlockStyle:c];
+        [sv addSubview:c];
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(10, (44 - 7) / 2.0, 7, 7)];
+        dot.layer.cornerRadius = 3.5;
+        dot.backgroundColor = chipOn[(NSUInteger)i].boolValue
+            ? [UIColor colorWithRed:0.20 green:0.72 blue:0.42 alpha:1.0]
+            : [UIColor colorWithWhite:0.08 alpha:0.25];
+        [c addSubview:dot];
+        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(23, (44 - 16) / 2.0, chipW - 27, 16)];
+        lb.text = [NSString stringWithFormat:@"%@ · %@", chipNames[(NSUInteger)i],
+                   chipOn[(NSUInteger)i].boolValue ? @"开" : @"关"];
+        lb.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        lb.textColor = CalenorTheme.secondaryLabelColor;
+        lb.adjustsFontSizeToFitWidth = YES;
+        [c addSubview:lb];
+    }
+    y += 54;
+
+    // 常用快捷开关（2×2 网格）
+    [self sectionTitle:@"常用开关" in:sv y:&y width:w];
+    NSArray<NSString *> *qkTitles = @[@"帧率显示", @"CPS 显示", @"背景玻璃", @"全屏飘雪"];
+    NSArray<NSNumber *> *qkOn = @[@(fpsOn), @(cpsOn),
+                                  @([CalenorTheme shared].glassEnabled),
+                                  @(cfg.fxSnowOn)];
+    CGFloat qkW = (w - 28 - gap) / 2.0;
+    for (NSInteger i = 0; i < 4; i++) {
+        UIView *cell = [[UIView alloc] initWithFrame:CGRectMake(14 + (i % 2) * (qkW + gap),
+                                                              y + (i / 2) * (48 + gap), qkW, 48)];
+        cell.layer.cornerRadius = CalenorTheme.radiusControl;
+        if ([cell.layer respondsToSelector:@selector(setCornerCurve:)]) cell.layer.cornerCurve = kCACornerCurveContinuous;
+        cell.layer.masksToBounds = YES;
+        // U-2：常用开关格子与其它设置区块同步——玻璃磨砂底 + 一圈高光轮廓描边。
+        [CalenorTheme applySettingsBlockStyle:cell];
+        [sv addSubview:cell];
+        UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(12, (48 - 20) / 2.0, qkW - 70, 20)];
+        lb.text = qkTitles[(NSUInteger)i];
+        lb.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
+        lb.textColor = CalenorTheme.labelColor;
+        [cell addSubview:lb];
+        UISwitch *sw = [[UISwitch alloc] init];
+        sw.center = CGPointMake(qkW - 12 - 25.5, 24);
+        sw.transform = CGAffineTransformMakeScale(0.82, 0.82);
+        sw.onTintColor = [[CalenorTheme shared] accentColor];
+        sw.on = qkOn[(NSUInteger)i].boolValue;
+        sw.tag = 0x6400 + i;
+        [sw addTarget:self action:@selector(homeQuickToggled:) forControlEvents:UIControlEventValueChanged];
+        [sw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
+        [cell addSubview:sw];
+    }
+    y += 2 * (48 + gap) + 4;
+
+    sv.contentSize = CGSizeMake(w, y + 20);
+    return sv;
+}
+
+- (void)homeQuickToggled:(UISwitch *)sw {
+    NSInteger kind = sw.tag - 0x6400;
+    switch (kind) {
+        case 0: [[CalenorFPSHUDManager shared] setEnabled:sw.isOn]; break;
+        case 1: [[CalenorCPSHUDManager shared] setEnabled:sw.isOn]; break;
+        case 2: {
+            // v1.8.0 统一「毛玻璃」开关：面板 + 灵动岛 + 折射玻璃联动，固定质感不可调
+            [CalenorTheme shared].glassEnabled = sw.isOn;
+            [CalenorMenuPanel reloadGlassAppearance];
+            [[CalenorIslandHUD shared] reloadAppearance];
+            [[CalenorVinylPlayerPopup shared] reloadGlassAppearance];
+            [self refreshMusicWorkbenchR10];
+            // R25 修②：首页快捷开关这条路径原来根本不调 refreshWrapScrim，
+            // 只有「视觉美化」页的 frostedGlassToggled: 才调 → 首页拨开关时遮罩不刷新，
+            // 玻璃开/关都残留上一状态的 α0.94 遮罩（面板玻璃被盖住、只剩顶部一条）。
+            [self refreshWrapScrim];
+            break;
+        }
+        case 3: [[CalenorVisualFXCenter shared] setSnowEnabled:sw.isOn]; break;
+        default: break;
+    }
+}
+
+#pragma mark - ② 辅助功能（v1.9.0 重排：显示 / CPS 检测浮标 / 触控悬浮控件 / HUD 位置 / 悬浮球 / 高级）
+
+- (UIView *)buildAssistPage {
+    UIScrollView *sv = [self newPageScroll];
+    CGFloat w = sv.bounds.size.width;
+    CGFloat y = 14.0;
+    CalenorConfig *cfg = [CalenorConfig shared];
+    // R27 追加2：搬过来的方块选中轮廓区块原本用视觉美化页的 r10Beauty（= r10ConsoleLandscape）做 iPad 横屏分支，
+    // 这里补一个同口径局部变量，保证几何与搬迁前逐像素一致。
+    BOOL r10Beauty = [self r10ConsoleLandscape];
+
+    // U-9①：辅助页搜索栏——按功能名关键字过滤分区；空关键字时整页展开。
+    UITextField *assistSearch = [[UITextField alloc] initWithFrame:CGRectMake(14, y, w - 28, 40)];
+    assistSearch.tag = 0x7199;
+    assistSearch.placeholder = @"搜索功能…";
+    assistSearch.font = [UIFont systemFontOfSize:14];
+    assistSearch.textColor = CalenorTheme.labelColor;
+    assistSearch.textAlignment = NSTextAlignmentCenter;
+    assistSearch.layer.cornerRadius = CalenorTheme.radiusControl;
+    if ([assistSearch.layer respondsToSelector:@selector(setCornerCurve:)]) assistSearch.layer.cornerCurve = kCACornerCurveContinuous;
+    // 与其它设置区块同一套玻璃质感（含描边 / 高光），不再单独铺浅白实心底。
+    [CalenorTheme applySettingsBlockStyle:assistSearch];
+    // 左侧小图标（放大镜）；占位为纯中文，无英文标签。
+    UIView *searchLv = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 30, 40)];
+    UIImageView *searchIv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]];
+    searchIv.contentMode = UIViewContentModeScaleAspectFit;
+    searchIv.tintColor = CalenorTheme.secondaryLabelColor;
+    searchIv.frame = CGRectMake(10, 11, 18, 18);
+    [searchLv addSubview:searchIv];
+    assistSearch.leftView = searchLv;
+    assistSearch.leftViewMode = UITextFieldViewModeAlways;
+    assistSearch.returnKeyType = UIReturnKeyDone;
+    assistSearch.autocorrectionType = UITextAutocorrectionTypeNo;
+    assistSearch.text = _assistFilterText ?: @"";
+    [assistSearch addTarget:self action:@selector(assistSearchChanged:) forControlEvents:UIControlEventEditingChanged];
+    [sv addSubview:assistSearch];
+    y += 54.0;
+
+    [self sectionTitle:@"显示" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"帧率 FPS CPS 纯白 显示 屏幕"];
+    CGFloat assistRowH = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad) ? 52.0 : 48.0;
+    UIView *c1 = [self cardIn:sv y:&y width:w height:assistRowH * 3 + 16.0];
+    c1.tag = 0x7101;
+    [self switchRowIn:c1 y:8 title:@"帧率显示 FPS" subtitle:nil on:[CalenorFPSHUDManager shared].isEnabled
+               action:@selector(fpsToggled:)];
+    [self switchRowIn:c1 y:assistRowH + 8.0 title:@"CPS 显示" subtitle:nil on:[CalenorCPSHUDManager shared].isEnabled
+               action:@selector(cpsToggled:)];
+    [self switchRowIn:c1 y:2.0 * (assistRowH + 8.0) title:@"CPS 纯白模式" subtitle:@"关闭为炫彩变色（原默认）"
+                     on:(cfg.cpsColorMode == 1) action:@selector(cpsColorToggled:)];
+
+    // R27 追加2：方块选中轮廓整块从「视觉美化」页搬到「辅助功能」页，放在「显示」分区之后。
+    // 理由：它本质是给选中方块加高亮描边，属于可读性辅助；且「显示」分区就在它上面，语义连贯。
+    // 整块搬迁：控件、配置键、落盘逻辑、通知链一条不少，只是换页；视觉美化页不留任何残影/空白占位。
+    // —— 方块选中轮廓（R20 P0 起源；R27 追加2 已整块从「视觉美化」页搬到本「辅助功能」页；GLES program 级旁路）——
+    [self sectionTitle:@"方块选中轮廓" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"轮廓 选中 方块 线框 颜色 边框 HEX"];
+    UIView *g5 = [self cardIn:sv y:&y width:w height:r10Beauty ? 204.0 : 196.0];
+    g5.tag = 0x7101;
+    [self switchRowIn:g5 y:8 title:@"启用选中轮廓" subtitle:@"默认关闭 · 克隆就绪且有选中绘制后显示已适配"
+                   on:[cfg boolForKey:@"outline_enabled" default:NO]
+               action:@selector(outlineEnabledToggled:)];
+
+    NSArray<NSString *> *outlineHexes = @[@"E8FBF9", @"57E6D8", @"B79CFF", @"FFFFFF", @"1A1A1A"];
+    NSInteger outlineIdx = [cfg integerForKey:@"outline_color_index" default:0];
+    UILabel *obLb = [[UILabel alloc] initWithFrame:CGRectMake(14, r10Beauty ? 62.0 : 56.0, 120, 20)];
+    obLb.text = @"轮廓颜色";
+    obLb.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    obLb.textColor = CalenorTheme.labelColor;
+    [g5 addSubview:obLb];
+    CGFloat oDotD = 26.0, oGap = 12.0;
+    CGFloat oDotX = g5.bounds.size.width - 14.0 - (oDotD * outlineHexes.count + oGap * (outlineHexes.count - 1));
+    for (NSUInteger i = 0; i < outlineHexes.count; i++) {
+        UIButton *dot = [UIButton buttonWithType:UIButtonTypeCustom];
+        dot.frame = CGRectMake(oDotX + i * (oDotD + oGap), r10Beauty ? 60.0 : 54.0, oDotD, oDotD);
+        dot.layer.cornerRadius = oDotD / 2.0;
+        dot.backgroundColor = CalenorColorFromHex(outlineHexes[i]);
+        BOOL oSel = (outlineIdx == (NSInteger)i);
+        dot.layer.borderWidth = oSel ? 2.0 : 0.5;
+        dot.layer.borderColor = oSel ? [[CalenorTheme shared] accentColor].CGColor
+                                     : [UIColor colorWithWhite:0.08 alpha:0.15].CGColor;
+        dot.tag = 0x6A00 + (NSInteger)i;
+        [dot addTarget:self action:@selector(outlineColorTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [g5 addSubview:dot];
+    }
+    UITextField *hexField = [[UITextField alloc] initWithFrame:CGRectMake(14, r10Beauty ? 100.0 : 92.0, g5.bounds.size.width - 28, 30)];
+    hexField.tag = 0x6A10;
+    hexField.placeholder = @"自定义 HEX（6 位 RGB）";
+    hexField.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
+    hexField.textColor = CalenorTheme.labelColor;
+    hexField.borderStyle = UITextBorderStyleRoundedRect;
+    hexField.backgroundColor = [UIColor colorWithWhite:1 alpha:0.25];
+    hexField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+    hexField.keyboardType = UIKeyboardTypeASCIICapable;
+    NSString *curHex = [cfg objectForKey:@"outline_color_hex" default:@"E8FBF9"];
+    hexField.text = ([curHex isKindOfClass:[NSString class]] && curHex.length == 6) ? [curHex uppercaseString] : @"E8FBF9";
+    [hexField addTarget:self action:@selector(outlineHexDidEnd:)
+        forControlEvents:UIControlEventEditingDidEnd | UIControlEventEditingDidEndOnExit];
+    [g5 addSubview:hexField];
+
+    CGFloat outlinePct = [cfg floatForKey:@"outline_border_percent" default:0.08];
+    outlinePct = MAX(0.01, MIN(0.25, outlinePct));
+    UISlider *wSl = [self sliderRowIn:g5 y:r10Beauty ? 140.0 : 132.0 title:@"边框粗细"
+        valueText:[NSString stringWithFormat:@"%.0f%%", outlinePct * 100.0]
+              min:0.01 max:0.25 value:outlinePct action:@selector(outlineBorderChanged:)];
+    wSl.tag = 0x6A20;
+
+    // U-8③：轮廓状态（只读）诊断卡整块删除——状态/路由/片元签名/绘制次数等只读长文本不再展示；
+    // 上方 g5 保留启用开关、颜色、HEX 与边框粗细调节，链路通知不变。
+
+    // ===== R31 鱼钩增强（F-10 总开关 + 判定半径；U-8④ 精简，去冗余说明）=====
+    // 总开关绑 FHEnabled()/FHSetEnabled()：OFF 时增强链路全部失效（A 分区 F0/垫/转向三路读开关），
+    // 本侧只做控件；FHSetEnabled 内部已持久化 fh_hook_enabled 并刷新 hook，无需另建存储。
+    [self sectionTitle:@"鱼钩增强" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"鱼钩 钩子 判定 半径 吸附 增强 放大"];
+    // 自适应高度：总开关行 + 分隔 + 半径行(步进器) + 碰撞箱开关 + 追踪开关 + 宽/高滑杆两行 + 状态卡 + 底部留白；
+    // 所有子项坐标都落在卡 bounds 内，最小字号/最长文案（“关（纯透传对照）”）下不截断。
+    UIView *p3Card = [self cardIn:sv y:&y width:w height:384.0];
+    p3Card.tag = 0x7101;
+    CGFloat p3W = p3Card.bounds.size.width;
+
+    UILabel *p3MasterTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 15, p3W - 120, 20)];
+    p3MasterTitle.text = @"鱼钩增强";
+    p3MasterTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    p3MasterTitle.textColor = CalenorTheme.labelColor;
+    [p3Card addSubview:p3MasterTitle];
+
+    UISwitch *p3Master = [[UISwitch alloc] init];
+    p3Master.tag = 0x6F20;
+    p3Master.onTintColor = [[CalenorTheme shared] accentColor];
+    p3Master.on = FHEnabled();
+    p3Master.center = CGPointMake(p3W - 14.0 - 25.5, 25.0);
+    [p3Master addTarget:self action:@selector(fhMasterToggled:) forControlEvents:UIControlEventValueChanged];
+    [p3Master addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
+    [p3Card addSubview:p3Master];
+
+    UIView *p3Divider = [[UIView alloc] initWithFrame:CGRectMake(14, 56, p3W - 28, 0.5)];
+    p3Divider.backgroundColor = CalenorTheme.hairlineColor;
+    [p3Card addSubview:p3Divider];
+
+    UILabel *p3Title = [[UILabel alloc] initWithFrame:CGRectMake(14, 68, p3W - 180.0, 20)];
+    p3Title.text = @"判定半径 R";
+    p3Title.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    p3Title.textColor = CalenorTheme.labelColor;
+    [p3Card addSubview:p3Title];
+
+    UILabel *p3Value = [[UILabel alloc] initWithFrame:CGRectMake(p3W - 14.0 - 166.0, 68, 166.0, 20)];
+    p3Value.tag = 0x6F11;
+    p3Value.textAlignment = NSTextAlignmentRight;
+    p3Value.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
+    p3Value.textColor = CalenorTheme.secondaryLabelColor;
+    [p3Card addSubview:p3Value];
+
+    UIStepper *p3Stepper = [[UIStepper alloc] initWithFrame:CGRectMake(14, 94, 110, 30)];
+    p3Stepper.tag = 0x6F10;
+    p3Stepper.minimumValue = 0.0;
+    p3Stepper.maximumValue = FH_MAX_RANGE;
+    p3Stepper.stepValue = 0.1;
+    p3Stepper.continuous = YES;
+    p3Stepper.value = FHP3Radius();
+    [p3Stepper addTarget:self action:@selector(p3RadiusChanged:) forControlEvents:UIControlEventValueChanged];
+    [p3Card addSubview:p3Stepper];
+    [self p3RefreshRadiusLabel:p3Card];
+
+    // R32 双开关：碰撞箱增强（F0 宽高盒）与追踪吸附（homing）拆成两个独立开关，互不干扰。
+    UILabel *f0BoxTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 132, p3W - 120, 20)];
+    f0BoxTitle.text = @"碰撞箱增强";
+    f0BoxTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    f0BoxTitle.textColor = CalenorTheme.labelColor;
+    [p3Card addSubview:f0BoxTitle];
+    UISwitch *f0BoxSw = [[UISwitch alloc] init];
+    f0BoxSw.tag = 0x6F23;
+    f0BoxSw.onTintColor = [[CalenorTheme shared] accentColor];
+    f0BoxSw.on = FHF0BoxEnabled();
+    f0BoxSw.center = CGPointMake(p3W - 14.0 - 25.5, 142.0);
+    [f0BoxSw addTarget:self action:@selector(fhF0BoxToggled:) forControlEvents:UIControlEventValueChanged];
+    [f0BoxSw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
+    [p3Card addSubview:f0BoxSw];
+
+    UILabel *homingTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 164, p3W - 120, 20)];
+    homingTitle.text = @"追踪吸附";
+    homingTitle.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    homingTitle.textColor = CalenorTheme.labelColor;
+    [p3Card addSubview:homingTitle];
+    UISwitch *homingSw = [[UISwitch alloc] init];
+    homingSw.tag = 0x6F24;
+    homingSw.onTintColor = [[CalenorTheme shared] accentColor];
+    homingSw.on = FHHomingEnabled();
+    homingSw.center = CGPointMake(p3W - 14.0 - 25.5, 174.0);
+    [homingSw addTarget:self action:@selector(fhHomingToggled:) forControlEvents:UIControlEventValueChanged];
+    [homingSw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
+    [p3Card addSubview:homingSw];
+
+    // 双开关状态卡（只读）：开关切换时由 p3RefreshRadiusLabel 统一刷新。
+    UILabel *fhStatusCard = [[UILabel alloc] initWithFrame:CGRectMake(14, 312, p3W - 28, 48)];
+    fhStatusCard.tag = 0x6F25;
+    fhStatusCard.numberOfLines = 2;
+    fhStatusCard.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    fhStatusCard.textColor = CalenorTheme.secondaryLabelColor;
+    [p3Card addSubview:fhStatusCard];
+
+    // FixUI：F0 宽相盒宽（X/Z 半宽）/高（Y 半高）独立滑杆，落 fh_f0_box_w / fh_f0_box_h。
+    UISlider *f0WSl = [self sliderRowIn:p3Card y:196.0 title:@"碰撞箱宽（X/Z）"
+                             valueText:[NSString stringWithFormat:@"%.1f", FHGetF0BoxW()]
+                             min:FH_F0_W_MIN max:FH_F0_W_MAX value:FHGetF0BoxW()
+                             action:@selector(fhF0WChanged:)];
+    f0WSl.tag = 0x6F21;
+    UISlider *f0HSl = [self sliderRowIn:p3Card y:252.0 title:@"碰撞箱高（Y）"
+                             valueText:[NSString stringWithFormat:@"%.1f", FHGetF0BoxH()]
+                             min:FH_F0_H_MIN max:FH_F0_H_MAX value:FHGetF0BoxH()
+                             action:@selector(fhF0HChanged:)];
+    f0HSl.tag = 0x6F22;
+    [self p3RefreshRadiusLabel:p3Card];
+
+    // ===== R31 快捷发言 =====
+    [self sectionTitle:@"快捷发言" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"快捷 发言 聊天 消息 输入"];
+    QuickChatPanel *qcPanel = [QuickChatPanel sectionView];
+    UIView *qcCard = [self cardIn:sv y:&y width:w height:274.0]; // 固定 4 行容量，列表内部滚动，避免动态增删裁切
+    qcCard.tag = 0x7101;
+    qcPanel.translatesAutoresizingMaskIntoConstraints = NO;
+    [qcCard addSubview:qcPanel];
+    [NSLayoutConstraint activateConstraints:@[
+        [qcPanel.leadingAnchor constraintEqualToAnchor:qcCard.leadingAnchor constant:14],
+        [qcPanel.trailingAnchor constraintEqualToAnchor:qcCard.trailingAnchor constant:-14],
+        [qcPanel.topAnchor constraintEqualToAnchor:qcCard.topAnchor constant:4],
+        [qcPanel.bottomAnchor constraintEqualToAnchor:qcCard.bottomAnchor constant:-4],
+    ]];
+
+    // U-8①：鱼钩日志（只读）整块删除——路径/探针汇总/200 行尾部 + 刷新按钮均不再展示；
+    // 核心写日志链路（FHLog）保留在 hook 层，本控制台不挂任何日志只读视图。
+
+    // v1.8.0 CPS 检测浮标（替代旧两步校准）：添加两个浮标 → 调整模式拖到攻击/放置键上 →
+    // 透明度可拉到 0（完全隐藏仍计数）。浮标区域内的触点分别计入左/右 CPS。
+    BOOL r10AssistLayout = [self r10ConsoleLandscape];
+    [self sectionTitle:@"CPS 检测浮标" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"CPS 浮标 触摸 触控 不透明度 热区"];
+    CGFloat probeCardH = r10AssistLayout ? 252.0 : (48.0 + 64.0 + 10.0 + 44.0 + 8.0 + 44.0 + 14.0);
+    UIView *c1b = [self cardIn:sv y:&y width:w height:probeCardH];
+    c1b.tag = 0x7101;
+    [self switchRowIn:c1b y:8 title:@"浮标检测" subtitle:@"开启后主 CPS 数字按浮标区域统计"
+                     on:[cfg boolForKey:@"cps_probe_on" default:YES] action:@selector(cpsProbeToggled:)];
+    CGFloat pa = [cfg floatForKey:@"cps_probe_alpha" default:0.85];
+    if (pa < 0.0 || pa > 1.0) pa = 0.85;
+    CGFloat probeSliderY = r10AssistLayout ? 68.0 : 60.0;
+    UISlider *paSlider = [self sliderRowIn:c1b y:probeSliderY title:@"浮标不透明度"
+        valueText:(pa <= 0.001 ? @"隐形" : [NSString stringWithFormat:@"%.0f%%", pa * 100])
+              min:0.0 max:1.0 value:pa action:@selector(probeAlphaChanged:)];
+    paSlider.tag = 0x6504;
+    CGFloat probeDividerY = r10AssistLayout ? 132.0 : 104.0;
+    UIView *probeDivider = [[UIView alloc] initWithFrame:CGRectMake(14.0, probeDividerY, w - 28.0, 1.0)];
+    probeDivider.backgroundColor = CalenorTheme.hairlineColor;
+    [c1b addSubview:probeDivider];
+    [self buttonRowIn:c1b y:r10AssistLayout ? 144.0 : 116 title:@"调整浮标位置与大小（拖动 · 双指缩放）" destructive:NO secondary:NO
+               action:@selector(probeAdjustTapped)];
+    [self buttonRowIn:c1b y:r10AssistLayout ? 196.0 : 168 title:@"恢复浮标默认" destructive:NO secondary:YES action:@selector(probeResetTapped)];
+
+    // v1.9.5 连点器（腱鞘炎健康辅助）：长按虚拟按钮连点 松开立即停止 CPS 2~28 抖动模拟真人节奏
+    [self sectionTitle:@"连点器" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"连点器 自动 点击 连点 速度 抖动 节奏"];
+    NSArray<NSDictionary *> *acList = [[CalenorAutoClicker shared] buttonSummaries];
+    NSInteger acN = (NSInteger)acList.count;
+    CGFloat acRowH = 148.0;
+    // r4 售卖版：移除"运行诊断"按钮与整页诊断浮层；新增"打开背包/设置时隐藏按钮"开关行。
+    UIView *acCard = [self cardIn:sv y:&y width:w height:(208.0 + acN * acRowH)];
+    acCard.tag = 0x7101;
+    CGFloat acw = acCard.bounds.size.width;
+    UISwitch *acMaster = [self switchRowIn:acCard y:8 title:@"启用连点器" subtitle:nil
+                                        on:[[CalenorAutoClicker shared] masterEnabled] action:@selector(acMasterToggled:)];
+    acMaster.onTintColor = [[CalenorTheme shared] accentColor]; // v1.9.8：总开关（关=完全拆窗，配置保留）
+    [self buttonRowIn:acCard y:56 title:(acN >= 10 ? @"添加连点按钮（已达 10 个上限）" : @"添加连点按钮（自动收起面板并进入编辑）")
+           destructive:NO secondary:NO action:@selector(acAddTapped)];
+    [self switchRowIn:acCard y:104 title:@"持续按住模式"
+                   subtitle:@"关闭=连点；开启=长按挖掘/持续攻击，松手、后台或拆窗才抬起"
+                        on:[[CalenorAutoClicker shared] sustainMode] action:@selector(acSustainModeToggled:)];
+    [self switchRowIn:acCard y:152 title:@"打开背包/设置时隐藏按钮"
+                   subtitle:@"开背包 · 游戏内设置 · HUD 编辑期间按钮自动退出触摸；关闭后恢复原位"
+                        on:[[CalenorAutoClicker shared] temporarilyHidden] action:@selector(acTempHideToggled:)];
+    CGFloat acY = 208.0;
+    for (NSInteger i = 0; i < acN; i++) {
+        NSDictionary *d = acList[i];
+        NSInteger cps = [d[@"cps"] integerValue];
+        CGFloat jit = [d[@"jitter"] floatValue];
+        UILabel *nm = [[UILabel alloc] initWithFrame:CGRectMake(14, acY, 120, 18)];
+        nm.text = [NSString stringWithFormat:@"按钮 %ld", (long)(i + 1)];
+        nm.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+        nm.textColor = CalenorTheme.labelColor;
+        [acCard addSubview:nm];
+        UIButton *eb = [UIButton buttonWithType:UIButtonTypeCustom];
+        eb.frame = CGRectMake(acw - 152.0, acY - 3.0, 68.0, 26.0);
+        eb.tag = 0x6900 + i;
+        eb.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        [eb setTitle:@"编辑" forState:UIControlStateNormal];
+        eb.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+        [eb setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+        eb.layer.cornerRadius = 8.0;
+        if ([eb.layer respondsToSelector:@selector(setCornerCurve:)]) eb.layer.cornerCurve = kCACornerCurveContinuous;
+        [eb addTarget:self action:@selector(acEditTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [acCard addSubview:eb];
+        UIButton *db = [UIButton buttonWithType:UIButtonTypeCustom];
+        db.frame = CGRectMake(acw - 78.0, acY - 3.0, 68.0, 26.0);
+        db.tag = 0x6900 + i;
+        db.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        [db setTitle:@"删除" forState:UIControlStateNormal];
+        db.backgroundColor = [[CalenorTheme dangerColor] colorWithAlphaComponent:0.12];
+        [db setTitleColor:[CalenorTheme dangerColor] forState:UIControlStateNormal];
+        db.layer.cornerRadius = 8.0;
+        if ([db.layer respondsToSelector:@selector(setCornerCurve:)]) db.layer.cornerCurve = kCACornerCurveContinuous;
+        [db addTarget:self action:@selector(acDeleteTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [acCard addSubview:db];
+        UILabel *t1 = [[UILabel alloc] initWithFrame:CGRectMake(14, acY + 28.0, acw - 90.0, 18)];
+        t1.text = @"点击速度";
+        t1.font = [UIFont systemFontOfSize:13.5];
+        t1.textColor = CalenorTheme.secondaryLabelColor;
+        [acCard addSubview:t1];
+        UILabel *v1 = [[UILabel alloc] initWithFrame:CGRectMake(acw - 78.0, acY + 28.0, 64.0, 18)];
+        v1.tag = 0x6B00 + i;
+        v1.text = [NSString stringWithFormat:@"%ld CPS", (long)cps];
+        v1.textAlignment = NSTextAlignmentRight;
+        v1.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
+        v1.textColor = CalenorTheme.secondaryLabelColor;
+        [acCard addSubview:v1];
+        UISlider *s1 = [[UISlider alloc] initWithFrame:CGRectMake(14, acY + 48.0, acw - 28.0, 28.0)];
+        s1.tag = 0x6700 + i;
+        s1.minimumValue = 2.0; s1.maximumValue = 28.0; s1.value = (float)cps;
+        [s1 addTarget:self action:@selector(acCpsChanged:) forControlEvents:UIControlEventValueChanged];
+        [acCard addSubview:s1];
+        UILabel *t2 = [[UILabel alloc] initWithFrame:CGRectMake(14, acY + 80.0, acw - 90.0, 18)];
+        t2.text = @"节奏抖动";
+        t2.font = [UIFont systemFontOfSize:13.5];
+        t2.textColor = CalenorTheme.secondaryLabelColor;
+        [acCard addSubview:t2];
+        UILabel *v2 = [[UILabel alloc] initWithFrame:CGRectMake(acw - 78.0, acY + 80.0, 64.0, 18)];
+        v2.tag = 0x6C00 + i;
+        v2.text = (jit <= 0.5) ? @"关闭" : [NSString stringWithFormat:@"±%.0f%%", jit];
+        v2.textAlignment = NSTextAlignmentRight;
+        v2.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
+        v2.textColor = CalenorTheme.secondaryLabelColor;
+        [acCard addSubview:v2];
+        UISlider *s2 = [[UISlider alloc] initWithFrame:CGRectMake(14, acY + 100.0, acw - 28.0, 28.0)];
+        s2.tag = 0x6800 + i;
+        s2.minimumValue = 0.0; s2.maximumValue = 15.0; s2.value = (float)jit;
+        [s2 addTarget:self action:@selector(acJitterChanged:) forControlEvents:UIControlEventValueChanged];
+        [acCard addSubview:s2];
+        acY += acRowH;
+    }
+    // r4 售卖版：移除"运行诊断"按钮；HUD 说明小字移除（编辑会话期间连点按钮自动临时隐藏）。
+
+    [self sectionTitle:@"HUD 大小与位置" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"HUD 位置 拖动 缩放 编辑 悬浮"];
+    // v1.9.0 断触修复：HUD 平时整窗穿透不挡游戏触摸；拖动/缩放改在编辑模式进行（下方按钮进入）
+    UIView *c2 = [self cardIn:sv y:&y width:w height:r10AssistLayout ? 120.0 : (44 + 44 + 16)];
+    c2.tag = 0x7101;
+    [self buttonRowIn:c2 y:r10AssistLayout ? 12.0 : 8 title:@"进入 HUD 编辑模式（拖动 · 双指缩放）" destructive:NO secondary:NO
+               action:@selector(hudAdjustTapped)];
+    [self buttonRowIn:c2 y:r10AssistLayout ? 64.0 : 56 title:@"恢复 HUD 默认位置" destructive:NO secondary:YES action:@selector(resetHUDPosition)];
+
+    // v1.9.0：原「一次性实验」替换为【隐藏悬浮球】——开启立即隐藏，大退游戏重启后自动恢复
+    [self sectionTitle:@"悬浮球" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"悬浮球 隐藏 小球"];
+    UIView *c3 = [self cardIn:sv y:&y width:w height:60];
+    c3.tag = 0x7101;
+    [self switchRowIn:c3 y:6 title:@"隐藏悬浮球" subtitle:@"开启后立刻隐藏，大退游戏重启后恢复"
+                     on:[[CalenorConfig shared] boolForKey:@"fb_hidden" default:NO] action:@selector(hideBallToggled:)];
+    [self sectionTitle:@"高级" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"性能 模式 音效 动画 高级 开关"];
+    // v1.9.0：FPS 刷新频率滑杆与触控诊断按钮移除；FPS 固定 1Hz 稳定显示
+    BOOL r10Assist = [self r10ConsoleLandscape];
+    UIView *c4 = [self cardIn:sv y:&y width:w height:r10Assist ? 248.0 : (60 + 60 + 60)];
+    c4.tag = 0x7101;
+    [self switchRowIn:c4 y:8 title:@"性能模式（游戏优先）" subtitle:@"停飘雪 · 暂停歌词渲染 · 灵动岛静态 · 关转场"
+                     on:cfg.perfMode action:@selector(perfToggled:)];
+    // r6：界面音效总开关（默认开；性能模式自动静音）
+    [self switchRowIn:c4 y:68 title:@"界面音效" subtitle:@"面板开合 · 开关拨动 · 选项点按 · 翻页"
+                     on:[cfg boolForKey:@"ui_sfx_on" default:YES] action:@selector(uiSfxToggled:)];
+    // r6：性能运行日志（纯性能数据：帧率/掉帧/主线程卡顿/内存；默认关，开启期间每10秒写一行）
+    [self switchRowIn:c4 y:128 title:@"性能运行日志" subtitle:@"纯性能开销数据 · Documents/yx_perf.log"
+                     on:[CalenorPerfLog isEnabled] action:@selector(perfLogToggled:)];
+    if (r10Assist) {
+        UISwitch *musicAnimationSwitch = [self switchRowIn:c4 y:188 title:@"音乐动画"
+            subtitle:@"页面淡入横滑 · 窗口淡入；性能模式自动关闭"
+                on:[CalenorTheme shared].musicAnimationsEnabled action:@selector(musicAnimationToggled:)];
+        musicAnimationSwitch.enabled = !cfg.perfMode;
+    }
+    // -43 R17：MotionGlass 动态模糊入口放在辅助功能-高级；默认关，性能模式不启动全屏 GPU pass。
+    [self sectionTitle:@"Motion blur" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"动态 模糊 聚焦 拖影 拖尾 半径 过渡 Motion blur"];
+    MGSettings *mgSettings = [MGSettings sharedSettings];
+    if (cfg.perfMode && [MGBlurEngine sharedEngine].running) {
+        [[MGBlurEngine sharedEngine] shutdown]; // 保留用户 masterEnabled 偏好，关闭性能模式后可恢复
+    }
+    UIView *c4b = [self cardIn:sv y:&y width:w height:392.0];
+    c4b.tag = 0x7101;
+    UISwitch *motionSwitch = [self switchRowIn:c4b y:8 title:@"动态模糊"
+        subtitle:@"性能优先 · 细腻方向拖影 · 与原画面混合"
+              on:mgSettings.masterEnabled action:@selector(motionBlurToggled:)];
+    motionSwitch.enabled = !cfg.perfMode;
+    double mgIntensity = MIN(MAX(mgSettings.intensity, 0.0), 1.0);
+    UISlider *motionSlider = [self sliderRowIn:c4b y:64.0 title:@"动态模糊强度"
+        valueText:[NSString stringWithFormat:@"%.0f%%", mgIntensity * 100.0]
+            min:0.0 max:1.0 value:(float)mgIntensity action:@selector(motionIntensityChanged:)];
+    motionSlider.enabled = mgSettings.masterEnabled;
+    UISwitch *focusSwitch = [self switchRowIn:c4b y:122 title:@"聚焦"
+        subtitle:@"中心圆形清晰 · 外围模糊可独立于动态模糊"
+              on:mgSettings.focusEnabled action:@selector(motionFocusToggled:)];
+    focusSwitch.enabled = mgSettings.masterEnabled && !cfg.perfMode;
+    double mgFocusIntensity = MIN(MAX(mgSettings.focusIntensity, 0.0), 1.0);
+    UISlider *focusIntensitySlider = [self sliderRowIn:c4b y:174.0 title:@"聚焦强度"
+        valueText:[NSString stringWithFormat:@"%.0f%%", mgFocusIntensity * 100.0]
+            min:0.0 max:1.0 value:(float)mgFocusIntensity action:@selector(motionFocusIntensityChanged:)];
+    focusIntensitySlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
+    UISlider *focusRadiusSlider = [self sliderRowIn:c4b y:226.0 title:@"清晰区半径"
+        valueText:[NSString stringWithFormat:@"%.0f%%", mgSettings.focusRadius * 100.0]
+            min:0.01 max:0.60 value:(float)mgSettings.focusRadius action:@selector(motionFocusRadiusChanged:)];
+    UISlider *focusFeatherSlider = [self sliderRowIn:c4b y:278.0 title:@"清晰区边缘过渡"
+        valueText:[NSString stringWithFormat:@"%.0f%%", mgSettings.focusFeather * 100.0]
+            min:0.01 max:0.30 value:(float)mgSettings.focusFeather action:@selector(motionFocusFeatherChanged:)];
+    focusRadiusSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
+    focusFeatherSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
+    // P0 诊断入口：复用现有 3 秒视觉测试，不另造测试效果；仅 master 开且性能模式关时可用。
+    UIButton *visualTestButton = [self buttonRowIn:c4b y:330.0 title:@"测试拖影（3 秒）"
+                                       destructive:NO secondary:YES action:@selector(motionVisualTestTapped:)];
+    visualTestButton.enabled = mgSettings.masterEnabled && !cfg.perfMode;
+
+    // r6：插件内直接查看日志（免翻沙盒）：浮层展示最近 24KB，支持刷新/清空
+    [self sectionTitle:@"性能日志" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"性能 日志 帧率 掉帧 卡顿 内存 记录"];
+    UIView *c5 = [self cardIn:sv y:&y width:w height:52];
+    c5.tag = 0x7101;
+    [self buttonRowIn:c5 y:6 title:@"查看性能日志" destructive:NO secondary:NO action:@selector(perfLogViewTapped)];
+
+    // R32 B：崩溃取证——插件内直接读最近一次崩溃记录（信号 + backtrace），免翻沙盒；另附 preopen 标记。
+    [self sectionTitle:@"崩溃取证" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"崩溃 闪退 信号 backtrace 栈 preopen 设置 打不开"];
+    UIView *c6 = [self cardIn:sv y:&y width:w height:52];
+    c6.tag = 0x7101;
+    [self buttonRowIn:c6 y:6 title:@"查看崩溃日志（闪退记录）" destructive:NO secondary:NO action:@selector(crashLogViewTapped)];
+    UIView *c7 = [self cardIn:sv y:&y width:w height:52];
+    c7.tag = 0x7101;
+    [self buttonRowIn:c7 y:6 title:@"查看设置页打开标记（preopen）" destructive:NO secondary:YES action:@selector(preopenLogViewTapped)];
+
+    // R32 面板性能自采集：滚动/点击/切页自动采 1s 窗口，这里只读 Top10 账本落盘文本。
+    UIView *c8 = [self cardIn:sv y:&y width:w height:52];
+    c8.tag = 0x7101;
+    [self buttonRowIn:c8 y:6 title:@"查看面板性能（Top10 耗时）" destructive:NO secondary:NO action:@selector(panelPerfViewTapped)];
+
+    [self applyAssistFilter:sv];
+    return sv;
+}
+
+#pragma mark - r6 性能日志查看浮层（打开读一次 + 手动刷新，零轮询）
+
+- (void)perfLogViewTapped {
+    // 已有浮层：仅重新加载并显示（不重复建窗）
+    UIWindow *existing = objc_getAssociatedObject([CalenorConsoleUI class], "yx_perf_log_window");
+    if (existing) {
+        void (^reload)() = objc_getAssociatedObject(existing, "yx_perf_reload");
+        if (reload) reload();
+        existing.hidden = NO;
+        return;
+    }
+    // 浮层窗：Alert+150（高于一切插件窗），不 makeKey（不抢游戏焦点），关闭仅隐藏复用。
+    UIWindowScene *scene = CalenorActiveWindowScene();
+    if (!scene) { [CalenorToastView showToast:@"当前无法弹出浮层" isError:YES]; return; }
+    UIWindow *win = [[UIWindow alloc] initWithWindowScene:scene];
+    win.windowLevel = UIWindowLevelAlert + 150.0;
+    win.frame = CalenorScreenBounds(win);
+    win.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+    win.rootViewController = [UIViewController new];
+    win.rootViewController.view.backgroundColor = [UIColor clearColor];
+    win.userInteractionEnabled = YES;
+
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(16, 60, win.frame.size.width - 32, win.frame.size.height - 120)];
+    panel.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.96];
+    panel.layer.cornerRadius = 14;
+    panel.layer.masksToBounds = YES;
+    [win.rootViewController.view addSubview:panel];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, panel.bounds.size.width - 32, 20)];
+    title.text = @"性能日志（最近 24KB · 10 秒一行）";
+    title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    title.textColor = CalenorTheme.labelColor;
+    [panel addSubview:title];
+
+    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(12, 40, panel.bounds.size.width - 24, panel.bounds.size.height - 40 - 54)];
+    tv.editable = NO;
+    tv.font = [UIFont fontWithName:@"Menlo" size:10.5] ?: [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    tv.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    tv.backgroundColor = [UIColor colorWithWhite:0 alpha:0.25];
+    tv.layer.cornerRadius = 8;
+    tv.layer.masksToBounds = YES;
+    tv.autocorrectionType = UITextAutocorrectionTypeNo;
+    [panel addSubview:tv];
+
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(12, panel.bounds.size.height - 46, panel.bounds.size.width - 24, 38)];
+    [panel addSubview:bar];
+    __weak UITextView *wtv = tv;
+    CGFloat bw = (bar.bounds.size.width - 16) / 3.0;
+    void (^loadLog)() = ^{
+        // 尾读：只取最近 24KB，超长日志不拖主线程
+        NSString *path = [CalenorPerfLog logFilePath];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSDictionary *attr = [fm attributesOfItemAtPath:path error:NULL];
+        if (!attr) { wtv.text = @"（暂无日志：先打开上方「性能运行日志」开关，游戏中跑 10 秒以上）"; return; }
+        unsigned long long size = [attr fileSize];
+        NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:path];
+        if (!fh) { wtv.text = @"（日志读取失败）"; return; }
+        unsigned long long tail = MIN((unsigned long long)24 * 1024, size);
+        [fh seekToFileOffset:size - tail];
+        NSData *d = [fh readDataToEndOfFile];
+        [fh closeFile];
+        NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"";
+        if (tail < size) s = [NSString stringWithFormat:@"…（前面还有 %llu KB 未显示）\n%@", (unsigned long long)((size - tail) / 1024), s];
+        wtv.text = s;
+    };
+    loadLog();
+    NSArray *defs = @[ @[@"刷新", @"refresh"], @[@"清空日志", @"clear"], @[@"关闭", @"close"] ];
+    for (NSUInteger i = 0; i < defs.count; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(4 + i * (bw + 4), 2, bw, 34);
+        b.layer.cornerRadius = 9;
+        BOOL danger = [defs[i][0] isEqualToString:@"清空日志"];
+        b.backgroundColor = danger ? [[CalenorTheme dangerColor] colorWithAlphaComponent:0.16] : [[CalenorTheme shared] accentSoftColor];
+        [b setTitleColor:danger ? [CalenorTheme dangerColor] : [[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        [b setTitle:defs[i][0] forState:UIControlStateNormal];
+        if ([defs[i][1] isEqualToString:@"refresh"]) {
+            [b addTarget:self action:@selector(yx_perfLogRefresh) forControlEvents:UIControlEventTouchUpInside];
+        } else if ([defs[i][1] isEqualToString:@"clear"]) {
+            [b addTarget:self action:@selector(yx_perfLogClear) forControlEvents:UIControlEventTouchUpInside];
+        } else {
+            [b addTarget:self action:@selector(yx_perfLogClose) forControlEvents:UIControlEventTouchUpInside];
+        }
+        [b addTarget:self action:@selector(yx_buttonSfx) forControlEvents:UIControlEventTouchUpInside];
+        [bar addSubview:b];
+    }
+    objc_setAssociatedObject(win, "yx_perf_reload", loadLog, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [win setHidden:NO]; // 不 makeKey：不抢游戏键盘/焦点
+    // 记住窗口引用，关闭时隐藏（窗口保留复用，同面板策略）
+    objc_setAssociatedObject([CalenorConsoleUI class], "yx_perf_log_window", win, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+- (void)yx_perfLogRefresh {
+    UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "yx_perf_log_window");
+    void (^reload)() = objc_getAssociatedObject(win, "yx_perf_reload");
+    if (reload) reload();
+}
+
+- (void)yx_perfLogClear {
+    NSString *path = [CalenorPerfLog logFilePath];
+    [CalenorPerfLog resetLogFileHandle]; // r12：先复位常驻写句柄，再删文件
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    [CalenorToastView showToast:@"性能日志已清空" isError:NO];
+    [self yx_perfLogRefresh];
+}
+
+- (void)yx_perfLogClose {
+    UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "yx_perf_log_window");
+    win.hidden = YES; // 隐藏复用，不销毁（面板同款策略）
+}
+
+#pragma mark - 连点器（v1.9.5 腱鞘炎健康辅助）
+
+// r4 售卖版清理：连点器诊断浮层与调用整段移除。
+
+- (void)acAddTapped { [[CalenorAutoClicker shared] addButtonAndEnterEditMode]; }
+- (void)acMasterToggled:(UISwitch *)sw {
+    [[CalenorAutoClicker shared] setMasterEnabled:sw.isOn];
+    [self rebuildCurrentPageAnimated:NO];
+}
+- (void)acSustainModeToggled:(UISwitch *)sw {
+    [[CalenorAutoClicker shared] setSustainMode:sw.isOn];
+}
+// [修复-r4] 临时隐藏开关（背包/游戏设置时按钮不再遮挡触摸）：配置保留，随时可开回。
+- (void)acTempHideToggled:(UISwitch *)sw {
+    [[CalenorAutoClicker shared] setTemporarilyHidden:sw.isOn];
+}
+- (void)acEditTapped:(UIButton *)b {
+    [CalenorUISfx play:CalenorSfxClick];
+    [[CalenorAutoClicker shared] editButtonAtIndex:(b.tag - 0x6900)];
+}
+- (void)acDeleteTapped:(UIButton *)b {
+    [CalenorUISfx play:CalenorSfxClick];
+    [[CalenorAutoClicker shared] removeButtonAtIndex:(b.tag - 0x6900)];
+    [self rebuildCurrentPageAnimated:NO]; // 行数变化 立即重排本页
+}
+
+// R32 B：崩溃日志 / preopen 标记浮层（复用同一窗，刷新块可换）。
+- (void)openLogWindowWithTitle:(NSString *)title reload:(NSString *(^)(void))reload {
+    UIWindowScene *scene = CalenorActiveWindowScene();
+    if (!scene) { [CalenorToastView showToast:@"当前无法弹出浮层" isError:YES]; return; }
+    UIWindow *win = [[UIWindow alloc] initWithWindowScene:scene];
+    win.windowLevel = UIWindowLevelAlert + 150.0;
+    win.frame = CalenorScreenBounds(win);
+    win.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+    win.rootViewController = [UIViewController new];
+    win.rootViewController.view.backgroundColor = [UIColor clearColor];
+    win.userInteractionEnabled = YES;
+
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(16, 60, win.frame.size.width - 32, win.frame.size.height - 120)];
+    panel.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.96];
+    panel.layer.cornerRadius = 14;
+    panel.layer.masksToBounds = YES;
+    [win.rootViewController.view addSubview:panel];
+
+    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, panel.bounds.size.width - 32, 20)];
+    titleLabel.text = title;
+    titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    titleLabel.textColor = CalenorTheme.labelColor;
+    [panel addSubview:titleLabel];
+
+    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(12, 40, panel.bounds.size.width - 24, panel.bounds.size.height - 40 - 54)];
+    tv.editable = NO;
+    tv.font = [UIFont fontWithName:@"Menlo" size:10.5] ?: [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    tv.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    tv.backgroundColor = [UIColor colorWithWhite:0 alpha:0.25];
+    tv.layer.cornerRadius = 8;
+    tv.layer.masksToBounds = YES;
+    tv.autocorrectionType = UITextAutocorrectionTypeNo;
+    [panel addSubview:tv];
+
+    __weak UITextView *wtv = tv;
+    void (^load)() = ^{
+        NSString *s = reload ? reload() : @"";
+        wtv.text = s.length ? s : @"（暂无记录）";
+    };
+    load();
+
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(12, panel.bounds.size.height - 46, panel.bounds.size.width - 24, 38)];
+    [panel addSubview:bar];
+    CGFloat bw = (bar.bounds.size.width - 8) / 2.0;
+    UIButton *refresh = [UIButton buttonWithType:UIButtonTypeCustom];
+    refresh.frame = CGRectMake(0, 2, bw, 34);
+    refresh.layer.cornerRadius = 9;
+    refresh.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+    [refresh setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    refresh.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [refresh setTitle:@"刷新" forState:UIControlStateNormal];
+    [refresh addTarget:self action:@selector(crashLogRefresh) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:refresh];
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
+    close.frame = CGRectMake(bw + 8, 2, bw, 34);
+    close.layer.cornerRadius = 9;
+    close.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+    [close setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [close setTitle:@"关闭" forState:UIControlStateNormal];
+    [close addTarget:self action:@selector(crashLogClose) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:close];
+
+    objc_setAssociatedObject(win, "calenor_log_reload", load, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject([CalenorConsoleUI class], "calenor_log_window", win, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [win setHidden:NO];
+}
+
+- (void)crashLogViewTapped {
+    [self openLogWindowWithTitle:@"崩溃日志（最近一次闪退 · 信号 + backtrace）" reload:^NSString * {
+        NSString *s = CalenorCrashDumpLatestText();
+        return s.length ? s : @"（暂无崩溃记录：若刚闪退，重开游戏后再打开本页查看）";
+    }];
+}
+
+- (void)preopenLogViewTapped {
+    [self openLogWindowWithTitle:@"设置页打开标记（preopen · 时间戳 + 对象指针）" reload:^NSString * {
+        NSString *path = [[CalenorConfig logsDirectory] stringByAppendingPathComponent:@"calenor_preopen.txt"];
+        NSData *d = [NSData dataWithContentsOfFile:path];
+        NSString *s = d.length ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+        return s.length ? s : @"（暂无 preopen 标记：设置页尚未被成功打开过）";
+    }];
+}
+
+- (void)crashLogRefresh {
+    UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "calenor_log_window");
+    void (^reload)() = objc_getAssociatedObject(win, "calenor_log_reload");
+    if (reload) reload();
+}
+
+- (void)crashLogClose {
+    UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "calenor_log_window");
+    win.hidden = YES;
+}
+
+#pragma mark - R32 面板性能 Top10 浮层（打开读一次 + 手动刷新，零轮询）
+
+- (void)panelPerfViewTapped {
+    UIWindow *existing = objc_getAssociatedObject([CalenorConsoleUI class], "calenor_panel_perf_window");
+    if (existing) {
+        void (^reload)() = objc_getAssociatedObject(existing, "calenor_panel_perf_reload");
+        if (reload) reload();
+        existing.hidden = NO;
+        return;
+    }
+    UIWindowScene *scene = CalenorActiveWindowScene();
+    if (!scene) { [CalenorToastView showToast:@"当前无法弹出浮层" isError:YES]; return; }
+    UIWindow *win = [[UIWindow alloc] initWithWindowScene:scene];
+    win.windowLevel = UIWindowLevelAlert + 150.0;
+    win.frame = CalenorScreenBounds(win);
+    win.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+    win.rootViewController = [UIViewController new];
+    win.rootViewController.view.backgroundColor = [UIColor clearColor];
+    win.userInteractionEnabled = YES;
+
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(16, 60, win.frame.size.width - 32, win.frame.size.height - 120)];
+    panel.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.96];
+    panel.layer.cornerRadius = 14;
+    panel.layer.masksToBounds = YES;
+    [win.rootViewController.view addSubview:panel];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, panel.bounds.size.width - 32, 20)];
+    title.text = @"面板性能 · 停顿间隙 + 事件流水（常开环形采样）";
+    title.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    title.textColor = CalenorTheme.labelColor;
+    [panel addSubview:title];
+
+    // PanelPerf4：记录开关（默认开，落 config panel_perf_record_on）
+    UISwitch *recSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(16, 36, 51, 31)];
+    recSwitch.on = [CalenorPerfLog panelPerfRecordOn];
+    [recSwitch addTarget:self action:@selector(panelPerfRecordChanged:) forControlEvents:UIControlEventValueChanged];
+    [panel addSubview:recSwitch];
+
+    UILabel *recLabel = [[UILabel alloc] initWithFrame:CGRectMake(76, 40, 150, 22)];
+    recLabel.text = @"记录打点";
+    recLabel.font = [UIFont systemFontOfSize:13];
+    recLabel.textColor = CalenorTheme.labelColor;
+    [panel addSubview:recLabel];
+
+    UIButton *mark = [UIButton buttonWithType:UIButtonTypeCustom];
+    mark.frame = CGRectMake(panel.bounds.size.width - 176, 36, 160, 31);
+    mark.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+    [mark setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    mark.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [mark setTitle:@"标记最近卡顿" forState:UIControlStateNormal];
+    [mark addTarget:self action:@selector(panelPerfMarkTapped) forControlEvents:UIControlEventTouchUpInside];
+    [mark addTarget:self action:@selector(yx_buttonSfx) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:mark];
+
+    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(12, 74, panel.bounds.size.width - 24, panel.bounds.size.height - 74 - 54)];
+    tv.editable = NO;
+    tv.font = [UIFont fontWithName:@"Menlo" size:10.5] ?: [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    tv.textColor = [UIColor colorWithWhite:0.92 alpha:1.0];
+    tv.backgroundColor = [UIColor colorWithWhite:0 alpha:0.25];
+    tv.layer.cornerRadius = 8;
+    tv.layer.masksToBounds = YES;
+    tv.autocorrectionType = UITextAutocorrectionTypeNo;
+    [panel addSubview:tv];
+
+    UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(12, panel.bounds.size.height - 46, panel.bounds.size.width - 24, 38)];
+    [panel addSubview:bar];
+    __weak UITextView *wtv = tv;
+    void (^loadReport)() = ^{
+        wtv.text = [CalenorPerfLog panelPerfReportText];
+    };
+    void (^loadHealth)() = ^{
+        wtv.text = [[[CalenorPerfLog panelPerfReportText]
+            stringByAppendingString:[CalenorPerfLog panelPerfHealthReport]]
+            stringByAppendingString:[CalenorNemApi failureReportText]]; // R32C：接口失败取证（漫游等接口报错可自查）
+    };
+    loadReport();
+
+    CGFloat fourthW = (bar.bounds.size.width - 12) / 4.0;
+    UIButton *refresh = [UIButton buttonWithType:UIButtonTypeCustom];
+    refresh.frame = CGRectMake(4, 2, fourthW, 34);
+    refresh.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+    [refresh setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    refresh.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [refresh setTitle:@"刷新" forState:UIControlStateNormal];
+    [refresh addTarget:self action:@selector(panelPerfRefresh) forControlEvents:UIControlEventTouchUpInside];
+    [refresh addTarget:self action:@selector(yx_buttonSfx) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:refresh];
+
+    UIButton *health = [UIButton buttonWithType:UIButtonTypeCustom];
+    health.frame = CGRectMake(4 + fourthW + 4, 2, fourthW, 34);
+    health.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+    [health setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    health.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [health setTitle:@"全量体检" forState:UIControlStateNormal];
+    [health addTarget:self action:@selector(panelPerfHealthTapped) forControlEvents:UIControlEventTouchUpInside];
+    [health addTarget:self action:@selector(yx_buttonSfx) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:health];
+
+    UIButton *clear = [UIButton buttonWithType:UIButtonTypeCustom];
+    clear.frame = CGRectMake(4 + 2 * (fourthW + 4), 2, fourthW, 34);
+    clear.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+    [clear setTitleColor:CalenorTheme.dangerColor forState:UIControlStateNormal];
+    clear.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [clear setTitle:@"清空记录" forState:UIControlStateNormal];
+    [clear addTarget:self action:@selector(panelPerfClearTapped) forControlEvents:UIControlEventTouchUpInside];
+    [clear addTarget:self action:@selector(yx_buttonSfx) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:clear];
+
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
+    close.frame = CGRectMake(4 + 3 * (fourthW + 4), 2, fourthW, 34);
+    close.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+    [close setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [close setTitle:@"关闭" forState:UIControlStateNormal];
+    [close addTarget:self action:@selector(panelPerfClose) forControlEvents:UIControlEventTouchUpInside];
+    [close addTarget:self action:@selector(yx_buttonSfx) forControlEvents:UIControlEventTouchUpInside];
+    [bar addSubview:close];
+
+    objc_setAssociatedObject(win, "calenor_panel_perf_reload", loadReport, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(win, "calenor_panel_perf_health", loadHealth, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [win setHidden:NO];
+    objc_setAssociatedObject([CalenorConsoleUI class], "calenor_panel_perf_window", win, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+- (void)panelPerfRefresh {
+    UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "calenor_panel_perf_window");
+    void (^reload)() = objc_getAssociatedObject(win, "calenor_panel_perf_reload");
+    if (reload) reload();
+}
+
+- (void)panelPerfHealthTapped {
+    UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "calenor_panel_perf_window");
+    void (^loadHealth)() = objc_getAssociatedObject(win, "calenor_panel_perf_health");
+    if (loadHealth) loadHealth();
+}
+
+- (void)panelPerfClose {
+    UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "calenor_panel_perf_window");
+    win.hidden = YES;
+}
+
+- (void)panelPerfRecordChanged:(UISwitch *)sw {
+    [CalenorPerfLog setPanelPerfRecordOn:sw.isOn];
+}
+
+- (void)panelPerfMarkTapped {
+    [CalenorPerfLog panelPerfMarkRecentStall];
+    UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "calenor_panel_perf_window");
+    void (^reload)() = objc_getAssociatedObject(win, "calenor_panel_perf_reload");
+    if (reload) reload();
+    [CalenorToastView showToast:@"已标记最近 3 秒卡顿段" isError:NO];
+}
+
+- (void)panelPerfClearTapped {
+    UIWindow *win = objc_getAssociatedObject([CalenorConsoleUI class], "calenor_panel_perf_window");
+    UIViewController *presenter = win.rootViewController;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"清空面板诊断记录？"
+                                                                message:@"将清掉内存环形缓冲、账本/直方图/死停记录，并删除 CalenorLogs 下相关落盘文件；记录开关保留。"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认清空" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
+        [CalenorPerfLog clearAllRecords];
+        [CalenorNemApi clearFailureLog]; // R32C：接口失败取证一并清空（含落盘文件）
+        void (^reload)() = objc_getAssociatedObject(win, "calenor_panel_perf_reload");
+        if (reload) reload();
+        [CalenorToastView showToast:@"诊断记录已清空" isError:NO];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (presenter) [presenter presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)acCpsChanged:(UISlider *)sl {
+    NSInteger idx = sl.tag - 0x6700;
+    NSInteger cps = (NSInteger)llround(sl.value);
+    [[CalenorAutoClicker shared] updateCpsAtIndex:idx cps:cps];
+    UILabel *val = (UILabel *)[sl.superview viewWithTag:(0x6B00 + idx)];
+    if ([val isKindOfClass:[UILabel class]]) val.text = [NSString stringWithFormat:@"%ld CPS", (long)cps];
+}
+- (void)acJitterChanged:(UISlider *)sl {
+    NSInteger idx = sl.tag - 0x6800;
+    CGFloat pct = sl.value;
+    [[CalenorAutoClicker shared] updateJitterAtIndex:idx jitterPercent:pct];
+    UILabel *val = (UILabel *)[sl.superview viewWithTag:(0x6C00 + idx)];
+    if ([val isKindOfClass:[UILabel class]])
+        val.text = (pct <= 0.5) ? @"关闭" : [NSString stringWithFormat:@"±%.0f%%", pct];
+}
+
+- (void)logHUDVisibility:(NSString *)kind switch:(UISwitch *)sw editWindow:(UIWindow *)window enabled:(BOOL)enabled {
+    UIView *hit = [sw hitTest:CGPointMake(CGRectGetMidX(sw.bounds), CGRectGetMidY(sw.bounds)) withEvent:nil];
+    NSLog(@"[CalenorHUD-Diag] %@ enabled=%@ switchFrame=%@ hit=%@ window=%@ hidden=%@ alpha=%.2f level=%.1f frame=%@ interaction=%@",
+          kind, @(enabled), NSStringFromCGRect(sw.frame), NSStringFromClass(hit.class),
+          NSStringFromClass(window.class), @(window.hidden), window.alpha, window.windowLevel,
+          NSStringFromCGRect(window.frame), @(window.userInteractionEnabled));
+}
+
+- (void)fpsToggled:(UISwitch *)sw {
+    [[CalenorFPSHUDManager shared] setEnabled:sw.isOn];
+    [self logHUDVisibility:@"FPS" switch:sw editWindow:[CalenorFPSHUDManager shared].editSessionWindow enabled:sw.isOn];
+}
+- (void)cpsToggled:(UISwitch *)sw {
+    [[CalenorCPSHUDManager shared] setEnabled:sw.isOn];
+    [self logHUDVisibility:@"CPS" switch:sw editWindow:[CalenorCPSHUDManager shared].editSessionWindow enabled:sw.isOn];
+}
+- (void)cpsColorToggled:(UISwitch *)sw {
+    [CalenorConfig shared].cpsColorMode = sw.isOn ? 1 : 0;
+    [[CalenorCPSHUDManager shared] refreshFromConfig];
+}
+// v1.8.0 检测浮标
+- (void)cpsProbeToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"cps_probe_on"];
+    [[CalenorCPSHUDManager shared] refreshProbesFromConfig];
+    [[CalenorCPSHUDManager shared] refreshFromConfig];
+}
+- (void)probeAlphaChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"cps_probe_alpha"];
+    UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
+    val.text = (sl.value <= 0.001) ? @"隐形" : [NSString stringWithFormat:@"%.0f%%", sl.value * 100];
+    [[CalenorCPSHUDManager shared] refreshProbesFromConfig];
+}
+- (void)motionBlurToggled:(UISwitch *)sw {
+    MGSettings *settings = [MGSettings sharedSettings];
+    MGBlurEngine *engine = [MGBlurEngine sharedEngine];
+    BOOL on = sw.isOn;
+    if (on && [CalenorConfig shared].perfMode) {
+        on = NO;
+        sw.on = NO;
+    }
+    settings.masterEnabled = on;
+    for (UIView *subview in sw.superview.subviews) {
+        if ([subview isKindOfClass:[UISlider class]]) ((UISlider *)subview).enabled = on;
+        if ([subview isKindOfClass:[UISwitch class]] && subview != sw) ((UISwitch *)subview).enabled = on;
+    }
+    if (on) {
+        [engine start];
+        [engine refresh];
+    } else {
+        [engine shutdown];
+    }
+}
+- (void)motionIntensityChanged:(UISlider *)sl {
+    MGSettings *settings = [MGSettings sharedSettings];
+    settings.intensity = sl.value;
+    UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
+    val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100.0];
+    [[MGBlurEngine sharedEngine] refresh];
+}
+- (void)motionFocusToggled:(UISwitch *)sw {
+    [MGSettings sharedSettings].focusEnabled = sw.isOn;
+    // 聚焦开关联动：仅外围强度/半径/过渡滑杆随开关启停；上方「动态模糊强度」滑杆归 master 开关管。
+    for (UIView *subview in sw.superview.subviews) {
+        if ([subview isKindOfClass:[UISlider class]] && subview.frame.origin.y >= 170.0) {
+            ((UISlider *)subview).enabled = sw.isOn;
+        }
+    }
+    [[MGBlurEngine sharedEngine] refresh];
+}
+- (void)motionFocusIntensityChanged:(UISlider *)sl {
+    [MGSettings sharedSettings].focusIntensity = sl.value;
+    UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
+    val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100.0];
+    [[MGBlurEngine sharedEngine] refresh];
+}
+- (void)motionFocusRadiusChanged:(UISlider *)sl {
+    [MGSettings sharedSettings].focusRadius = sl.value;
+    UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
+    val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100.0];
+}
+- (void)motionFocusFeatherChanged:(UISlider *)sl {
+    [MGSettings sharedSettings].focusFeather = sl.value;
+    UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
+    val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100.0];
+}
+- (void)motionVisualTestTapped:(UIButton *)button {
+    MGSettings *settings = [MGSettings sharedSettings];
+    MGBlurEngine *engine = [MGBlurEngine sharedEngine];
+    // 仅 master 开且性能模式关；测试不自动开 master、不改用户强度配置、不常驻。
+    if (!settings.masterEnabled || [CalenorConfig shared].perfMode) return;
+    if ([engine.visualTestState isEqualToString:@"running"]) return;
+    if (![engine runVisualTestWithDuration:3.0]) return;
+    button.enabled = NO;
+    [button setTitle:@"测试中…" forState:UIControlStateNormal];
+    __weak UIButton *weakButton = button;
+    // 一次性收尾：3 秒后恢复按钮状态，无常驻定时器轮询。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong UIButton *btn = weakButton;
+        if (!btn) return;
+        btn.enabled = [MGSettings sharedSettings].masterEnabled && ![CalenorConfig shared].perfMode;
+        [btn setTitle:@"测试拖影（3 秒）" forState:UIControlStateNormal];
+    });
+}
+- (void)probeAdjustTapped {
+    [CalenorMenuPanel dismiss];
+    // [修复-r4] 浮标编辑会话：连点按钮窗(1084)高于探针窗(1080)，不隐藏会吞掉按钮区域内的探针拖动。
+    [[CalenorAutoClicker shared] setTemporarilyHidden:YES];
+    [[CalenorCPSHUDManager shared] startProbeEditing];
+    [CalenorToastView showToast:@"浮标调整：拖动移动 · 双指缩放大小 · 点「完成」结束" isError:NO];
+}
+- (void)probeResetTapped {
+    [[CalenorCPSHUDManager shared] resetProbesToDefault];
+    [[CalenorCPSHUDManager shared] refreshProbesFromConfig];
+    [CalenorToastView showToast:@"浮标已恢复默认位置与大小" isError:NO];
+}
+
+// R20 P0 第六轮：HUD 编辑会话活动标志，供切页/其它退出分支兜底回收，避免连点按钮永久隐藏。
+static BOOL s_hudEditActive = NO;
+
+// 会话统一回收：路由 endSession + 两个 HUD endEditing + 连点按钮还原。任何退出分支都走这里。
+- (void)endHudEditSession {
+    s_hudEditActive = NO;
+    [[CalenorHUDRouterWindow shared] endSession];
+    [[CalenorFPSHUDManager shared] endEditing];
+    [[CalenorCPSHUDManager shared] endEditing];
+    [[CalenorAutoClicker shared] setTemporarilyHidden:NO]; // [修复-r4] 编辑结束：连点按钮回到原位
+}
+
+// v1.9.0 视角缩放动作
+- (void)hudAdjustTapped {
+    [CalenorMenuPanel dismiss];
+    // [修复-r4] HUD 编辑会话：连点按钮窗(1084)高于 FPS(1080)/CPS(1079) HUD，不隐藏时按钮区域内的 HUD 拖动被吞。
+    [[CalenorAutoClicker shared] setTemporarilyHidden:YES];
+    BOOL any = NO;
+    if ([CalenorFPSHUDManager shared].isEnabled) { [[CalenorFPSHUDManager shared] startEditing]; any = YES; }
+    if ([CalenorCPSHUDManager shared].isEnabled) { [[CalenorCPSHUDManager shared] startEditing]; any = YES; }
+    if (!any) {
+        [[CalenorAutoClicker shared] setTemporarilyHidden:NO]; // 没有可编辑 HUD：立即还原，不留隐藏状态
+        [CalenorToastView showToast:@"请先在上方开启 FPS 或 CPS 显示" isError:YES];
+        return;
+    }
+    // [r6] 路由窗：按住目标 HUD 矩形拖动/双指缩放（拖离触摸点最近的 HUD）；命中范围仅限 HUD 小矩形。
+    NSMutableArray<UIWindow *> *targets = [NSMutableArray array];
+    if ([CalenorFPSHUDManager shared].editSessionWindow) [targets addObject:[CalenorFPSHUDManager shared].editSessionWindow];
+    if ([CalenorCPSHUDManager shared].editSessionWindow) [targets addObject:[CalenorCPSHUDManager shared].editSessionWindow];
+    [[CalenorHUDRouterWindow shared] beginSessionWithTargets:targets];
+    s_hudEditActive = YES;
+    [[CalenorHUDDoneWindow shared] presentTitle:@"完成 HUD 调整" onDone:^{
+        [self endHudEditSession];
+    }];
+    [CalenorToastView showToast:@"屏幕任意位置拖动移动 · 双指缩放大小 · 点「完成」结束" isError:NO];
+}
+
+- (void)disableAllTapped { [CalenorMenuPanel disableAllPlugin]; }
+
+#pragma mark - r6：修复三个"点了没反应"的幽灵开关（r4 只有入口没有实现）
+
+// 恢复 HUD 默认位置与大小：位置置 <0（=默认布局），缩放置 1.0，立即应用。
+- (void)resetHUDPosition {
+    CalenorConfig *cfg = [CalenorConfig shared];
+    cfg.fpsX = -1;  cfg.fpsY = -1;  cfg.fpsScale = 1.0;
+    cfg.cpsX = -1;  cfg.cpsY = -1;  cfg.cpsScale = 1.0;
+    [cfg saveNow];
+    [[CalenorFPSHUDManager shared] applyPositionOnEnable];
+    [[CalenorCPSHUDManager shared] applyPositionOnEnable];
+    [[CalenorFPSHUDManager shared] refreshFromConfig];
+    [[CalenorCPSHUDManager shared] refreshFromConfig];
+    [[CalenorCPSHUDManager shared] resetProbesToDefault];
+    [[CalenorCPSHUDManager shared] refreshProbesFromConfig];
+    [CalenorToastView showToast:@"HUD 已恢复默认位置与大小" isError:NO];
+}
+
+// 隐藏悬浮球：立即隐藏并持久化（大退游戏重启后仍保持隐藏状态）。
+- (void)hideBallToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"fb_hidden"];
+    [[CalenorConfig shared] saveNow];
+    if (sw.isOn) {
+        [[FloatingBallWindow shared] hide];
+        [CalenorToastView showToast:@"悬浮球已隐藏（重启后保持，关闭本开关即可恢复）" isError:NO];
+    } else {
+        [[FloatingBallWindow shared] show];
+        [CalenorToastView showToast:@"悬浮球已恢复" isError:NO];
+    }
+}
+
+// 性能模式（游戏优先）：写配置并即时应用——雪/毛玻璃停合成、歌词/灵动岛静态、黑胶停转。
+- (void)perfToggled:(UISwitch *)sw {
+    CalenorConfig *cfg = [CalenorConfig shared];
+    cfg.perfMode = sw.isOn;
+    if (sw.isOn) {
+        [[MGBlurEngine sharedEngine] shutdown];
+    } else if ([MGSettings sharedSettings].masterEnabled) {
+        [[MGBlurEngine sharedEngine] start];
+        [[MGBlurEngine sharedEngine] refresh];
+    }
+    [cfg saveNow];
+    // [r6] r4 只写配置不通知任何运行中的模块——开关拨了"没反应"。
+    [[CalenorVisualFXCenter shared] setGamePriority:sw.isOn]; // 全屏+面板飘雪零合成 / 关闭按配置恢复
+    [[CalenorLyricMode shared] setGamePriority:sw.isOn]; // r21：歌词按性能模式释放/恢复
+    [self refreshMusicWorkbenchR10]; // R10：性能模式立即停音乐动画链，关闭后恢复用户原选择
+    [self rebuildCurrentPageAnimated:NO]; // 更新“音乐动画”开关有效态/禁用态
+    [CalenorToastView showToast:sw.isOn ? @"性能模式已开启：特效与动画减载" : @"性能模式已关闭" isError:NO];
+}
+
+// R10：仅 iPad 横屏辅助功能暴露。关闭只落盘用户偏好，性能模式运行时强制关闭。
+- (void)musicAnimationToggled:(UISwitch *)sw {
+    [CalenorTheme shared].musicAnimationsEnabled = sw.isOn;
+    [[CalenorConfig shared] saveNow];
+    [self refreshMusicWorkbenchR10];
+}
+
+// r6：界面音效总开关。
+- (void)uiSfxToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"ui_sfx_on"];
+    [[CalenorConfig shared] saveNow];
+}
+
+
+// r6：性能运行日志开关（纯性能数据，默认关）。
+- (void)perfLogToggled:(UISwitch *)sw {
+    [CalenorPerfLog setEnabled:sw.isOn];
+    [CalenorToastView showToast:sw.isOn ? @"性能日志已开启（10 秒采样一次）" : @"性能日志已停止" isError:NO];
+}
+
+#pragma mark - ③ 视觉美化（液态玻璃四档 / 面板氛围 / 全屏穿透效果 / 强调色）
+
+- (UIView *)buildBeautyPage {
+    UIScrollView *sv = [self newPageScroll];
+    CGFloat w = sv.bounds.size.width;
+    CGFloat y = 14.0;
+    CalenorConfig *cfg = [CalenorConfig shared];
+    CalenorTheme *theme = [CalenorTheme shared];
+    BOOL r10Beauty = [self r10ConsoleLandscape];
+
+    // R20 P0：页头短 build UUID（运行时取 CalenorBuildInfoUUID 前 4 位，不写死），下张截图直接判新旧包。
+    const char *uuidC = CalenorBuildInfoUUID();
+    NSString *uuidRaw = [NSString stringWithUTF8String:(uuidC ?: "")];
+    NSString *shortTag = uuidRaw.length >= 4 ? [uuidRaw substringToIndex:4].uppercaseString : @"----";
+    UILabel *buildTag = [[UILabel alloc] initWithFrame:CGRectMake(16, y, w - 32, 20)];
+    buildTag.text = [NSString stringWithFormat:@"R20·%@", shortTag];
+    buildTag.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    buildTag.textAlignment = NSTextAlignmentRight;
+    buildTag.textColor = CalenorTheme.secondaryLabelColor;
+    [sv addSubview:buildTag];
+    y += 26.0;
+
+
+    [self sectionTitle:@"玻璃背景" in:sv y:&y width:w];
+    UIView *g1 = [self cardIn:sv y:&y width:w height:120];
+    [self switchRowIn:g1 y:6 title:@"背景玻璃" subtitle:@"面板与悬浮层的背景材质"
+                     on:theme.glassEnabled action:@selector(frostedGlassToggled:)];
+    UISwitch *liquidSwitch = [self switchRowIn:g1 y:64 title:@"液态玻璃"
+                    subtitle:@"折射高光 · 通透亮边"
+                          on:theme.liquidGlassEnabled action:@selector(liquidGlassToggled:)];
+    liquidSwitch.accessibilityIdentifier = @"calenor.liquidGlass";
+
+    // R26 E2（用户定稿）：毛玻璃两档「更通透 / 更磨砂」。主题侧参数表见 CalenorTheme.m tierParamsForTier:，
+    // 档位键 ui_glass_tier（CalenorConfig.m），默认 0=更通透（最通透档）。
+    // 排版：紧跟「毛玻璃」总开关下方，独立卡片；关闭总开关时档位仍可预选，开启后按选中档生效。
+    UIView *g1b = [self cardIn:sv y:&y width:w height:92];
+    UILabel *tierT = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, w - 56, 20)];
+    tierT.text = @"玻璃质感";
+    tierT.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    tierT.textColor = CalenorTheme.labelColor;
+    [g1b addSubview:tierT];
+    UILabel *tierS = [[UILabel alloc] initWithFrame:CGRectMake(14, 30, w - 56, 16)];
+    tierS.text = @"更通透：最薄最清（默认）· 更磨砂：厚奶雾";
+    tierS.font = [UIFont systemFontOfSize:10.5];
+    tierS.textColor = CalenorTheme.tertiaryLabelColor;
+    tierS.adjustsFontSizeToFitWidth = YES;
+    tierS.minimumScaleFactor = 0.85;
+    [g1b addSubview:tierS];
+    [self segmentRowIn:g1b y:52 items:[CalenorTheme glassTierNames]
+              selected:(NSInteger)theme.glassTier
+                action:@selector(glassTierChanged:)];
+
+    [self sectionTitle:@"面板氛围" in:sv y:&y width:w];
+    UIView *g2 = [self cardIn:sv y:&y width:w height:r10Beauty ? 120.0 : (48 * 2 + 8)];
+    [self switchRowIn:g2 y:r10Beauty ? 8.0 : 4 title:@"面板飘雪" subtitle:@"全屏（含面板上方）柔光雪 · 与全屏飘雪独立"
+                     on:cfg.menuSnowOn action:@selector(panelSnowToggled:)];
+    [self switchRowIn:g2 y:r10Beauty ? 64.0 : 52 title:@"页面转场动画" subtitle:@"关闭可进一步降低合成开销"
+                     on:[cfg boolForKey:@"ui_transition_on" default:YES] action:@selector(transitionToggled:)];
+
+    // R27 追加1：面板背后全局背景轻模糊（快照方案）。默认关 —— 一旦真机掉帧，用户可一键退回，
+    // 且关掉时整条链路零开销（连快照都不截），不会把今天调好的其他东西一起带走。
+    // 严禁全屏 UIVisualEffectView/UIGlassEffect 实时模糊：那会让游戏每帧都对 2732×2048 做高斯模糊。
+    // 这里是「开面板前截一次快照 → 后台 vImage 模糊 1/4 降采样图 → 静态 UIImageView 垫底 → 关闭立刻摘除」。
+    // 【项 10 修复】卡片高度 92 → 112：cardIn: 里 masksToBounds = YES，内容超出卡片高度会被裁掉。
+    // 本卡内容底边 = segmentRowIn:(y=74, 固定高 32) → 106 > 92，段控件只露出 18/32pt，
+    // 表现为「面板背景模糊」区块被横向一刀斩断、只显示一半。
+    // 对照：同页「玻璃质感」卡 g1b 的 segmentRow 在 y=52（52+32=84 ≤ 92）所以没被截断。
+    UIView *g2c = [self cardIn:sv y:&y width:w height:112];
+    [self switchRowIn:g2c y:6 title:@"面板背景模糊" subtitle:@"打开面板时把背后游戏画面模糊（静态快照 · 不掉帧）"
+                     on:[CalenorPanelBackdropBlur isEnabled] action:@selector(panelBackdropBlurToggled:)];
+    UILabel *bdtS = [[UILabel alloc] initWithFrame:CGRectMake(14, 54, w - 56, 16)];
+    bdtS.text = @"轻：通透磨砂 · 中：略厚（都不重）· 关闭面板后自动恢复";
+    bdtS.font = [UIFont systemFontOfSize:10.5];
+    bdtS.textColor = CalenorTheme.tertiaryLabelColor;
+    bdtS.adjustsFontSizeToFitWidth = YES;
+    bdtS.minimumScaleFactor = 0.85;
+    [g2c addSubview:bdtS];
+    [self segmentRowIn:g2c y:74 items:@[@"轻", @"中"]
+              selected:[CalenorPanelBackdropBlur tier]
+                action:@selector(panelBackdropBlurTierChanged:)];
+
+    // v1.9.0 自定义面板背景：相册选图（PHPicker），玻璃之上内容之下
+    [self sectionTitle:@"自定义背景" in:sv y:&y width:w];
+    UIView *g2b = [self cardIn:sv y:&y width:w height:r10Beauty ? 236.0 : 212];
+    [self switchRowIn:g2b y:6 title:@"面板自定义背景" subtitle:@"相册选图 · 关闭毛玻璃后可使用 · 轻遮罩保可读"
+                     on:[cfg boolForKey:@"panel_bg_on" default:NO] action:@selector(panelBgToggled:)];
+    [self buttonRowIn:g2b y:r10Beauty ? 64.0 : 56 title:@"从相册选择背景" destructive:NO secondary:NO action:@selector(panelBgPickTapped)];
+    // r14：自定义背景上文字可读性两档可调（遮罩深度 / 文字浓度），实时生效，主面板与黑胶页共用
+    CGFloat scrimV = [cfg floatForKey:@"panel_bg_scrim" default:0.42];
+    UISlider *scrimSl = [self sliderRowIn:g2b y:r10Beauty ? 112.0 : 104 title:@"背景遮罩深度"
+                                 valueText:[NSString stringWithFormat:@"%d%%", (int)lround(scrimV * 100)]
+                                       min:0.0 max:0.85 value:scrimV action:@selector(bgScrimChanged:)];
+    scrimSl.tag = 0x6610;
+    CGFloat textV = [cfg floatForKey:@"panel_text_alpha" default:1.0];
+    UISlider *textSl = [self sliderRowIn:g2b y:r10Beauty ? 164.0 : 156 title:@"文字/控件浓度"
+                                valueText:[NSString stringWithFormat:@"%d%%", (int)lround(textV * 100)]
+                                      min:0.55 max:1.0 value:textV action:@selector(bgTextAlphaChanged:)];
+    textSl.tag = 0x6611;
+
+    [self sectionTitle:@"全屏美化 · 插件粒子（触摸穿透）" in:sv y:&y width:w];
+    UIView *g3 = [self cardIn:sv y:&y width:w height:r10Beauty ? 456.0 : (48 + 48 + 64 + 64 + 64 + 64 + 64 + 24)];
+    [self switchRowIn:g3 y:r10Beauty ? 8.0 : 4 title:@"全屏飘雪" subtitle:@"柔光粒子 · 覆盖游戏画面 · 穿透"
+                     on:cfg.fxSnowOn action:@selector(fxSnowToggled:)];
+    // 雪花颜色色板
+    NSArray<NSString *> *snowHexes = @[@"FFFFFF", @"CFEBFF", @"FFE7C2", @"D8F5E3", @"FFD6E4"];
+    UILabel *snowLb = [[UILabel alloc] initWithFrame:CGRectMake(14, r10Beauty ? 64.0 : 56, 120, 20)];
+    snowLb.text = @"雪花颜色";
+    snowLb.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    snowLb.textColor = CalenorTheme.labelColor;
+    [g3 addSubview:snowLb];
+    CGFloat dotD = 26.0, dotGap = 12.0;
+    CGFloat dotX = g3.bounds.size.width - 14 - (dotD * snowHexes.count + dotGap * (snowHexes.count - 1));
+    for (NSUInteger i = 0; i < snowHexes.count; i++) {
+        UIButton *dot = [UIButton buttonWithType:UIButtonTypeCustom];
+        dot.frame = CGRectMake(dotX + i * (dotD + dotGap), r10Beauty ? 62.0 : 54, dotD, dotD);
+        dot.layer.cornerRadius = dotD / 2.0;
+        dot.backgroundColor = CalenorColorFromHex(snowHexes[i]);
+        dot.layer.borderWidth = [cfg.fxSnowHex.uppercaseString hasSuffix:snowHexes[i]] ? 2.0 : 0.5;
+        dot.layer.borderColor = [cfg.fxSnowHex.uppercaseString hasSuffix:snowHexes[i]]
+            ? [[CalenorTheme shared] accentColor].CGColor
+            : [UIColor colorWithWhite:0.08 alpha:0.15].CGColor;
+        dot.tag = 0x6600 + (NSInteger)i;
+        [dot addTarget:self action:@selector(fxSnowColorTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [g3 addSubview:dot];
+    }
+    // 方向 + 密度 + 大小/速度/发光
+    [self segmentRowIn:g3 y:r10Beauty ? 100.0 : 92 items:@[@"下落 · 飘雪", @"上飘 · 浮尘"]
+              selected:[cfg boolForKey:@"fx_snow_dirup" default:NO] ? 1 : 0
+                action:@selector(fxSnowDirChanged:)];
+    CGFloat density = [cfg floatForKey:@"fx_snow_density" default:39.0];
+    if (density < 6.0 || density > 80.0) density = 39.0; // R32 P1-2：默认 45%（≈39 颗）
+    UISlider *denSlider = [self sliderRowIn:g3 y:r10Beauty ? 144.0 : 136 title:@"粒子密度"
+        valueText:[NSString stringWithFormat:@"%ld 颗", (long)density]
+              min:6 max:80 value:density action:@selector(fxSnowDensityChanged:)];
+    denSlider.tag = 0x6601;
+    CGFloat pSize = [cfg floatForKey:@"fx_snow_size" default:1.0];
+    if (pSize < 0.5 || pSize > 1.5) pSize = 1.0; // R32：默认 100%（粒径 10~16pt）
+    UISlider *sizeSlider = [self sliderRowIn:g3 y:r10Beauty ? 208.0 : 200 title:@"粒子大小"
+        valueText:[NSString stringWithFormat:@"%.0f%%", pSize * 100]
+              min:0.5 max:1.5 value:pSize action:@selector(fxSnowSizeChanged:)];
+    sizeSlider.tag = 0x6603;
+    CGFloat pSpeed = [cfg floatForKey:@"fx_snow_speed" default:1.0];
+    if (pSpeed < 0.5 || pSpeed > 1.6) pSpeed = 1.0;
+    UISlider *speedSlider = [self sliderRowIn:g3 y:r10Beauty ? 272.0 : 264 title:@"飘落速度"
+        valueText:[NSString stringWithFormat:@"%.1f×", pSpeed]
+              min:0.5 max:1.6 value:pSpeed action:@selector(fxSnowSpeedChanged:)];
+    speedSlider.tag = 0x6604;
+    CGFloat pGlow = [cfg floatForKey:@"fx_snow_glow" default:1.6];
+    if (pGlow < 0.4 || pGlow > 1.6) pGlow = 1.6; // v1.9.10 用户默认 160%
+    UISlider *glowSlider = [self sliderRowIn:g3 y:r10Beauty ? 336.0 : 328 title:@"柔光强度"
+        valueText:[NSString stringWithFormat:@"%.0f%%", pGlow * 100]
+              min:0.4 max:1.6 value:pGlow action:@selector(fxSnowGlowChanged:)];
+    glowSlider.tag = 0x6605;
+
+    [self sectionTitle:@"强调色" in:sv y:&y width:w];
+    UIView *g4 = [self cardIn:sv y:&y width:w height:44 + 8];
+    NSArray<UIColor *> *palette = CalenorTheme.accentPalette;
+    CGFloat aD = 30.0, aGap = 14.0;
+    CGFloat totalW = aD * palette.count + aGap * (palette.count - 1);
+    CGFloat ax = (g4.bounds.size.width - totalW) / 2.0;
+    for (NSUInteger i = 0; i < palette.count; i++) {
+        UIButton *dot = [UIButton buttonWithType:UIButtonTypeCustom];
+        dot.frame = CGRectMake(ax + i * (aD + aGap), 11, aD, aD);
+        dot.layer.cornerRadius = aD / 2.0;
+        dot.backgroundColor = palette[i];
+        dot.tag = 0x6700 + (NSInteger)i;
+        BOOL sel = (theme.accentIndex == (NSInteger)i);
+        dot.layer.borderWidth = sel ? 3.0 : 0.0;
+        dot.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.9].CGColor;
+        [dot addTarget:self action:@selector(accentTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [g4 addSubview:dot];
+    }
+
+    sv.contentSize = CGSizeMake(w, y + 20);
+    return sv;
+}
+
+// v1.8.0 唯一玻璃开关：与首页快捷开关同一逻辑，面板+灵动岛同步
+// R26 E2：切档。写主题态 + 落盘 + 清主题签名缓存 + 按现有玻璃开关同一套钩子刷新
+// （CalenorConsoleUI.m:1598-1605 的 frostedGlassToggled: 顺序，不新增/不删减钩子）。
+- (void)glassTierChanged:(UISegmentedControl *)seg {
+    NSInteger raw = seg.selectedSegmentIndex;
+    if (raw < 0 || raw > 1) raw = 0; // 与 CalenorConfig.m 钳制口径一致（两档，越界回默认「更通透」）
+    [CalenorTheme shared].glassTier = (CalenorGlassTier)raw;
+    [[CalenorConfig shared] saveNow];
+    [[CalenorTheme shared] invalidateAllGlassPanels]; // 清面板签名/已验证标记，强制重应用
+    [CalenorMenuPanel reloadGlassAppearance];
+    [[CalenorIslandHUD shared] reloadAppearance];
+    [[CalenorVinylPlayerPopup shared] reloadGlassAppearance];
+    [self refreshMusicWorkbenchR10];
+    [self refreshWrapScrim];
+}
+// R27 追加1：面板背景模糊开关（默认关）。关掉时立刻摘掉已挂的模糊底图，不留残影。
+- (void)panelBackdropBlurToggled:(UISwitch *)sw {
+    CalenorConfig *cfg = [CalenorConfig shared];
+    [cfg setBool:sw.isOn forKey:@"panel_backdrop_blur_on"];
+    [cfg saveNow];
+    if (!sw.isOn) {
+        // 已打开的面板里若还挂着模糊底图 → 立刻摘除，并作废在途后台任务
+        [CalenorPanelBackdropBlur invalidate];
+        [CalenorMenuPanel removeBackdropBlurView];
+        [CalenorPanelBackdropBlur purgeCache];
+    } else {
+        [CalenorPanelBackdropBlur purgeCache]; // 档位/开关变化后旧缓存作废
+    }
+    [CalenorToastView showToast:sw.isOn ? @"面板背景模糊已开启（下次打开面板生效）"
+                                       : @"面板背景模糊已关闭（已恢复原画面）" isError:NO];
+}
+
+// R27 追加1：模糊强度两档（轻 / 中）。都是「轻模糊不重、通透舒服的磨砂感」。
+- (void)panelBackdropBlurTierChanged:(UISegmentedControl *)seg {
+    NSInteger raw = seg.selectedSegmentIndex;
+    if (raw < 0 || raw > 1) raw = 1; // 两档，越界回「中」（默认档）
+    CalenorConfig *cfg = [CalenorConfig shared];
+    [cfg setInteger:raw forKey:@"panel_backdrop_blur_tier"];
+    [cfg saveNow];
+    [CalenorPanelBackdropBlur purgeCache]; // 半径变了，旧缓存必须作废
+    [CalenorMenuPanel recaptureBackdropBlurIfShowing]; // 面板正开着则立即重截，轻/中档当场可见
+}
+
+- (void)frostedGlassToggled:(UISwitch *)sw {
+    [CalenorTheme shared].glassEnabled = sw.isOn;
+    [[CalenorConfig shared] saveNow];
+    [CalenorMenuPanel reloadGlassAppearance];
+    [[CalenorIslandHUD shared] reloadAppearance];
+    [[CalenorVinylPlayerPopup shared] reloadGlassAppearance];
+    [self refreshMusicWorkbenchR10];
+    [self refreshWrapScrim]; // -35 B11：玻璃开关立即重算内容遮罩
+    [self rebuildCurrentPageAnimated:NO];
+}
+
+- (void)liquidGlassToggled:(UISwitch *)sw {
+    CalenorTheme *theme = [CalenorTheme shared];
+    theme.liquidGlassEnabled = sw.isOn;
+    if (sw.isOn) theme.glassEnabled = YES;
+    [[CalenorConfig shared] saveNow];
+    [theme invalidateAllGlassPanels];
+    [CalenorMenuPanel reloadGlassAppearance];
+    [[CalenorIslandHUD shared] reloadAppearance];
+    [[CalenorVinylPlayerPopup shared] reloadGlassAppearance];
+    [self refreshMusicWorkbenchR10];
+    [self refreshWrapScrim];
+    [self rebuildCurrentPageAnimated:NO];
+}
+- (void)transitionToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"ui_transition_on"];
+}
+- (void)panelSnowToggled:(UISwitch *)sw {
+    // 控制台在面板内：写偏好 + 面板正开着 → 即时起/停雪（面板关闭时由 dismiss 统一停）
+    [CalenorMenuPanel setPanelSnowEnabled:sw.isOn];
+    [[CalenorVisualFXCenter shared] setMenuSnowRunning:sw.isOn];
+}
+- (void)fxSnowToggled:(UISwitch *)sw { [[CalenorVisualFXCenter shared] setSnowEnabled:sw.isOn]; }
+- (void)panelBgToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"panel_bg_on"];
+    [CalenorMenuPanel reloadGlassAppearance]; // applyCurrentGlass → applyBackgroundVisual，开/关立即生效
+    [self refreshWrapScrim]; // R23：遮罩同步让路/回填，避免“只有顶部一条图”
+    [[CalenorVinylPlayerPopup shared] reloadBackground]; // v1.9.10：黑胶唱片页同步生效（修复关不掉）
+}
+- (void)panelBgPickTapped { [CalenorMenuPanel presentPhotoPicker]; }
+
+// r14：遮罩深度（0~85%）——越大背景越暗、白字越清楚；主面板与黑胶页同源实时刷新
+- (void)bgScrimChanged:(UISlider *)sl {
+    CalenorConfig *cfg = [CalenorConfig shared];
+    [cfg setFloat:sl.value forKey:@"panel_bg_scrim"];
+    [cfg saveNow];
+    UILabel *val = [self valueLabelForSlider:sl];
+    if (val) val.text = [NSString stringWithFormat:@"%d%%", (int)lround(sl.value * 100)];
+    [CalenorMenuPanel reloadGlassAppearance];
+    [[CalenorVinylPlayerPopup shared] reloadBackground];
+}
+
+// r14：文字/控件浓度（55%~100%）——最低 55% 兜底可读，不提供 0（否则等于把界面调没）
+- (void)bgTextAlphaChanged:(UISlider *)sl {
+    CalenorConfig *cfg = [CalenorConfig shared];
+    [cfg setFloat:sl.value forKey:@"panel_text_alpha"];
+    [cfg saveNow];
+    UILabel *val = [self valueLabelForSlider:sl];
+    if (val) val.text = [NSString stringWithFormat:@"%d%%", (int)lround(sl.value * 100)];
+    [self applyTextAlpha];
+}
+
+- (void)applyTextAlpha {
+    CGFloat a = [[CalenorConfig shared] floatForKey:@"panel_text_alpha" default:1.0];
+    a = MAX(0.55, MIN(1.0, a));
+    _contentWrap.alpha = a;
+}
+
+- (void)fxSnowColorTapped:(UIButton *)dot {
+    [CalenorUISfx play:CalenorSfxClick];
+    NSArray<NSString *> *snowHexes = @[@"FFFFFF", @"CFEBFF", @"FFE7C2", @"D8F5E3", @"FFD6E4"];
+    NSInteger i = dot.tag - 0x6600;
+    if (i < 0 || i >= (NSInteger)snowHexes.count) return;
+    [[CalenorVisualFXCenter shared] setSnowColorHex:snowHexes[(NSUInteger)i]];
+    [self rebuildCurrentPageAnimated:NO]; // 刷新选中描边
+}
+- (void)fxSnowDirChanged:(UISegmentedControl *)seg {
+    [[CalenorConfig shared] setBool:(seg.selectedSegmentIndex == 1) forKey:@"fx_snow_dirup"];
+    [[CalenorVisualFXCenter shared] reloadSnowAppearance];
+}
+- (void)fxSnowDensityChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"fx_snow_density"];
+    UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
+    val.text = [NSString stringWithFormat:@"%ld 颗", (long)sl.value];
+    // 松手重建粒子：见 sliderTouchEnded:（tag 0x6601）。
+}
+- (void)fxSnowSizeChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"fx_snow_size"];
+    UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
+    val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100];
+}
+- (void)fxSnowSpeedChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"fx_snow_speed"];
+    UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
+    val.text = [NSString stringWithFormat:@"%.1f×", sl.value];
+}
+- (void)fxSnowGlowChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"fx_snow_glow"];
+    UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
+    val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100];
+}
+
+- (void)accentTapped:(UIButton *)dot {
+    [CalenorUISfx play:CalenorSfxClick];
+    NSInteger i = dot.tag - 0x6700;
+    [CalenorTheme shared].accentIndex = i;
+    [self buildNavItems];                 // 导航选中态重着色
+    [self rebuildCurrentPageAnimated:NO]; // 当前页开关/滑杆/按钮重着色
+}
+
+#pragma mark - 方块选中轮廓（运行时纹理拦截；固定配置键，捕获/重传链在 CalenorSelectionOutline）
+
+static NSArray<NSString *> *CalenorOutlineUiPresetHexes(void) {
+    return @[@"E8FBF9", @"57E6D8", @"B79CFF", @"FFFFFF", @"1A1A1A"];
+}
+
+- (void)outlineNotifyCore {
+    CalenorSelectionOutlineNotifyConfigChanged();
+}
+
+- (void)outlineEnabledToggled:(UISwitch *)sw {
+    CalenorConfig *cfg = [CalenorConfig shared];
+    [cfg setBool:sw.isOn forKey:@"outline_enabled"];
+    [cfg saveNow];
+    [self outlineNotifyCore];
+    [self rebuildCurrentPageAnimated:NO]; // 关闭后由核心模块恢复原始像素
+}
+
+- (void)outlineColorTapped:(UIButton *)dot {
+    [CalenorUISfx play:CalenorSfxClick];
+    NSArray<NSString *> *hexes = CalenorOutlineUiPresetHexes();
+    NSInteger i = dot.tag - 0x6A00;
+    if (i < 0 || i >= (NSInteger)hexes.count) return;
+    CalenorConfig *cfg = [CalenorConfig shared];
+    [cfg setInteger:i forKey:@"outline_color_index"];
+    [cfg setObject:hexes[(NSUInteger)i] forKey:@"outline_color_hex"];
+    [cfg saveNow];
+    [self outlineNotifyCore];
+    [self rebuildCurrentPageAnimated:NO];
+}
+
+- (void)outlineBorderChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"outline_border_percent"];
+    UILabel *val = [self valueLabelForSlider:sl];
+    if (val) val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100.0];
+    // 松手统一落盘 + 通知：见 sliderTouchEnded: case 0x6A20。
+}
+
+- (void)outlineHexDidEnd:(UITextField *)tf {
+    NSString *raw = [tf.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([raw hasPrefix:@"#"]) raw = [raw substringFromIndex:1];
+    NSString *hex = [raw uppercaseString];
+    NSPredicate *pred = [NSPredicate predicateWithFormat:@"SELF MATCHES %@", @"^[0-9A-F]{6}$"];
+    CalenorConfig *cfg = [CalenorConfig shared];
+    if (![pred evaluateWithObject:hex]) {
+        // 非法 HEX 不落盘（核心模块回退当前预设色）；文本复位到已存合法值。
+        NSString *stored = [cfg objectForKey:@"outline_color_hex" default:@"E8FBF9"];
+        tf.text = ([stored isKindOfClass:[NSString class]] && stored.length == 6) ? [stored uppercaseString] : @"E8FBF9";
+        return;
+    }
+    [cfg setObject:hex forKey:@"outline_color_hex"];
+    [cfg saveNow];
+    [self outlineNotifyCore];
+}
+
+#pragma mark - ④ 音乐（M2-M4 工作台：示例图结构复刻 + 真实数据/播放；HUD 设置在工作台内）
+
+static __weak CalenorDangoPageAnchor *s_musicAnchor = nil; // -35 A25
+static __weak UIView *s_hudOverlay = nil; // -35 A25
+// 强引用兜底：HUD 浮层在「下一轮 runloop present → 关闭」期间，除容器子视图外再持一份强引用，
+// 避免容器被转场/摘挂时浮层被提前释放导致回调触到野对象（信号级坏访问，@try 捕不到）。
+static __strong UIView *s_hudOverlayStrong = nil;
+// -42 R13 P0-2：设置浮层取证计数（settings_opened / ov_present / ov_cleared_on_exit）
+static NSUInteger s_settingsOpenedCount = 0;
+static BOOL s_ovPresent = NO;
+static BOOL s_ovClearedOnExit = NO;
+static NSUInteger s_settingsTapReceived = 0; // -43 R20 P0-5：入口 tap 到达宿主 action 的计数
+void CalenorNoteMusicSettingsTap(void) { s_settingsTapReceived += 1; }
+NSDictionary *CalenorConsoleUiSettingsSnapshot(void) {
+    // -43 R20 P0-5：music_settings_entry_ok = 入口 action 被调用且浮层实际呈现（非残留计数）。
+    BOOL entryOk = (s_settingsOpenedCount > 0 && s_ovPresent && s_hudOverlay != nil);
+    return @{ @"settings_opened": @(s_settingsOpenedCount), @"ov_present": @(s_ovPresent),
+              @"ov_cleared_on_exit": @(s_ovClearedOnExit), @"music_settings_entry_ok": @(entryOk),
+              @"music_settings_tap_received": @(s_settingsTapReceived) };
+}
+
+// R32 B2：进设置页前追加一行 preopen 标记（CalenorLogs/calenor_preopen.txt），含时间戳 + 关键对象指针/nil。
+static void CalenorPreopenWrite(NSString *line) {
+    NSString *dir = [CalenorConfig logsDirectory];
+    NSString *path = [dir stringByAppendingPathComponent:@"calenor_preopen.txt"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!fh) return;
+    [fh seekToEndOfFile];
+    [fh writeData:[[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
+    [fh closeFile];
+}
+
+// -35 A25：侧栏设置→现有 HUD 设置（旧路径 CalenorLyricSettingsView）；卡片内隔离浮层承载，禁裸跳
+- (void)openMusicHudSettings {
+    // 复用原工作台的完整 HUD 设置（全局导航＋歌词/灵动岛子导航＋字体/预览），
+    // 尺寸严格等于控制台 _card；Dango 暂时隐藏，避免全屏兄弟视图遮挡。
+    UIView *host = _card;
+    if (!host || !host.window) { NSLog(@"[Calenor][HUD] card host unavailable"); return; }
+    [s_hudOverlay removeFromSuperview];
+    CalenorDangoMusicView *dango = s_musicAnchor.dangoView;
+    if (dango) dango.hidden = YES;
+
+    // -43 R20 P0-5：dangoView 是后挂到同一 window 的兄弟视图，z 序高于 _card（方案.md §1）。
+    // 覆盖层若留在 _card 内会被 Dango 自绘层遮住、触点被其命中表吞掉——「设置点了没反应」根因。
+    // 改挂 dangoView 所在 window 并置顶；frame 仍严格取卡片矩形，禁止整窗全屏。
+    UIView *container = dango.window ?: host.window ?: host;
+    if (!container) { NSLog(@"[Calenor][HUD] overlay container unavailable"); if (dango) dango.hidden = NO; return; }
+    CGRect overlayRect = [host convertRect:host.bounds toView:container];
+    if (CGRectIsEmpty(overlayRect) || overlayRect.size.width < 1.0) overlayRect = host.bounds;
+
+    @try {
+        CalenorMusicWorkbench *wb = [[CalenorMusicWorkbench alloc] initWithFrame:overlayRect];
+        if (!wb) { if (dango) dango.hidden = NO; return; }
+        wb.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        wb.backgroundColor = UIColor.clearColor;
+        __weak typeof(self) wself = self;
+        wb.onDismissHudSettings = ^{ [wself closeMusicHudSettings]; };
+        wb.onBackToConsole = ^{ [wself closeMusicHudSettings]; };
+        [container addSubview:wb];
+        [container bringSubviewToFront:wb];
+        s_hudOverlay = wb;
+        s_hudOverlayStrong = wb; // 强引用兜底，关闭时一并释放
+        _musicWorkbench = wb;
+
+        // R32 B2：进设置页前落盘 preopen 标记（关键对象指针/nil），闪退即可知死在哪一步之前。
+        @try {
+            UIView *wbContent = [wb valueForKey:@"_content"];
+            UIView *sidebar = [wb valueForKey:@"_sidebarPanel"];
+            UIView *chip = [wbContent viewWithTag:0x8802];
+            UITextField *search = [wb valueForKey:@"_sidebarSearchField"];
+            UIView *settingsBtn = [sidebar viewWithTag:998];
+            NSString *pre = [NSString stringWithFormat:
+                @"ts=%.0f card=%p cardWin=%p dango=%p container=%p wb=%p sidebar=%p chip=%p search=%p settingsBtn=%p",
+                [[NSDate date] timeIntervalSince1970], _card, _card.window, dango, container, wb,
+                sidebar, chip, search, settingsBtn];
+            CalenorPreopenWrite(pre);
+        } @catch (NSException *e) {
+            NSLog(@"[Calenor][preopen] guarded: %@", e);
+        }
+
+        CalenorNoteMusicSettingsTap();
+        s_settingsOpenedCount++;
+        s_ovPresent = YES;
+        s_ovClearedOnExit = NO;
+        // 延迟到下一 runloop 再进入设置页：避开点击事件回调期的布局/视图树重入。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(wself) strong = wself;
+            if (!strong) return;
+            @try { [wb presentHudSettings]; } @catch (NSException *e) { NSLog(@"[Calenor][HUD] present guarded: %@", e); }
+        });
+    } @catch (NSException *e) {
+        NSLog(@"[Calenor][HUD] open guarded: %@", e);
+        if (dango) dango.hidden = NO;
+    }
+}
+- (void)closeMusicHudSettings {
+    [s_hudOverlay removeFromSuperview];
+    s_hudOverlay = nil;
+    s_hudOverlayStrong = nil;
+    s_musicAnchor.dangoView.hidden = NO;
+    s_ovPresent = NO;
+    s_ovClearedOnExit = YES;
+}
+// -35 B11：玻璃开关变化时重算 wrap 遮罩（不重建页面）
+// R25 修②：刷的对象改成 _chromeWrap（遮罩真正挂载的容器）。
+// 病根：原实现刷 _contentWrap（wrap 的子视图、自身永远 clear），真正的 α0.94 遮罩留在 wrap 上没人管，
+// 于是「面板建壳时玻璃是关的 → 之后打开毛玻璃」这条路径上遮罩永久留存，
+// 把卡片玻璃整块盖住，只剩标题栏露出顶部一条 + 一条硬分界线（用户截图症状）。
+- (UIColor *)wrapScrimColor {
+    BOOL musicPage = (_currentIndex == 3);
+    BOOL bgOn = [self panelCustomBgActive];
+    BOOL glassOn = [CalenorTheme shared].glassEnabled;
+    if (musicPage) return [UIColor clearColor];      // 音乐页整页透明：毛玻璃由 Dango 自己的玻璃槽承担
+    if (bgOn) return [UIColor clearColor];           // 自定义背景自带 scrim，遮罩必须让路
+    if (!glassOn && [self r10ConsoleReadability])    // 只有「玻璃关 + iPad」才需要可读性遮罩
+        return [CalenorTheme.panelFallbackColor colorWithAlphaComponent:CalenorTheme.consoleContentScrimAlpha];
+    return [UIColor clearColor];                     // 玻璃开：整面板透光，不再有硬分界线
+}
+- (void)refreshWrapScrim {
+    UIView *target = _chromeWrap ?: _contentWrap;
+    if (!target) return;
+    target.backgroundColor = [self wrapScrimColor];
+}
+
+// R23：自定义背景是否真的生效（开关开 + 文件在）——遮罩让路的唯一依据
+- (BOOL)panelCustomBgActive {
+    CalenorConfig *cfg = [CalenorConfig shared];
+    if (![cfg boolForKey:@"panel_bg_on" default:NO]) return NO;
+    NSString *p = [[cfg configDir] stringByAppendingPathComponent:@"panel_bg.jpg"];
+    return [[NSFileManager defaultManager] fileExistsAtPath:p];
+}
+
+- (UIView *)buildMusicPage {
+    // Dango 1:1 转译（仅 iPad 横屏）：全屏命令式音乐面板，源码 MusicScreen 等价；
+    // 手机与 iPad 竖屏保持原工作台分支不变。入口仍为控制台左侧「音乐」。
+    BOOL padLandscape = [UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad
+        && UIScreen.mainScreen.bounds.size.width > UIScreen.mainScreen.bounds.size.height;
+    if (padLandscape) {
+        CalenorDangoPageAnchor *anchor = [[CalenorDangoPageAnchor alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+        anchor.cardView = _card; // 用户覆盖项②：音乐面板窗口 frame 与控制台卡片同源
+        __weak typeof(self) wself = self;
+        anchor.onBackToConsole = ^{
+            __strong typeof(wself) self = wself;
+            if (!self) return;
+            [self switchToPage:0];
+        };
+        anchor.onOpenHudSettings = ^{ // -35 A25：侧栏设置独立入口→旧 HUD 设置
+            __strong typeof(wself) self = wself;
+            if (!self) return;
+            [self openMusicHudSettings];
+        };
+        s_musicAnchor = anchor;
+        return anchor;
+    }
+    // 工作台全量接管：左导航（主页/排行榜/热搜/最近播放/电台·播客/私人FM/私人漫游/账号歌单/收藏歌单）
+    // + 内容区（推荐网格/歌单详情/歌曲列表）+ 底部播放条（订阅 CalenorPlaybackStore）。
+    // v1.7.0：HUD 设置入口在左下角；右上角「←」经 onBackToConsole 退回本控制台首页。
+    __weak typeof(self) wself = self;
+    CalenorMusicWorkbench *wb = [[CalenorMusicWorkbench alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    _musicWorkbench = wb;
+    if ([wb respondsToSelector:@selector(setMusicAnimationsEnabled:)]) {
+        [wb setMusicAnimationsEnabled:[CalenorTheme shared].musicAnimationsEnabled];
+    }
+    wb.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    wb.onBackToConsole = ^{
+        __strong typeof(wself) self = wself;
+        if (!self) return;
+        [self switchToPage:0]; // 退回控制台首页（辅助功能/视觉美化所在处）
+    };
+    return wb;
+}
+
+// 以下登录/灵动岛 action 已由工作台内部接管（accountTapped / islandSwChanged），
+// 保留空实现仅为兼容旧 selector 引用，不再被调用。
+- (void)islandToggled:(UISwitch *)sw { [[CalenorIslandHUD shared] setEnabled:sw.isOn]; }
+- (void)islandStyleChanged:(UISegmentedControl *)seg {
+    [[CalenorConfig shared] setInteger:seg.selectedSegmentIndex forKey:@"ui_island_style"];
+    [[CalenorIslandHUD shared] reloadAppearance];
+}
+
+#pragma mark - M1 登录会话动作
+
+- (void)musicLoginTapped:(UIButton *)btn {
+    [[CalenorMusicAuth shared] presentLoginOnWindow:btn.window completion:^(BOOL success) {
+        [self rebuildCurrentPageAnimated:YES];
+        if (success) {
+            // 登录成功：拉真实昵称/会员后再刷一次（凭证失效会显示"未登录"，不假装）
+            [[CalenorMusicAuth shared] refreshAccountInfo:^(__unused BOOL ok) {
+                [self rebuildCurrentPageAnimated:YES];
+            }];
+        }
+    }];
+}
+
+- (void)musicLogoutTapped:(UIButton *)btn {
+    [[CalenorMusicAuth shared] logout];
+    [self rebuildCurrentPageAnimated:YES];
+}
+
+#pragma mark - ⑤ 关于（应用名 / 版本宏 / 作者 / QQ 复制；不编造其他作者信息）
+
+- (UIView *)buildAboutPage {
+    // P1：构建期容器 bounds 可能为 0/旧值（面板 10×10 占位先行），行宽先取兜底，
+    // 真实 bounds 到达后由 CalenorAboutPageScroll 一次性重建；其余行布局与 R19 一致。
+    CalenorAboutPageScroll *sv = [[CalenorAboutPageScroll alloc] initWithFrame:_contentWrap.bounds];
+    sv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    sv.showsVerticalScrollIndicator = NO;
+    sv.alwaysBounceVertical = YES;
+    if ([self r10ConsoleReadability]) {
+        // R32E：内容从悬浮底栏下方穿过（浮岛观感来源），底部至少留出底栏高 + 24。
+        CGFloat islandInset = [CalenorIslandHUD recommendedContentBottomInset];
+        sv.contentInset = UIEdgeInsetsMake(0.0, 0.0, MAX(32.0, islandInset), 0.0);
+        if (@available(iOS 11.0, *)) sv.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    }
+    sv.aboutOwner = self;
+    CGFloat w = sv.bounds.size.width;
+    if (w < 1.0) w = _contentWrap.bounds.size.width;
+    if (w < 1.0) w = [UIScreen mainScreen].bounds.size.width;
+    w = MAX(w, 240.0);
+    sv.builtWidth = w;
+    CGFloat y = 22.0;
+    CGFloat padX = 20.0;
+    CGFloat rowH = 36.0;              // ≈ 文字 20pt + 上下各 8pt 留白（系统 cell 视觉密度）
+    CGFloat rowGap = 10.0;            // 常规行距
+    CGFloat wideGap = rowGap * 1.5;   // 版本块与作者块之间 1.5 倍行距
+
+    // 1. 应用名（字号略大于其它行）；页标题「关于」沿用侧栏 navTitles，与其它页同源
+    UILabel *appName = [[UILabel alloc] initWithFrame:CGRectMake(padX, y, w - padX * 2, rowH)];
+    appName.text = @"Calenor";
+    appName.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
+    appName.textColor = CalenorTheme.labelColor;
+    [sv addSubview:appName];
+    y += rowH + rowGap;
+
+    // 2. 版本：本页唯一一处，只读打包版本宏 Calenor_DEB_VERSION（CalenorMod.h），不手写版本串
+    UILabel *ver = [[UILabel alloc] initWithFrame:CGRectMake(padX, y, w - padX * 2, rowH)];
+    ver.text = Calenor_DEB_VERSION;
+    ver.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular];
+    ver.textColor = CalenorTheme.secondaryLabelColor;
+    [sv addSubview:ver];
+    y += rowH + wideGap;
+
+    // 3. 作者（名字前保留「作者」二字）
+    UILabel *author = [[UILabel alloc] initWithFrame:CGRectMake(padX, y, w - padX * 2, rowH)];
+    author.text = @"作者 Aetern";
+    author.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    author.textColor = CalenorTheme.labelColor;
+    [sv addSubview:author];
+    y += rowH + rowGap;
+
+    // 4. QQ + 复制按钮（复用既有复制样式与拷贝逻辑；无卡片容器）
+    UIView *qqRow = [[UIView alloc] initWithFrame:CGRectMake(padX, y, w - padX * 2, rowH)];
+    UILabel *tag = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 34, rowH)];
+    tag.text = @"QQ";
+    tag.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    tag.textColor = CalenorTheme.secondaryLabelColor;
+    [qqRow addSubview:tag];
+    UILabel *num = [[UILabel alloc] initWithFrame:CGRectMake(38, 0, qqRow.bounds.size.width - 38 - 76, rowH)];
+    num.text = @"3970967636"; // 用户本人 QQ（Aetern）；不添加其他作者/团队/联系方式
+    num.font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightSemibold];
+    num.textColor = CalenorTheme.labelColor;
+    num.userInteractionEnabled = YES;
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(qqTapped:)];
+    [num addGestureRecognizer:tap];
+    [qqRow addSubview:num];
+    UIButton *copy = [UIButton buttonWithType:UIButtonTypeCustom];
+    copy.frame = CGRectMake(qqRow.bounds.size.width - 64, (rowH - 30.0) / 2.0, 64, 30);
+    copy.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+    copy.layer.cornerRadius = 9;
+    copy.layer.masksToBounds = YES;
+    copy.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    [copy setTitle:@"复制" forState:UIControlStateNormal];
+    [copy setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    [copy addTarget:self action:@selector(copyQQ:) forControlEvents:UIControlEventTouchUpInside];
+    [qqRow addSubview:copy];
+    [sv addSubview:qqRow];
+    y += rowH;
+
+    sv.contentSize = CGSizeMake(w, y + 16);
+    return sv;
+}
+
+- (void)yx_copyQQ {
+    [CalenorUISfx play:CalenorSfxClick];
+    static NSString *const kQQ = @"3970967636";
+    [UIPasteboard generalPasteboard].string = kQQ;
+    [CalenorToastView showToast:[NSString stringWithFormat:@"已复制：%@", kQQ] isError:NO];
+}
+- (void)qqTapped:(UITapGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateEnded) [self yx_copyQQ];
+}
+- (void)copyQQ:(UIButton *)sender {
+    [self yx_copyQQ];
+    [sender setTitle:@"已复制" forState:UIControlStateNormal];
+    __weak UIButton *weakBtn = sender;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakBtn setTitle:@"复制" forState:UIControlStateNormal];
+    });
+}
+
+// ===== R31 鱼钩增强（F-10 总开关 + 半径；诊断/日志只读视图已按 U-8 整块移除）=====
+- (void)p3RefreshRadiusLabel:(UIView *)card {
+    UILabel *valueLabel = (UILabel *)[card viewWithTag:0x6F11];
+    UIStepper *stepper = (UIStepper *)[card viewWithTag:0x6F10];
+    BOOL enabled = FHEnabled();
+    float R = FHP3Radius();
+    if (stepper) { stepper.value = R; stepper.enabled = enabled; }
+    if (valueLabel) {
+        valueLabel.text = (R <= 0.001f) ? @"关（纯透传对照）"
+                                        : [NSString stringWithFormat:@"%.1f", R];
+        valueLabel.alpha = enabled ? 1.0 : 0.5;
+    }
+    // 双开关：on 取配置值、enabled 随总开关；开关A=碰撞箱增强、开关B=追踪吸附。
+    UISwitch *f0BoxSw = (UISwitch *)[card viewWithTag:0x6F23];
+    if (f0BoxSw) { f0BoxSw.on = FHF0BoxEnabled(); f0BoxSw.enabled = enabled; }
+    UISwitch *homingSw = (UISwitch *)[card viewWithTag:0x6F24];
+    if (homingSw) { homingSw.on = FHHomingEnabled(); homingSw.enabled = enabled; }
+    // 宽/高滑杆随总开关同步使能；值从配置回读。
+    for (NSNumber *tag in @[@(0x6F21), @(0x6F22)]) {
+        UISlider *sl = (UISlider *)[card viewWithTag:tag.unsignedIntegerValue];
+        if (sl) {
+            sl.enabled = enabled;
+            if (tag.unsignedIntegerValue == 0x6F21) sl.value = FHGetF0BoxW();
+            else sl.value = FHGetF0BoxH();
+        }
+    }
+    // 双开关状态卡（只读）：分别显示两开关配置态；homing 实际路线探针待真机（a/b 偏移未闭合）。
+    UILabel *fhStatusCard = (UILabel *)[card viewWithTag:0x6F25];
+    if (fhStatusCard) {
+        NSString *boxState = enabled ? (FHF0BoxEnabled() ? @"开" : @"关") : @"—（总开关关）";
+        NSString *homingState = enabled ? (FHHomingEnabled() ? @"开" : @"关") : @"—（总开关关）";
+        fhStatusCard.text = [NSString stringWithFormat:
+            @"碰撞箱增强：%@ · 宽%.1f / 高%.1f\n追踪吸附：%@ · 路线探针待真机",
+            boxState, FHGetF0BoxW(), FHGetF0BoxH(), homingState];
+        fhStatusCard.alpha = enabled ? 1.0 : 0.5;
+    }
+}
+
+- (void)fhMasterToggled:(UISwitch *)sw {
+    FHSetEnabled(sw.isOn); // 内部持久化 fh_hook_enabled + FHGameHookRefresh
+    [self p3RefreshRadiusLabel:sw.superview];
+}
+
+- (void)p3RadiusChanged:(UIStepper *)stepper {
+    if (!FHEnabled()) return; // 总开关 OFF：步进器已禁用，兜底忽略任何残留事件
+    float requested = stepper.value;
+    if (requested < 0.05f) requested = 0.0f;
+    FHSetP3Radius(requested);
+    [self p3RefreshRadiusLabel:stepper.superview];
+}
+
+- (void)fhF0WChanged:(UISlider *)sl {
+    if (!FHEnabled()) { sl.enabled = NO; return; }
+    FHSetF0BoxW(sl.value);
+    UILabel *val = [self valueLabelForSlider:sl];
+    if (val) val.text = [NSString stringWithFormat:@"%.1f", sl.value];
+}
+
+- (void)fhF0HChanged:(UISlider *)sl {
+    if (!FHEnabled()) { sl.enabled = NO; return; }
+    FHSetF0BoxH(sl.value);
+    UILabel *val = [self valueLabelForSlider:sl];
+    if (val) val.text = [NSString stringWithFormat:@"%.1f", sl.value];
+}
+
+- (void)fhF0BoxToggled:(UISwitch *)sw {
+    if (!FHEnabled()) { sw.on = FHF0BoxEnabled(); return; } // 总开关 OFF 兜底还原配置态
+    FHSetF0BoxEnabled(sw.isOn);
+    [self p3RefreshRadiusLabel:sw.superview];
+}
+
+- (void)fhHomingToggled:(UISwitch *)sw {
+    if (!FHEnabled()) { sw.on = FHHomingEnabled(); return; }
+    FHSetHomingEnabled(sw.isOn);
+    [self p3RefreshRadiusLabel:sw.superview];
+}
+
+@end

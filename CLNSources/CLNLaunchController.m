@@ -1,0 +1,1475 @@
+#import "CLNLaunchController.h"
+#import "CLNConfig.h"
+#import "CLNGlassView.h"
+#import "CLNGlassTextView.h"
+#import "CLNVideoView.h"
+#import "CLNResources.h"
+#import "CLNGlassBridge.h"
+#import "CLNLog.h"
+
+typedef NS_ENUM(NSInteger, CLNPhase) {
+    CLNPhaseLoading,
+    CLNPhaseVideo,
+    CLNPhaseRevealing,
+    CLNPhaseFinished
+};
+
+typedef struct {
+    CGRect bar;
+    CGFloat barRadius;
+    CGRect capsule;
+    CGFloat capsuleRadius;
+    CGRect wordmarkBig;
+    CGRect wordmarkSmall;
+    CGFloat wordmarkScale;
+    CGPoint welcomeCenter;
+    CGFloat wordmarkBigFontSize;
+    CGFloat wordmarkSmallFontSize;
+} CLNFrames;
+
+@interface CLNLaunchController ()
+@property (nonatomic, readwrite) BOOL isFinished;
+@end
+
+@implementation CLNLaunchController {
+    CLNConfig *_cfg;
+    CLNFrames _frames;
+    CLNPhase _phase;
+    CGSize _laidOutSize;
+    BOOL _didStart;
+    BOOL _minElapsed;
+    BOOL _forced;
+    BOOL _hasRealProgress;
+    double _realProgress;
+    BOOL _backdropsReady;
+    BOOL _haloStarted;
+    NSString *_wordmarkFontName;
+    NSString *_labelFontName;
+    UIImage *_snapshot;
+
+    CLNVideoView *_videoView;
+    UIImageView *_backdropView;
+    UIImageView *_midBlurView;            // R32：对焦中段模糊层，三段细粒度交叉淡化
+    UIImageView *_focusView;
+    UIView *_bloomView;
+    CAGradientLayer *_haloLayer;
+    CLNGlassView *_capsule;
+    UIView *_fillView;
+    UIView *_headView;
+    UILabel *_titleLabel;
+    UILabel *_welcomeLabel;
+    UILabel *_noteLabel;
+    CLNGlassTextView *_wordmarkBig;
+    CLNGlassTextView *_wordmarkSmall;
+    UIView *_sweepView;                   // R32：铺开后全屏淡白扫光
+    UIImpactFeedbackGenerator *_lightHaptic;
+    UIImpactFeedbackGenerator *_softHaptic;
+
+    BOOL _fallbackArmed;                 // 视频页超时兜底：任意点击放行
+    BOOL _breathingStarted;               // 加载段呼吸动画是否已挂
+    NSInteger _teardownToken;             // 退场后作废所有挂起的 dispatch_after 闭包
+
+    // —— R32C：阶段机时间驱动 / 诊断浮层 / 后台模糊缓存 ——
+    BOOL _phaseClockStarted;              // 阶段时钟是否已幂等启动（只跑一次）
+    UIControl *_fallbackControl;           // 全屏透明兜底控件（胶囊之下，第二通道）
+    UILabel *_diagLabel;                  // 左上角单屏诊断浮层
+    NSString *_exitReason;                // none/按钮/兜底/超时
+    NSString *_lastHitClass;              // 最近命中视图类名，无则 -
+    CADisplayLink *_dropLink;             // 飞出+morph 段掉帧探针
+    NSTimeInterval _lastFrameTime;
+    NSInteger _dropFrames;
+    BOOL _dropCounting;
+
+    UIImage *_cachedBackdrop;
+    UIImage *_cachedMid;
+    UIImage *_cachedFocus;
+    CGSize _cachedBlurSize;
+
+    UIView *_glowBloom;                   // 阶段 1 中央柔光绽放
+    UIView *_rippleView;                  // 阶段 3 触点涟漪
+    UIView *_flashView;                   // 阶段 3 全屏 flash
+    UIView *_assemblyLine;                // 阶段 1 字标组装：1px 细线
+    CALayer *_assemblyMask;               // 阶段 1 字标组装：上推露出 mask
+}
+
+#pragma mark - 生命周期
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _cfg = [CLNConfig shared];
+        _phase = CLNPhaseLoading;
+        _lightHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        _softHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    CLNLog(@"controller viewDidLoad 开始");
+    self.view.backgroundColor = UIColor.blackColor;
+    CLNSystemGlassEnabled = _cfg.useSystemGlass;
+    CLNLog(@"系统液态玻璃开关：%@", _cfg.useSystemGlass ? @"开" : @"关（自绘）");
+    BOOL ok = CLNSafeRun(@"viewDidLoad", ^{
+        self->_wordmarkFontName = CLNRegisterFont(self->_cfg.wordmarkFontFile);
+        self->_labelFontName = CLNRegisterFont(self->_cfg.labelFontFile);
+        CLNLog(@"字体 %@ / %@", self->_wordmarkFontName, self->_labelFontName);
+        [self buildHierarchy];
+        [self prepareVideo];
+    });
+    if (!ok) {
+        CLNLog(@"viewDidLoad 失败");
+        [self failWithMessage:CLNLastError() ?: @"启动页搭建失败"];
+    }
+    CLNLog(@"controller viewDidLoad 结束");
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self beginPhaseClock];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self beginPhaseClock];
+    if (_didStart) { return; }
+    _didStart = YES;
+    if (_laidOutSize.width <= 0) { [self.view layoutIfNeeded]; }
+
+    // 进度条：关键帧 0→accelerateEnd 线性、accelerateEnd→1 加速；一次动画走完，不做逐帧计算
+    if (_cfg.progressHeadEnabled) {
+        [UIView animateWithDuration:0.25 delay:_cfg.clnBarAppearDelay options:UIViewAnimationOptionCurveEaseOut animations:^{
+            self->_headView.alpha = 1;
+        } completion:nil];
+    }
+    [self animateProgressBar];
+    [self startStage1Bloom];
+    [self startStage1Assembly];
+
+    [self startLoadingBreath];
+}
+
+/// 阶段 1 字标组装：0.60s 先铺一条 1px 细线（宽 0→字标宽，easeOutQuint 420ms），
+/// 再从细线向上长出字标（mask 上推，easeOutCubic 520ms）。两段 beginTime 错开，不用 completion 串联。
+- (void)startStage1Assembly {
+    CGRect big = _frames.wordmarkBig;
+    if (big.size.width <= 0 || big.size.height <= 0) { return; }
+    NSTimeInterval t0 = _cfg.clnBarAppearDelay;
+    NSTimeInterval lineDur = MAX(_cfg.clnLineGrowDuration, 0.05);
+    NSTimeInterval growDur = MAX(_cfg.clnWordmarkGrowDuration, 0.05);
+    NSTimeInterval now = CACurrentMediaTime();
+
+    // 1) 1px 细线：宽度 0→字标宽
+    if (!_assemblyLine) {
+        _assemblyLine = [[UIView alloc] initWithFrame:CGRectZero];
+        _assemblyLine.backgroundColor = _cfg.clnWarmWhite;
+        _assemblyLine.layer.cornerRadius = 0.5;
+        _assemblyLine.userInteractionEnabled = NO;
+        [self.view addSubview:_assemblyLine];
+    }
+    CGFloat lineH = 1.0;
+    CGFloat lineY = CGRectGetMidY(big);
+    _assemblyLine.frame = CGRectMake(big.origin.x, lineY - lineH * 0.5, 0, lineH);
+    CALayer *lineLayer = _assemblyLine.layer;
+    CABasicAnimation *lineW = [CABasicAnimation animationWithKeyPath:@"bounds.size.width"];
+    lineW.fromValue = @0;
+    lineW.toValue = @(big.size.width);
+    lineW.duration = lineDur;
+    lineW.beginTime = now + t0;
+    lineW.fillMode = kCAFillModeBackwards;
+    // easeOutQuint 控制点 (0.22, 1, 0.36, 1)
+    lineW.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+    [lineLayer addAnimation:lineW forKey:@"clnLineGrow"];
+
+    // 2) 字标从细线向上长出：mask 整体由底部上推，先只露下方一条，再全露
+    _wordmarkBig.hidden = NO;
+    CAGradientLayer *mask = [CAGradientLayer layer];
+    mask.frame = big;
+    mask.colors = @[(id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor];
+    _assemblyMask = mask;
+    _wordmarkBig.layer.mask = mask;
+    mask.frame = CGRectOffset(big, 0, big.size.height);   // 初始模型：移到视图下方
+    CABasicAnimation *maskUp = [CABasicAnimation animationWithKeyPath:@"position.y"];
+    maskUp.fromValue = @(big.size.height * 1.5);
+    maskUp.toValue = @(big.size.height * 0.5);
+    maskUp.duration = growDur;
+    maskUp.beginTime = now + t0 + lineDur;
+    maskUp.fillMode = kCAFillModeBackwards;
+    // easeOutCubic 控制点 (0.333, 1, 0.68, 1)
+    maskUp.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.333 :1.0 :0.68 :1.0];
+    [mask addAnimation:maskUp forKey:@"clnGrowUp"];
+
+    // 最终值显式落定，去掉 mask，不依赖动画保持态
+    NSInteger token = _teardownToken;
+    __weak typeof(self) weakSelf = self;
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || token != self->_teardownToken) { return; }
+        lineLayer.bounds = CGRectMake(0, 0, big.size.width, lineH);
+        self->_assemblyLine.frame = CGRectMake(big.origin.x, lineY - lineH * 0.5, big.size.width, lineH);
+        mask.frame = big;
+        self->_wordmarkBig.layer.mask = nil;
+        self->_assemblyMask = nil;
+    }];
+    [CATransaction commit];
+}
+
+/// 阶段 1：中央柔光绽放，半径 0→满幅、透明度 0→峰值，easeOutCubic。
+- (void)startStage1Bloom {
+    if (!_glowBloom) { return; }
+    _glowBloom.alpha = 0;
+    _glowBloom.transform = CGAffineTransformMakeScale(0.2, 0.2);
+    [UIView animateWithDuration:_cfg.clnGlowBloomDuration delay:0
+         options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self->_glowBloom.alpha = 1;
+        self->_glowBloom.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    // 视图挂上窗口后也尝试启动阶段时钟（覆盖 didAppear 因场景/宿主时序没走到的情况）
+    if (self.view.window != nil) { [self beginPhaseClock]; }
+    CGSize size = self.view.bounds.size;
+    if (size.width <= 0 || size.height <= 0) { return; }
+    if (CGSizeEqualToSize(size, _laidOutSize)) { return; }
+    _laidOutSize = size;
+    CLNSafeRun(@"layout", ^{
+        [self computeFramesForSize:size];
+        [self refreshBackdropsAsync];
+        [self applyFrames];
+    });
+}
+
+/// 阶段机时钟：幂等，只在 viewWillAppear / viewDidAppear / 挂窗后三处尝试启动一次。
+/// 三档硬超时：min 最短停留 → max 阶段 1 总时长 → max+extra 无条件推进视频页。
+- (void)beginPhaseClock {
+    if (_phaseClockStarted) { return; }
+    if (self.view.window == nil && self.view.superview == nil) { return; }
+    _phaseClockStarted = YES;
+
+    NSTimeInterval min = MAX(_cfg.loadMinDuration, 0.0);
+    NSTimeInterval max = MAX(_cfg.clnStage1Duration, min);
+    NSTimeInterval hard = max + MAX(_cfg.clnPhaseHardTimeoutExtra, 0.0);
+    NSInteger token = _teardownToken;
+    __weak typeof(self) weakSelf = self;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(min * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || token != self->_teardownToken) { return; }
+        self->_minElapsed = YES;
+        [self tryFinishLoading];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(max * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || token != self->_teardownToken) { return; }
+        self->_forced = YES;
+        [self tryFinishLoading];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hard * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || token != self->_teardownToken) { return; }
+        [self forceEnterVideoPhase];
+    });
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
+- (BOOL)shouldAutorotate { return YES; }
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+
+#pragma mark - 搭建
+
+- (void)buildHierarchy {
+    _videoView = [[CLNVideoView alloc] initWithFrame:self.view.bounds];
+    _videoView.anchorY = _cfg.videoAnchorY;
+    _videoView.muted = _cfg.videoIsMuted;
+    _videoView.volume = _cfg.videoVolume;
+    [self.view addSubview:_videoView];
+
+    _backdropView = [[UIImageView alloc] initWithFrame:self.view.bounds];
+    _backdropView.contentMode = UIViewContentModeScaleAspectFill;
+    _backdropView.userInteractionEnabled = NO;
+    _backdropView.backgroundColor = UIColor.blackColor;
+    [self.view addSubview:_backdropView];
+
+    _midBlurView = [[UIImageView alloc] initWithFrame:self.view.bounds];
+    _midBlurView.contentMode = UIViewContentModeScaleAspectFill;
+    _midBlurView.userInteractionEnabled = NO;
+    _midBlurView.alpha = 0;
+    [self.view addSubview:_midBlurView];
+
+    _focusView = [[UIImageView alloc] initWithFrame:self.view.bounds];
+    _focusView.contentMode = UIViewContentModeScaleAspectFill;
+    _focusView.userInteractionEnabled = NO;
+    _focusView.alpha = 0;
+    [self.view addSubview:_focusView];
+
+    _bloomView = [[UIView alloc] initWithFrame:self.view.bounds];
+    _bloomView.backgroundColor = _cfg.clnWarmWhite;
+    _bloomView.alpha = 0;
+    _bloomView.userInteractionEnabled = NO;
+    [self.view addSubview:_bloomView];
+
+    // 阶段 1：中央柔光绽放（径向渐变，先放大再淡入，easeOutCubic）
+    _glowBloom = [[UIView alloc] initWithFrame:self.view.bounds];
+    _glowBloom.userInteractionEnabled = NO;
+    _glowBloom.backgroundColor = UIColor.clearColor;
+    CAGradientLayer *glow = [CAGradientLayer layer];
+    glow.type = kCAGradientLayerRadial;
+    glow.startPoint = CGPointMake(0.5, 0.5);
+    glow.endPoint = CGPointMake(1, 1);
+    glow.colors = @[
+        (id)[_cfg.clnWarmWhite colorWithAlphaComponent:_cfg.clnGlowBloomPeak].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
+    ];
+    glow.frame = _glowBloom.bounds;
+    [_glowBloom.layer addSublayer:glow];
+    [self.view addSubview:_glowBloom];
+
+    _haloLayer = [CAGradientLayer layer];
+    _haloLayer.hidden = YES;
+    _haloLayer.type = kCAGradientLayerRadial;
+    _haloLayer.startPoint = CGPointMake(0.5, 0.5);
+    _haloLayer.endPoint = CGPointMake(1, 1);
+    _haloLayer.colors = @[
+        (id)[UIColor colorWithWhite:1.0 alpha:0.14].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
+    ];
+    [self.view.layer addSublayer:_haloLayer];
+
+    _capsule = [[CLNGlassView alloc] initWithFrame:CGRectZero];
+    _capsule.userInteractionEnabled = NO;
+
+    _fillView = [[UIView alloc] initWithFrame:CGRectZero];
+    _fillView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+    _fillView.layer.cornerCurve = kCACornerCurveContinuous;
+    _fillView.userInteractionEnabled = NO;
+    [_capsule.contentView addSubview:_fillView];
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.userInteractionEnabled = NO;
+    _titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _titleLabel.attributedText = [self titleAttributedText];
+    // 胶囊白字在亮色背景帧上对比不足：压一层很淡的黑投影，与欢迎语同一套做法，不洗白玻璃
+    _titleLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+    _titleLabel.shadowOffset = CGSizeMake(0, 1);
+    _titleLabel.alpha = 0;
+    [_capsule addSubview:_titleLabel];
+
+    // 进度条前沿的发光小头：放在胶囊上而不是玻璃里，这样光晕不会被细条裁掉
+    _headView = [[UIView alloc] initWithFrame:CGRectZero];
+    _headView.backgroundColor = UIColor.whiteColor;
+    _headView.layer.cornerRadius = 5;
+    _headView.layer.shadowColor = UIColor.whiteColor.CGColor;
+    _headView.layer.shadowOpacity = 0.9;
+    _headView.layer.shadowRadius = 6;
+    _headView.layer.shadowOffset = CGSizeZero;
+    _headView.alpha = 0;
+    _headView.userInteractionEnabled = NO;
+    [_capsule addSubview:_headView];
+
+    [_capsule addTarget:self action:@selector(capsuleTouchDown) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+    [_capsule addTarget:self action:@selector(capsuleTouchUp) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+    [_capsule addTarget:self action:@selector(capsuleTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    // 全屏透明兜底控件：挂在胶囊之下，作为窗口手势之外的第二通道；守卫在 fallbackTapped 内。
+    if (_cfg.clnFullscreenFallbackControl) {
+        _fallbackControl = [[UIControl alloc] initWithFrame:self.view.bounds];
+        _fallbackControl.backgroundColor = UIColor.clearColor;
+        _fallbackControl.userInteractionEnabled = YES;
+        [_fallbackControl addTarget:self action:@selector(fallbackControlTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self.view addSubview:_fallbackControl];
+    }
+    [self.view addSubview:_capsule];
+
+    // R32：兜底 tap 已上移到窗口级（见 CLNLaunchPresenter），控制器视图不再挂手势。
+
+    _wordmarkBig = [[CLNGlassTextView alloc] initWithText:@"" font:[UIFont systemFontOfSize:12]];
+    _wordmarkSmall = [[CLNGlassTextView alloc] initWithText:@"" font:[UIFont systemFontOfSize:12]];
+    _wordmarkSmall.alpha = 0;
+    [self.view addSubview:_wordmarkSmall];
+    [self.view addSubview:_wordmarkBig];
+
+    _welcomeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _welcomeLabel.text = _cfg.welcomeText;
+    _welcomeLabel.textAlignment = NSTextAlignmentCenter;
+    _welcomeLabel.userInteractionEnabled = NO;
+    _welcomeLabel.textColor = [_cfg.clnWarmWhite colorWithAlphaComponent:_cfg.welcomeAlpha];
+    _welcomeLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.5];
+    _welcomeLabel.shadowOffset = CGSizeMake(0, 1);
+    _welcomeLabel.alpha = 0;
+    [self.view addSubview:_welcomeLabel];
+
+    // 左上角单屏诊断浮层：ph / cap / win / hit / exit / drop，本身是唯一展示，不刷屏写日志
+    if (_cfg.clnDiagnosticOverlayEnabled) {
+        _diagLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 10, 420, 16)];
+        _diagLabel.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+        _diagLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+        _diagLabel.userInteractionEnabled = NO;
+        _diagLabel.numberOfLines = 1;
+        [self.view addSubview:_diagLabel];
+    }
+}
+
+- (void)prepareVideo {
+    // 资源解析可能要往沙箱缓存写几十兆视频，绝不能放在主线程，
+    // 否则启动页第一秒就被这个同步 IO 卡住。
+    NSString *resource = _cfg.videoResource;
+    NSString *extension = _cfg.videoExtension;
+    NSTimeInterval startAt = _cfg.videoStartTime;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSURL *url = CLNVideoFileURL(resource, extension);
+        NSString *error = CLNLastResourceError();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) self = weakSelf;
+            if (!self) { return; }
+            CLNLog(@"视频资源 %@", url.lastPathComponent ?: error ?: @"(找不到)");
+            if (!url) {
+                [self noteProblem:error ?: @"视频文件读不到"];
+                return;
+            }
+            self->_videoView.onFailure = ^(NSString *message) {
+                CLNLog(@"视频：%@", message);
+                [weakSelf noteProblem:message];
+            };
+            [self->_videoView prepareWithURL:url startAt:startAt completion:^(UIImage *image) {
+                __strong typeof(weakSelf) self = weakSelf;
+                if (!self) { return; }
+                self->_snapshot = image;
+                CLNLog(@"首帧%@", image ? [NSString stringWithFormat:@"就绪 %@", NSStringFromCGSize(image.size)] : @"取不到");
+                if (!image) { [self noteProblem:@"视频首帧取不到"]; }
+                if (self->_phase == CLNPhaseVideo) { [self->_videoView play]; }
+                // 不再重置 _laidOutSize / setNeedsLayout：避免主线程在字标飞出那一秒重跑全屏模糊。
+                // 尺寸已定型就直接异步刷新底图；未布局则走 layout 流程。
+                if (self->_laidOutSize.width <= 0) {
+                    [self.view setNeedsLayout];
+                } else {
+                    [self refreshBackdropsAsync];
+                }
+            }];
+        });
+    });
+}
+
+/// 画面上给一行很小的提示，8 秒后自己消失。正常情况下不会触发。
+- (void)noteProblem:(NSString *)message {
+    if (message.length == 0) { return; }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self->_noteLabel) {
+            UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+            label.numberOfLines = 2;
+            label.textAlignment = NSTextAlignmentCenter;
+            label.textColor = [UIColor colorWithWhite:1.0 alpha:0.5];
+            label.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+            label.userInteractionEnabled = NO;
+            [self.view addSubview:label];
+            self->_noteLabel = label;
+        }
+        self->_noteLabel.text = message;
+        [self->_noteLabel sizeToFit];
+        CGFloat width = MIN(CGRectGetWidth(self.view.bounds) - 32, MAX(280, CGRectGetWidth(self->_noteLabel.bounds)));
+        self->_noteLabel.frame = CGRectMake((CGRectGetWidth(self.view.bounds) - width) * 0.5,
+                                            CGRectGetHeight(self.view.bounds) - 44,
+                                            width, 30);
+        self->_noteLabel.alpha = 1;
+        [UIView animateWithDuration:0.6 delay:8 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            self->_noteLabel.alpha = 0;
+        } completion:nil];
+    });
+}
+
+#pragma mark - 字体与文案
+
+- (UIFont *)wordmarkFontOfSize:(CGFloat)size {
+    UIFont *font = _wordmarkFontName ? [UIFont fontWithName:_wordmarkFontName size:size] : nil;
+    if (font) { return font; }
+    UIFont *base = [UIFont systemFontOfSize:size weight:UIFontWeightBlack];
+    UIFontDescriptor *descriptor = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignSerif];
+    if (descriptor) { return [UIFont fontWithDescriptor:descriptor size:size]; }
+    return [UIFont systemFontOfSize:size weight:UIFontWeightHeavy];
+}
+
+- (UIFont *)titleFont {
+    UIFont *font = _labelFontName ? [UIFont fontWithName:_labelFontName size:_cfg.capsuleTitleSize] : nil;
+    return font ?: [UIFont systemFontOfSize:_cfg.capsuleTitleSize weight:UIFontWeightRegular];
+}
+
+- (NSAttributedString *)titleAttributedText {
+    return [[NSAttributedString alloc] initWithString:_cfg.launchTitle attributes:@{
+        NSFontAttributeName: [self titleFont],
+        NSKernAttributeName: @(_cfg.capsuleTitleTracking),
+        NSForegroundColorAttributeName: [_cfg.clnWarmWhite colorWithAlphaComponent:0.96]
+    }];
+}
+
+#pragma mark - 布局
+
+- (void)computeFramesForSize:(CGSize)size {
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat width = size.width;
+    CGFloat height = size.height;
+
+    CGFloat barWidth = _cfg.loadingBarWidthRatio * width;
+    CGFloat barHeight = MAX(4, _cfg.loadingBarHeight);
+    _frames.bar = CGRectMake((width - barWidth) * 0.5,
+                             _cfg.loadingBarCenterYRatio * height - barHeight * 0.5,
+                             barWidth, barHeight);
+    _frames.barRadius = barHeight * 0.5;
+
+    CGFloat capHeight = MIN(MAX(_cfg.capsuleHeightRatio * height, _cfg.capsuleHeightMin), _cfg.capsuleHeightMax);
+    // 宽度跟着文字走：文字宽 + 两侧留白
+    UIFont *titleFont = [self titleFont];
+    CGFloat titleWidth = [_cfg.launchTitle sizeWithAttributes:@{ NSFontAttributeName: titleFont }].width
+        + _cfg.capsuleTitleTracking * MAX(0, (NSInteger)_cfg.launchTitle.length - 1);
+    CGFloat capWidth = titleWidth + capHeight * _cfg.capsulePaddingRatio * 2;
+    CGFloat capX = MAX(_cfg.capsuleLeftRatio * width, safe.left + 8);
+    CGFloat capY = height - safe.bottom - _cfg.capsuleBottomRatio * height - capHeight;
+    _frames.capsule = CGRectMake(capX, capY, capWidth, capHeight);
+    _frames.capsuleRadius = capHeight * _cfg.capsuleCornerRatio;
+
+    CGFloat smallFontSize = MIN(MAX(_cfg.wordmarkFontRatio * height, _cfg.wordmarkFontMin), _cfg.wordmarkFontMax);
+    UIFont *smallFont = [self wordmarkFontOfSize:smallFontSize];
+    CGSize smallSize = [CLNGlassTextView inkSizeForText:_cfg.wordmark font:smallFont];
+    _frames.wordmarkSmall = CGRectMake(MAX(_cfg.wordmarkLeftRatio * width, safe.left + 8),
+                                      MAX(_cfg.wordmarkTopRatio * height, safe.top + 8),
+                                      smallSize.width, smallSize.height);
+
+    CGFloat bigFontSize = MIN(_cfg.loadingWordmarkFontRatio * height, _cfg.loadingWordmarkFontMax);
+    UIFont *bigFont = [self wordmarkFontOfSize:bigFontSize];
+    CGSize bigSize = [CLNGlassTextView inkSizeForText:_cfg.wordmark font:bigFont];
+    _frames.wordmarkBig = CGRectMake((width - bigSize.width) * 0.5,
+                                     _cfg.loadingWordmarkCenterYRatio * height - bigSize.height * 0.5,
+                                     bigSize.width, bigSize.height);
+
+    _frames.wordmarkScale = smallFontSize / bigFontSize;
+    _frames.wordmarkBigFontSize = bigFontSize;
+    _frames.wordmarkSmallFontSize = smallFontSize;
+
+    _frames.welcomeCenter = CGPointMake(_cfg.welcomeCenterXRatio * width, _cfg.welcomeCenterYRatio * height);
+}
+
+/// 失焦底图：三段模糊全部丢到后台队列算，主线程只赋值 + 一次 0.2s 交叉淡入；
+/// 按尺寸缓存，尺寸没变直接命中缓存零开销。模糊档位：重模糊 → 中段 → 轻模糊。
+- (void)refreshBackdropsAsync {
+    if (!_snapshot) { return; }
+    CGSize size = self.view.bounds.size;
+    if (size.width <= 0 || size.height <= 0) { return; }
+
+    if (_cfg.clnBlurCacheEnabled && CGSizeEqualToSize(size, _cachedBlurSize)
+        && _cachedBackdrop && _cachedMid && _cachedFocus) {
+        _backdropView.image = _cachedBackdrop;
+        _midBlurView.image = _cachedMid;
+        _focusView.image = _cachedFocus;
+        [self fadeInBackdropIfNeeded];
+        _backdropsReady = YES;
+        return;
+    }
+
+    UIImage *snap = _snapshot;
+    CGSize s = size;
+    CGFloat anchor = _cfg.videoAnchorY;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        UIImage *b = CLNBlurredBackdrop(snap, s, anchor, 0.020, -0.10, 1.06);
+        UIImage *m = CLNBlurredBackdrop(snap, s, anchor, 0.0145, -0.05, 1.03);
+        UIImage *f = CLNBlurredBackdrop(snap, s, anchor, 0.010, 0, 1);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) { return; }
+            self->_cachedBlurSize = s;
+            self->_cachedBackdrop = b;
+            self->_cachedMid = m;
+            self->_cachedFocus = f;
+            self->_backdropView.image = b;
+            self->_midBlurView.image = m;
+            self->_focusView.image = f;
+            [self fadeInBackdropIfNeeded];
+            self->_backdropsReady = YES;
+        });
+    });
+}
+
+- (void)fadeInBackdropIfNeeded {
+    if (_phase == CLNPhaseLoading && !_backdropsReady) {
+        _backdropView.alpha = 0;
+        [UIView animateWithDuration:0.2 animations:^{
+            self->_backdropView.alpha = 1;
+        }];
+    }
+}
+
+- (void)applyFrames {
+    CLNFrames frames = _frames;
+    CGFloat height = CGRectGetHeight(self.view.bounds);
+
+    // 视频层跟着视图尺寸走，旋转或窗口变化后不会留下一块旧尺寸的黑边
+    _videoView.frame = self.view.bounds;
+
+    [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkBigFontSize]];
+    [_wordmarkSmall setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkSmallFontSize]];
+    _wordmarkSmall.frame = frames.wordmarkSmall;
+
+    CGFloat welcomeSize = MIN(MAX(_cfg.welcomeFontRatio * height, _cfg.welcomeFontMin), _cfg.welcomeFontMax);
+    _welcomeLabel.font = [UIFont systemFontOfSize:welcomeSize weight:UIFontWeightRegular];
+    [_welcomeLabel sizeToFit];
+    _welcomeLabel.center = frames.welcomeCenter;
+
+    _haloLayer.frame = CGRectInset(frames.capsule, -36, -36);
+    _bloomView.frame = self.view.bounds;
+
+    CGFloat headSize = MAX(8, frames.bar.size.height * 1.7);
+    _headView.frame = CGRectMake(CGRectGetMaxX(_fillView.frame) - headSize * 0.5,
+                                 (frames.bar.size.height - headSize) * 0.5,
+                                 headSize, headSize);
+    _headView.layer.cornerRadius = headSize * 0.5;
+
+    switch (_phase) {
+        case CLNPhaseLoading: {
+            _wordmarkBig.hidden = NO;
+            _wordmarkBig.transform = CGAffineTransformIdentity;
+            _wordmarkBig.frame = frames.wordmarkBig;
+            _wordmarkSmall.alpha = 0;
+            _capsule.transform = CGAffineTransformIdentity;
+            _capsule.frame = frames.bar;
+            _capsule.cornerRadius = frames.barRadius;
+            CGRect fill = _fillView.frame;
+            _fillView.frame = CGRectMake(0, 0, fill.size.width, frames.bar.size.height);
+            _fillView.layer.cornerRadius = frames.barRadius;
+            _midBlurView.alpha = 0;
+            _focusView.alpha = 0;
+            _titleLabel.alpha = 0;
+            _titleLabel.frame = _capsule.bounds;   // 必须在胶囊拿到最终尺寸之后再定
+            break;
+        }
+        case CLNPhaseRevealing:
+        case CLNPhaseFinished: {
+            // 展开/收场动画正在跑，这里绝对不能碰 capsule 的 frame、transform、cornerRadius：
+            // 任何一次 layout 都会把动画打断或直接弹回胶囊尺寸。
+            _wordmarkBig.hidden = YES;
+            break;
+        }
+        case CLNPhaseVideo: {
+            _wordmarkBig.hidden = YES;
+            _wordmarkSmall.alpha = 1;
+            _capsule.transform = CGAffineTransformIdentity;
+            _capsule.frame = frames.capsule;
+            _capsule.cornerRadius = frames.capsuleRadius;
+            _titleLabel.alpha = 1;
+            _titleLabel.frame = _capsule.bounds;
+            // 进入视频页即开交互：不依赖 morph 动画 completion（根因 C）
+            _capsule.userInteractionEnabled = YES;
+            break;
+        }
+    }
+}
+
+#pragma mark - 加载页
+
+- (void)setProgress:(double)progress {
+    double value = MIN(MAX(progress, 0), 1);
+    _realProgress = value;
+    _hasRealProgress = YES;
+    if (_phase != CLNPhaseLoading) { return; }
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        CGRect fill = self->_fillView.frame;
+        fill.size.width = self->_frames.bar.size.width * value;
+        self->_fillView.frame = fill;
+        self->_headView.center = CGPointMake(fill.size.width, self->_headView.center.y);
+    } completion:nil];
+    if (value >= 1) { [self tryFinishLoading]; }
+}
+
+- (void)tryFinishLoading {
+    if (_phase != CLNPhaseLoading) { return; }
+    if (!_minElapsed && !_forced) { return; }
+    if (_hasRealProgress && _realProgress < 1 && !_forced) { return; }
+    [self enterVideoPage];
+}
+
+- (void)forceEnterVideoPhase {
+    if (_phase != CLNPhaseLoading) { return; }
+    CLNLog(@"阶段机硬超时：绕过进度/最短停留，无条件推进视频页");
+    _forced = YES;
+    [self enterVideoPage];
+}
+
+- (BOOL)isInVideoPhase { return _phase == CLNPhaseVideo; }
+
+/// 进度条默认动画：0→split 线性、split→1 加速；两段串行，不做逐帧计算。
+- (void)animateProgressBar {
+    CGFloat barWidth = _frames.bar.size.width;
+    if (barWidth <= 0) { return; }
+    CGFloat split = MAX(0.1, MIN(0.9, _cfg.clnBarAccelerateEnd));
+    NSTimeInterval total = MAX(_cfg.clnStage1Duration - _cfg.clnBarAppearDelay, 0.3);
+    NSTimeInterval t1 = total * split;
+    NSTimeInterval t2 = total * (1 - split);
+    __weak typeof(self) weakSelf = self;
+    void (^place)(CGFloat) = ^(CGFloat w) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        CGRect fill = self->_fillView.frame;
+        fill.size.width = w;
+        self->_fillView.frame = fill;
+        self->_headView.center = CGPointMake(w, self->_headView.center.y);
+    };
+    [UIView animateWithDuration:t1 delay:_cfg.clnBarAppearDelay options:UIViewAnimationOptionCurveLinear animations:^{
+        place(split * barWidth);
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:t2 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            place(barWidth);
+        } completion:nil];
+    }];
+}
+
+#pragma mark - 进入视频页：画面对焦，字标飞向左上角，细条收成胶囊
+
+- (void)enterVideoPage {
+    CLNSafeRun(@"enterVideoPage", ^{ [self enterVideoPageUnsafe]; });
+}
+
+- (void)enterVideoPageUnsafe {
+    CLNLog(@"进入视频页");
+    if (_laidOutSize.width <= 0) { [self.view layoutIfNeeded]; }
+    _phase = CLNPhaseVideo;
+    self.view.transform = CGAffineTransformIdentity;
+    // 根因 C：进入视频页立刻开胶囊交互，不等 morph 动画 completion；applyFrames Video 分支再补一次。
+    _capsule.userInteractionEnabled = YES;
+    [self refreshDiag];
+    [self startDropProbe];
+
+    [_videoView play];
+    [self armFallbackTap];
+
+    [self stopLoadingBreath];
+
+    NSTimeInterval half = _cfg.focusPullDuration * 0.5;
+    NSTimeInterval crossfade = MAX(_cfg.focusCrossfadeDuration, 0.2);
+    __weak typeof(self) weakSelf = self;
+    // 画面从略微放大收回到原尺寸，像镜头合焦，比单纯淡入淡出自然
+    self->_videoView.transform = CGAffineTransformMakeScale(1.06, 1.06);
+    [UIView animateWithDuration:_cfg.focusPullDuration delay:0
+         usingSpringWithDamping:0.9 initialSpringVelocity:0.2
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        self->_videoView.transform = CGAffineTransformIdentity;
+        self->_backdropView.alpha = 0;
+    } completion:nil];
+
+    // 中段模糊层：0 → 1 → 0，多关键帧细粒度插值（easeOutCubic）
+    _midBlurView.alpha = 0;
+    [self fadeLayer:_midBlurView.layer
+           opacities:@[@0, @1, @0]
+            keyTimes:@[@0, @0.45, @1]
+            duration:crossfade];
+    // 清楚层：先快后慢淡入，再收回，避免一跳到位
+    _focusView.alpha = 0;
+    [self fadeLayer:_focusView.layer
+           opacities:@[@0, @1, @0]
+            keyTimes:@[@0, @0.40, @1]
+            duration:crossfade];
+
+    [UIView animateWithDuration:0.18 animations:^{
+        self->_headView.alpha = 0;
+    }];
+
+    if (_cfg.focusBloomEnabled) {
+        // 对焦的那一下整屏轻微提亮再回落
+        [UIView animateWithDuration:half delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            self->_bloomView.alpha = 0.07;
+        } completion:^(BOOL finished) {
+            [UIView animateWithDuration:half * 1.5 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                self->_bloomView.alpha = 0;
+            } completion:nil];
+        }];
+    }
+
+    [self flyWordmark];
+    [self morphCapsule];
+    [self showWelcomeAfter:_cfg.welcomeDelay];
+}
+
+- (void)flyWordmark {
+    CGRect to = _frames.wordmarkSmall;
+    CGFloat scale = _frames.wordmarkScale;
+    CALayer *layer = _wordmarkBig.layer;
+
+    // 离场飞行前摘掉加载段呼吸动画，避免与 transform 飞行叠加冲突
+    [layer removeAllAnimations];
+
+    CGPoint fromPos = layer.position;
+    CGPoint toPos = CGPointMake(CGRectGetMidX(to), CGRectGetMidY(to));
+
+    // 纯 CA：position + transform.scale 一条动画组走完；不碰 frame/约束、不 layoutIfNeeded。
+    CABasicAnimation *pos = [CABasicAnimation animationWithKeyPath:@"position"];
+    pos.fromValue = [NSValue valueWithCGPoint:fromPos];
+    pos.toValue = [NSValue valueWithCGPoint:toPos];
+    CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    sc.fromValue = @1.0;
+    sc.toValue = @(scale);
+
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[pos, sc];
+    group.duration = _cfg.wordmarkFlyDuration;
+    group.fillMode = kCAFillModeForwards;
+    group.removedOnCompletion = NO;
+    // cubic-bezier(0.333, 1, 0.667, 1)，ease-out 家族，无回弹
+    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.333 :1.0 :0.667 :1.0];
+
+    __weak typeof(self) weakSelf = self;
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        layer.position = toPos;
+        layer.transform = CATransform3DMakeScale(scale, scale, 1);
+        self->_wordmarkBig.hidden = YES;
+        self->_wordmarkSmall.alpha = 1;
+        if (self->_cfg.wordmarkSheenEnabled) { [self->_wordmarkSmall playSheen]; }
+    }];
+    [layer addAnimation:group forKey:@"clnFly"];
+    [CATransaction commit];
+}
+
+/// 阶段 3 角标收束：小角标缩成一点 + 淡出，400ms；锚点居中，结束显式 hidden=YES，避免跳回。
+- (void)shrinkCornerMark {
+    UIView *v = _wordmarkSmall;
+    if (!v || v.hidden || v.alpha <= 0.01) { return; }
+    CALayer *layer = v.layer;
+    layer.anchorPoint = CGPointMake(0.5, 0.5);
+
+    CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    sc.fromValue = @1.0;
+    sc.toValue = @0.05;
+    CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    op.fromValue = @(v.alpha);
+    op.toValue = @0;
+
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[sc, op];
+    group.duration = 0.4;
+    group.fillMode = kCAFillModeForwards;
+    group.removedOnCompletion = NO;
+    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.333 :1.0 :0.68 :1.0];
+
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{
+        layer.transform = CATransform3DMakeScale(0.05, 0.05, 1);
+        v.alpha = 0;
+        v.hidden = YES;
+    }];
+    [layer addAnimation:group forKey:@"clnCornerShrink"];
+    [CATransaction commit];
+}
+
+- (void)morphCapsule {
+    CGRect to = _frames.capsule;
+    if (_cfg.staggeredTextEnabled) {
+        // 逐字浮现：错开 clnCharStagger（默认 45ms/字），遮罩扫光实现，零 dispatch_after
+        [self revealCharactersInLabel:_titleLabel
+                                 text:_cfg.launchTitle
+                           attributes:@{ NSKernAttributeName: @(_cfg.capsuleTitleTracking) }
+                                 step:_cfg.clnCharStagger
+                                 fade:0.3
+                                delay:0.22];
+    }
+    __weak typeof(self) weakSelf = self;
+    // 细条收拢变胶囊：bounds / center / cornerRadius 一次连续插值，easeOut 无回弹；藏掉边缘细节层。
+    [_capsule beginMorph];
+    [UIView animateWithDuration:_cfg.capsuleMorphDuration delay:0.05
+         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        self->_capsule.bounds = CGRectMake(0, 0, to.size.width, to.size.height);
+        self->_capsule.center = CGPointMake(CGRectGetMidX(to), CGRectGetMidY(to));
+        self->_capsule.cornerRadius = self->_frames.capsuleRadius;
+        self->_fillView.alpha = 0;
+        self->_titleLabel.alpha = 1;
+    } completion:^(BOOL finished) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        [self->_capsule endMorph];
+        // 交互已在进入视频页时打开；这里仅补触觉准备与光晕
+        [self->_lightHaptic prepare];
+        [self->_softHaptic prepare];
+        [self startHalo];
+    }];
+}
+
+- (void)showWelcomeAfter:(NSTimeInterval)delay {
+    NSDictionary *attributes = @{
+        NSFontAttributeName: _welcomeLabel.font ?: [UIFont systemFontOfSize:14],
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:_cfg.welcomeAlpha]
+    };
+    __weak typeof(self) weakSelf = self;
+    if (_cfg.staggeredTextEnabled) {
+        // 逐字浮现：字自己带透明度，标签整体保持不透明
+        _welcomeLabel.alpha = 1;
+        NSTimeInterval step = 0.05;
+        NSTimeInterval fade = 0.3;
+        NSTimeInterval total = delay + step * (NSTimeInterval)_cfg.welcomeText.length + fade;
+        [self revealCharactersInLabel:_welcomeLabel text:_cfg.welcomeText attributes:attributes
+                                 step:step fade:fade delay:delay];
+        [UIView animateWithDuration:_cfg.welcomeFadeOut delay:total + _cfg.welcomeHold
+                            options:UIViewAnimationOptionCurveEaseIn animations:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) { return; }
+            self->_welcomeLabel.alpha = 0;
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:_cfg.welcomeFadeIn delay:delay options:UIViewAnimationOptionCurveEaseOut animations:^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) { return; }
+            self->_welcomeLabel.alpha = 1;   // 透明度已经在文字颜色里
+        } completion:^(BOOL finished) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) { return; }
+            [UIView animateWithDuration:self->_cfg.welcomeFadeOut delay:self->_cfg.welcomeHold
+                                options:UIViewAnimationOptionCurveEaseIn animations:^{
+                self->_welcomeLabel.alpha = 0;
+            } completion:nil];
+        }];
+    }
+}
+
+/// 逐字浮现（遮罩扫光实现）：完整 attributed string 只建一次，加一道黑→白→黑软边渐变遮罩，
+/// 一次 CABasicAnimation 把白边从左扫到右；零 dispatch_after、零 attributed string 重建。
+/// 方法签名保留，调用点不改。step 折算为扫描速度（错开节奏），fade 为扫光软边时长。
+- (void)revealCharactersInLabel:(UILabel *)label
+                           text:(NSString *)text
+                     attributes:(NSDictionary<NSAttributedStringKey, id> *)attributes
+                           step:(NSTimeInterval)step
+                           fade:(NSTimeInterval)fade
+                          delay:(NSTimeInterval)delay {
+    NSUInteger count = text.length;
+    if (count == 0) { return; }
+
+    NSMutableDictionary *base = [NSMutableDictionary dictionaryWithDictionary:@{
+        NSFontAttributeName: label.font ?: [UIFont systemFontOfSize:14],
+        NSForegroundColorAttributeName: UIColor.whiteColor
+    }];
+    if (attributes) { [base addEntriesFromDictionary:attributes]; }
+    label.attributedText = [[NSAttributedString alloc] initWithString:text attributes:base];
+    [label sizeToFit];
+    CGRect bounds = label.bounds;
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) { return; }
+
+    // 软边遮罩：黑(透明)→白(不透明)→黑，白边宽约 40%
+    CAGradientLayer *mask = [CAGradientLayer layer];
+    mask.frame = bounds;
+    mask.startPoint = CGPointMake(0, 0.5);
+    mask.endPoint = CGPointMake(1, 0.5);
+    mask.colors = @[
+        (id)UIColor.blackColor.CGColor,
+        (id)UIColor.whiteColor.CGColor,
+        (id)UIColor.blackColor.CGColor
+    ];
+    mask.locations = @[@0, @0.5, @1];
+    label.layer.mask = mask;
+
+    CGFloat width = bounds.size.width;
+    CGFloat band = 0.4;
+    // 总时长：错开节奏 × 字数 + 软边淡入；与原观感一致
+    NSTimeInterval duration = MAX(fade + step * (NSTimeInterval)count, 0.25);
+
+    CABasicAnimation *sweep = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+    sweep.fromValue = @(-width * band);
+    sweep.toValue = @(width * band);
+    sweep.duration = duration;
+    sweep.beginTime = CACurrentMediaTime() + delay;
+    sweep.fillMode = kCAFillModeBackwards;
+    sweep.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.333 :1.0 :0.68 :1.0];
+
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{
+        label.layer.mask = nil;
+    }];
+    [mask addAnimation:sweep forKey:@"clnTextSweep"];
+    [CATransaction commit];
+}
+
+- (void)startHalo {
+    if (!_cfg.capsuleHaloEnabled || _haloStarted) { return; }
+    _haloStarted = YES;
+    _haloLayer.hidden = NO;
+    _haloLayer.opacity = 0.5;
+    CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    animation.fromValue = @0.45;
+    animation.toValue = @1.0;
+    animation.duration = 3.2;
+    animation.autoreverses = YES;
+    animation.repeatCount = HUGE_VALF;
+    animation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [_haloLayer addAnimation:animation forKey:@"breathing"];
+}
+
+#pragma mark - R32 加载段呼吸 / 对焦插值
+
+/// 加载失焦段：大字标轻微呼吸浮动。标量振幅 + CA 重复动画，热路径不分配对象。
+- (void)startLoadingBreath {
+    if (_breathingStarted || !_cfg.loadBreathEnabled || !_wordmarkBig) { return; }
+    _breathingStarted = YES;
+    CALayer *layer = _wordmarkBig.layer;
+    NSTimeInterval period = MAX(_cfg.loadBreathPeriod, 3.0);
+    CGFloat scaleAmp = MAX(_cfg.loadBreathScaleAmplitude, 0.0);
+    CGFloat alphaAmp = MIN(MAX(_cfg.loadBreathAlphaAmplitude, 0.0), 0.1);
+
+    CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    scale.fromValue = @(1.0 - scaleAmp);
+    scale.toValue = @(1.0 + scaleAmp);
+    scale.duration = period;
+    scale.autoreverses = YES;
+    scale.repeatCount = HUGE_VALF;
+    scale.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [layer addAnimation:scale forKey:@"clnBreathScale"];
+
+    CABasicAnimation *alpha = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    alpha.fromValue = @(1.0 - alphaAmp);
+    alpha.toValue = @1.0;
+    alpha.duration = period;
+    alpha.autoreverses = YES;
+    alpha.repeatCount = HUGE_VALF;
+    alpha.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [layer addAnimation:alpha forKey:@"clnBreathAlpha"];
+}
+
+- (void)stopLoadingBreath {
+    if (!_breathingStarted) { return; }
+    _breathingStarted = NO;
+    [_wordmarkBig.layer removeAnimationForKey:@"clnBreathScale"];
+    [_wordmarkBig.layer removeAnimationForKey:@"clnBreathAlpha"];
+}
+
+/// 先快后慢（easeOutCubic）多关键帧透明度插值：values/keyTimes 为标量数组，不在每帧分配对象。
+- (void)fadeLayer:(CALayer *)layer
+          opacities:(NSArray<NSNumber *> *)opacities
+           keyTimes:(NSArray<NSNumber *> *)keyTimes
+           duration:(NSTimeInterval)duration {
+    CAKeyframeAnimation *anim = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+    anim.values = opacities;
+    anim.keyTimes = keyTimes;
+    anim.duration = duration;
+    anim.fillMode = kCAFillModeForwards;
+    // easeOutCubic 控制点：(0.33, 1, 0.68, 1)，先快后慢
+    anim.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.33 :1.0 :0.68 :1.0];
+    [layer addAnimation:anim forKey:@"clnFocusOpacity"];
+}
+
+#pragma mark - 诊断浮层 / 掉帧探针
+
+- (void)refreshDiag {
+    if (!_diagLabel) { return; }
+    NSInteger win = [self clnLaunchWindowCount];
+    NSString *ph = [NSString stringWithFormat:@"%ld", (long)_phase];
+    NSString *cap = _capsule.userInteractionEnabled ? @"1" : @"0";
+    NSString *hit = _lastHitClass ?: @"-";
+    NSString *exit = _exitReason ?: @"none";
+    _diagLabel.text = [NSString stringWithFormat:@"ph=%@ cap=%@ win=%ld hit=%@ exit=%@ drop=%ld",
+                       ph, cap, (long)win, hit, exit, (long)_dropFrames];
+}
+
+- (NSInteger)clnLaunchWindowCount {
+    NSInteger n = 0;
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if ([NSStringFromClass([w class]) isEqualToString:@"CLNLaunchWindow"]) { n++; }
+    }
+    return n;
+}
+
+- (void)startDropProbe {
+    if (!_cfg.clnDiagnosticOverlayEnabled || _dropLink) { return; }
+    _dropCounting = YES;
+    _dropFrames = 0;
+    _lastFrameTime = 0;
+    _dropLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(dropFrameTick:)];
+    [_dropLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    NSTimeInterval total = _cfg.wordmarkFlyDuration + _cfg.capsuleMorphDuration + 0.3;
+    NSInteger token = _teardownToken;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(total * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || token != self->_teardownToken) { return; }
+        [self stopDropProbe];
+    });
+}
+
+- (void)dropFrameTick:(CADisplayLink *)link {
+    NSTimeInterval t = link.timestamp;
+    if (_lastFrameTime > 0) {
+        NSTimeInterval gap = t - _lastFrameTime;
+        if (gap > _cfg.clnDropFrameInterval) {
+            _dropFrames += 1;
+            [self refreshDiag];
+        }
+    }
+    _lastFrameTime = t;
+}
+
+- (void)stopDropProbe {
+    _dropCounting = NO;
+    [_dropLink invalidate];
+    _dropLink = nil;
+    [self refreshDiag];
+}
+
+#pragma mark - 点击启动
+
+- (void)capsuleTouchDown {
+    if (_phase != CLNPhaseVideo) { return; }
+    [_lightHaptic impactOccurred];
+    [self setPressed:YES];
+}
+
+- (void)capsuleTouchUp {
+    if (_phase != CLNPhaseVideo) { return; }
+    [self setPressed:NO];
+}
+
+- (void)setPressed:(BOOL)pressed {
+    // 按压态只缩视觉 transform；命中区由 pointInside 外扩 16pt 保住，缩放不缩小热区。
+    CGFloat scale = pressed ? _cfg.clnPressScale : 1.0;
+    [UIView animateWithDuration:_cfg.clnPressDuration delay:0
+         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
+        self->_capsule.transform = CGAffineTransformMakeScale(scale, scale);
+    } completion:nil];
+}
+
+#pragma mark - 兜底放行与命中判定
+
+/// 视频页停留超阈值后，把兜底手势打开：此时点屏幕任意位置都算「启动游戏」，
+/// 保证胶囊万一没点中也绝不会卡死在启动页。
+- (void)armFallbackTap {
+    _fallbackArmed = NO;
+    NSInteger token = ++_teardownToken;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(_cfg.videoFallbackTapDelay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        typeof(self) self = weakSelf;
+        if (!self || token != self->_teardownToken) { return; }
+        if (self->_phase != CLNPhaseVideo) { return; }
+        self->_fallbackArmed = YES;
+        CLNLog(@"兜底已武装：任意位置点击放行（%.1fs）", self->_cfg.videoFallbackTapDelay);
+    });
+}
+
+- (void)fallbackTapped {
+    if (_phase != CLNPhaseVideo || !_fallbackArmed) { return; }
+    _exitReason = @"兜底";
+    [self refreshDiag];
+    [self capsuleTapped];
+}
+
+/// 全屏兜底控件第二通道：记录命中类名，守卫仍走 fallbackTapped（相位/兜底武装）。
+- (void)fallbackControlTapped {
+    _lastHitClass = NSStringFromClass([UIControl class]);
+    [self refreshDiag];
+    [self fallbackTapped];
+}
+
+/// 窗口级兜底 tap 入口（presenter 调用）：相位/兜底守卫在 fallbackTapped 内。
+- (void)handleFallbackTap {
+    [self fallbackTapped];
+}
+
+/// 窗口命中判定：只在视频页、且点中胶囊外扩热区（或兜底已解除拦截）时收触控；
+/// 其余位置返回 NO，窗口 hitTest 返回 nil，触控穿透到下层游戏窗口。
+- (BOOL)clnShouldHandleTouchAtPoint:(CGPoint)point {
+    if (_phase != CLNPhaseVideo) { return NO; }
+    if (_fallbackArmed) { return YES; }
+    CGRect hot = CGRectInset(_capsule.frame, -16.0, -16.0);
+    BOOL inside = CGRectContainsPoint(hot, point);
+    return inside;
+}
+
+/// 拆窗口前的清理：停播放器、断兜底手势/动画/挂起闭包；不触发 onFinish。
+- (void)clnPrepareTeardown {
+    _teardownToken += 1;
+    _fallbackArmed = NO;
+    [self stopDropProbe];
+    if (_assemblyMask) { _wordmarkBig.layer.mask = nil; _assemblyMask = nil; }
+    [_haloLayer removeAnimationForKey:@"breathing"];
+    [self stopLoadingBreath];
+    [_videoView stop];
+    [self refreshDiag];
+}
+
+- (void)capsuleTapped {
+    CLNSafeRun(@"capsuleTapped", ^{ [self capsuleTappedUnsafe]; });
+}
+
+- (void)capsuleTappedUnsafe {
+    if (_phase != CLNPhaseVideo) { return; }
+    CLNLog(@"点击启动游戏");
+    _exitReason = @"按钮";
+    [self refreshDiag];
+    _phase = CLNPhaseRevealing;
+    _capsule.userInteractionEnabled = NO;
+    [self stopDropProbe];
+    [_softHaptic impactOccurred];
+    [_haloLayer removeAnimationForKey:@"breathing"];
+
+    // 阶段 3 五拍：触点涟漪 + 全屏 flash（与按压同时触发）
+    [self runRippleAtPoint:CGPointMake(CGRectGetMidX(_capsule.frame), CGRectGetMidY(_capsule.frame))];
+    [self runFlash];
+
+    // 1.10s 角标缩成一点淡出（400ms）；用 dispatch_after 触发，不挂在铺开动画 completion 上
+    NSInteger shrinkToken = _teardownToken;
+    __weak typeof(self) shrinkWeak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.10 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(shrinkWeak) self = shrinkWeak;
+        if (!self || shrinkToken != self->_teardownToken) { return; }
+        [self shrinkCornerMark];
+    });
+
+    __weak typeof(self) weakSelf = self;
+    [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        self->_titleLabel.alpha = 0;
+        self->_welcomeLabel.alpha = 0;
+        self->_haloLayer.opacity = 0;
+    } completion:nil];
+
+    // 铺开后的玻璃比屏幕大一圈，圆角落在屏幕外
+    CGRect full = CGRectInset(self.view.bounds, -60, -60);
+    CGSize visual = _capsule.bounds.size;
+    CGFloat visualRadius = _capsule.cornerRadius;
+
+    // 先原子地换成「全屏 bounds + 反向缩放」，视觉上和原来一模一样。
+    // 之后整段动画只改 transform：UIVisualEffectView 只模糊这一次，
+    // 不会像之前那样每帧都重做一遍全屏高斯模糊（那才是卡成一帧一帧的原因）。
+    [_capsule beginMorph];
+    [_capsule adoptFullBounds:full keepingVisual:visual visualRadius:visualRadius];
+    _capsule.glassStrength = 1;
+    _capsule.tintAlpha = 0.10;
+
+    // 铺开：时长走配置（0.8~1.2s），先快后慢；UIView 暴露曲线中 CurveEaseOut 最接近 easeOutQuint
+    [UIView animateWithDuration:_cfg.revealExpandDuration delay:_cfg.transitionOverlap
+         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        self->_capsule.transform = CGAffineTransformIdentity;
+        self->_capsule.cornerRadius = 44;
+    } completion:^(BOOL finished) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        [self->_capsule endMorph];
+        // 铺开完成后叠一道从左到右的淡白扫光，扫完再退场到游戏
+        [self runRevealSweepWithCompletion:^{
+            if (self->_cfg.revealCollapseToLine) {
+                [self collapseToLine];
+            } else {
+                [UIView animateWithDuration:self->_cfg.revealFadeDuration delay:self->_cfg.revealHold
+                                    options:UIViewAnimationOptionCurveEaseInOut animations:^{
+                    self.view.alpha = 0;
+                } completion:^(BOOL done) {
+                    [self finish];
+                }];
+            }
+        }];
+    }];
+}
+
+/// 阶段 3：触点涟漪——一圈极淡白环从触点扩散到屏宽，opacity 0.22→0，easeOutCubic。
+- (void)runRippleAtPoint:(CGPoint)point {
+    if (!_rippleView) {
+        _rippleView = [[UIView alloc] initWithFrame:self.view.bounds];
+        _rippleView.userInteractionEnabled = NO;
+        _rippleView.backgroundColor = UIColor.clearColor;
+        [self.view addSubview:_rippleView];
+    }
+    _rippleView.hidden = NO;
+
+    CGRect bounds = self.view.bounds;
+    CGFloat maxR = MAX(bounds.size.width, bounds.size.height);
+    CAShapeLayer *ring = [CAShapeLayer layer];
+    ring.fillColor = nil;
+    ring.strokeColor = [_cfg.clnWarmWhite colorWithAlphaComponent:_cfg.clnRipplePeakAlpha].CGColor;
+    ring.lineWidth = 1.5;
+    UIBezierPath *path = [UIBezierPath bezierPathWithArcCenter:point radius:maxR
+                                                   startAngle:0 endAngle:(M_PI * 2) clockwise:YES];
+    ring.path = path.CGPath;
+    ring.transform = CATransform3DMakeScale(0.02, 0.02, 1);
+    [_rippleView.layer addSublayer:ring];
+
+    CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    scale.fromValue = @0.02;
+    scale.toValue = @1.0;
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @(_cfg.clnRipplePeakAlpha);
+    fade.toValue = @0;
+
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[scale, fade];
+    group.duration = _cfg.clnRippleDuration;
+    group.fillMode = kCAFillModeForwards;
+    group.removedOnCompletion = NO;
+    group.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.333 :1.0 :0.68 :1.0];
+
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{ [ring removeFromSuperlayer]; }];
+    [ring addAnimation:group forKey:@"clnRipple"];
+    [CATransaction commit];
+}
+
+/// 阶段 3：全屏 flash——亮度 +clnFlashBrightness，clnFlashDuration 秒内回 0；只一层。
+- (void)runFlash {
+    if (!_flashView) {
+        _flashView = [[UIView alloc] initWithFrame:self.view.bounds];
+        _flashView.userInteractionEnabled = NO;
+        _flashView.backgroundColor = _cfg.clnWarmWhite;
+        _flashView.alpha = 0;
+        [self.view addSubview:_flashView];
+    }
+    _flashView.alpha = _cfg.clnFlashBrightness;
+    [UIView animateWithDuration:_cfg.clnFlashDuration delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self->_flashView.alpha = 0;
+    } completion:nil];
+}
+
+/// 铺开后的全屏淡白扫光：单次左→右横扫，峰值透明度受配置钳制（≤0.18）。
+/// 仅图层动画，热路径不分配对象。
+- (void)runRevealSweepWithCompletion:(void (^_Nullable)(void))completion {
+    if (!_cfg.revealSweepEnabled) { if (completion) { completion(); } return; }
+
+    if (!_sweepView) {
+        _sweepView = [[UIView alloc] initWithFrame:self.view.bounds];
+        _sweepView.userInteractionEnabled = NO;
+        _sweepView.backgroundColor = UIColor.clearColor;
+        CAGradientLayer *band = [CAGradientLayer layer];
+        band.startPoint = CGPointMake(0, 0.5);
+        band.endPoint = CGPointMake(1, 0.5);
+        CGFloat peak = _cfg.revealSweepPeakAlpha;
+        band.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:peak].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
+        ];
+        band.locations = @[@0, @0.5, @1];
+        [_sweepView.layer addSublayer:band];
+        [self.view addSubview:_sweepView];
+    }
+
+    CGRect bounds = self.view.bounds;
+    _sweepView.frame = bounds;
+    CAGradientLayer *band = (CAGradientLayer *)_sweepView.layer.sublayers.firstObject;
+    CGFloat bandWidth = bounds.size.width * 0.4;
+    band.frame = CGRectMake(-bandWidth, 0, bandWidth, bounds.size.height);
+    band.opacity = 0;
+
+    CABasicAnimation *move = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+    move.fromValue = @0;
+    move.toValue = @(bounds.size.width + bandWidth);
+    move.duration = MAX(_cfg.revealSweepDuration, 0.3);
+    move.beginTime = CACurrentMediaTime() + _cfg.revealSweepDelay;
+    move.fillMode = kCAFillModeBackwards;
+    // easeOutQuint 控制点 (0.22, 1, 0.36, 1)
+    move.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+
+    [CATransaction begin];
+    [CATransaction setCompletionBlock:^{
+        self->_sweepView.hidden = YES;
+        if (completion) { completion(); }
+    }];
+    band.opacity = 1;
+    [band addAnimation:move forKey:@"clnSweep"];
+    [CATransaction commit];
+}
+
+/// 收场：玻璃铺满后，底下的画面换成原生登录页，玻璃再收回成加载条那条细线、拉长、淡出。
+/// 整块玻璃从头到尾变形五次：细条 → 胶囊 → 整屏 → 细条 → 消失。
+- (void)collapseToLine {
+    NSTimeInterval hold = _cfg.revealHold;
+    // UIView 默认 opaque，改成透明时必须一起关掉，否则可能渲染成黑屏而不是透出游戏画面
+    self.view.opaque = NO;
+    self.view.backgroundColor = UIColor.clearColor;
+
+    __weak typeof(self) weakSelf = self;
+    [UIView animateWithDuration:0.32 delay:hold options:UIViewAnimationOptionCurveEaseOut animations:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        self->_videoView.alpha = 0;
+        self->_backdropView.alpha = 0;
+        self->_midBlurView.alpha = 0;
+        self->_focusView.alpha = 0;
+        self->_wordmarkSmall.alpha = 0;
+        self->_sweepView.hidden = YES;
+    } completion:nil];
+
+    // 收回细线同样只动 transform，不换 bounds
+    CGRect bar = _frames.bar;
+    CGFloat barScale = MIN(bar.size.height / MAX(CGRectGetHeight(_capsule.bounds), 1.0),
+                           bar.size.width / MAX(CGRectGetWidth(_capsule.bounds), 1.0));
+    CGPoint barCenter = CGPointMake(CGRectGetMidX(bar), CGRectGetMidY(bar));
+    [_capsule beginMorph];
+    _capsule.glassStrength = 0.5;
+    _capsule.tintAlpha = 0;
+
+    [UIView animateWithDuration:_cfg.revealCollapseDuration delay:hold + 0.16
+         usingSpringWithDamping:0.86 initialSpringVelocity:0.3
+                        options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        self->_capsule.transform = CGAffineTransformMakeScale(barScale, barScale);
+        self->_capsule.center = barCenter;
+        // 细线的视觉圆角是高度的一半，除以 scale 补回来
+        self->_capsule.cornerRadius = (bar.size.height * 0.5) / MAX(barScale, 0.0001);
+    } completion:^(BOOL finished) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) { return; }
+        [UIView animateWithDuration:0.34 delay:0.04 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            self->_capsule.alpha = 0;
+            // 拉长 + 横向铺开，像被吸走
+            self->_capsule.transform = CGAffineTransformMakeScale(barScale * 1.45, barScale * 0.72);
+        } completion:^(BOOL done) {
+            [self finish];
+        }];
+    }];
+}
+
+/// 把失败原因显示在屏幕上，停 8 秒再收场，让用户能截图
+- (void)failWithMessage:(NSString *)message {
+    CLNLog(@"failWithMessage: %@", message);
+    for (UIView *sub in self.view.subviews) { [sub removeFromSuperview]; }
+    self.view.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1.0];
+
+    UILabel *label = [[UILabel alloc] initWithFrame:self.view.bounds];
+    label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    label.numberOfLines = 0;
+    label.textAlignment = NSTextAlignmentCenter;
+    label.textColor = [UIColor colorWithRed:1.0 green:0.45 blue:0.4 alpha:1.0];
+    label.font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular];
+    label.text = [NSString stringWithFormat:@"Calenor 启动页出错\n\n%@", message];
+    [self.view addSubview:label];
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf finish];
+    });
+}
+
+/// 统一退场出口：带原因落日志，幂等；重复调用安全。
+- (void)exitToGameWithReason:(NSString *)reason {
+    CLNLog(@"exitToGame：%@", reason ?: @"未标注路径");
+    [self finish];
+}
+
+- (void)finish {
+    if (_phase == CLNPhaseFinished) { return; }
+    CLNLog(@"finish");
+    _phase = CLNPhaseFinished;
+    self.isFinished = YES;
+    [self clnPrepareTeardown];
+    if (self.onFinish) { self.onFinish(); }
+}
+
+@end
