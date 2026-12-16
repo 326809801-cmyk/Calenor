@@ -3713,7 +3713,7 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
             c.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 10);
             c.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, -10);
             [c setImage:[UIImage systemImageNamed:capIcons[i]] forState:UIControlStateNormal];
-            c.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            c.titleLabel.font = CalenorWbSettingsMenuFont();
             [c setTitle:caps[i] forState:UIControlStateNormal];
             [c addTarget:self action:@selector(hudCatTapped:) forControlEvents:UIControlEventTouchUpInside];
             [_content addSubview:c];
