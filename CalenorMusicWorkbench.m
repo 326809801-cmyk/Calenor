@@ -474,7 +474,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R36·REVIEW";
+        fpLabel.text = @"R37·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -3689,56 +3689,42 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     if (self.hudSplitLayout) {
         // R26 A1/A2/A3/A4 旧双层卡结构；R27 L1/L6：外层/内层只作透明定位锚点（frame 与 R26 一致，位置一个像素不动），
         // 两张分类卡片的表面由各自按钮走 G1（applySettingsBlockStyle:），选中态仍由 layoutHudCatSelection 上色。
-        CGFloat topY = 14.0;
-        CGFloat pad = 12.0;
-        CGFloat cardR = 12.0;
-        CGFloat cardW = 154.0;
-        CGFloat nest = 6.0;
-
-        UIView *outer = [[UIView alloc] initWithFrame:CGRectMake(pad, topY, cardW, MAX(60.0, H - topY - pad))];
-        outer.autoresizingMask = UIViewAutoresizingFlexibleHeight;
-        outer.layer.cornerRadius = cardR;
-        outer.layer.cornerCurve = kCACornerCurveContinuous;
-        outer.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];
-        outer.layer.borderWidth = 0.5;
-        outer.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.07].CGColor;
-        [_content addSubview:outer];
-
-        UIView *inner = [[UIView alloc] initWithFrame:CGRectMake(nest, nest, cardW - nest * 2.0, MAX(20.0, outer.bounds.size.height - nest * 2.0))];
-        inner.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        inner.layer.cornerRadius = 8.0;
-        inner.layer.cornerCurve = kCACornerCurveContinuous;
-        inner.backgroundColor = [UIColor clearColor];
-        [outer addSubview:inner];
-
-        // 紧凑侧栏：两行扁平导航，无胶囊特效；
-        NSArray<NSString *> *caps = @[@"歌词", @"灵动岛"];
-        CGFloat rowH = 32.0;
-        CGFloat rowGap = 2.0;
-        CGFloat ly = nest - 2.0;
+        // R37：去掉音乐面板左侧导航栏；左侧直接放「歌词显示 / 灵动岛」两枚分类卡，
+        // 右侧设置内容铺满剩余宽度（不再窄条居中留大块空白）。
+        CGFloat topY = 16.0;
+        CGFloat pad = 14.0;
+        CGFloat cardW = 196.0;
+        CGFloat cardH = 60.0;
+        CGFloat cardGap = 10.0;
+        NSArray<NSString *> *caps = @[@"歌词显示", @"灵动岛"];
+        NSArray<NSString *> *capIcons = @[@"text.word.spacing", @"capsule"];
+        CGFloat ly = topY;
         for (NSUInteger i = 0; i < caps.count; i++) {
             UIButton *c = [UIButton buttonWithType:UIButtonTypeCustom];
             c.tag = 900 + (NSInteger)i;
-            c.frame = CGRectMake(nest, ly, inner.bounds.size.width - nest * 2.0, rowH);
-            c.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-            c.layer.cornerRadius = 7.0;
+            c.frame = CGRectMake(pad, ly, cardW, cardH);
+            c.layer.cornerRadius = 14.0;
             c.layer.cornerCurve = kCACornerCurveContinuous;
             c.layer.masksToBounds = YES;
+            c.layer.borderWidth = 0.5;
+            c.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
             c.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-            c.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 0);
-            c.titleLabel.font = CalenorWbSettingsMenuFont();
-            c.titleLabel.adjustsFontForContentSizeCategory = _usesDangoLayout;
+            c.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 12);
+            c.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 10);
+            c.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, -10);
+            [c setImage:[UIImage systemImageNamed:capIcons[i]] forState:UIControlStateNormal];
+            c.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
             [c setTitle:caps[i] forState:UIControlStateNormal];
-            [c setTitleColor:CalenorTheme.labelColor forState:UIControlStateNormal];
             [c addTarget:self action:@selector(hudCatTapped:) forControlEvents:UIControlEventTouchUpInside];
-            [inner addSubview:c];
-            ly += rowH + rowGap;
+            [_content addSubview:c];
+            ly += cardH + cardGap;
         }
-        // —— 右侧：紧凑设置滚动区 ——
-        CGFloat rightX = pad + cardW + 10.0;
-        UIScrollView *right = [[UIScrollView alloc] initWithFrame:CGRectMake(rightX, topY, MAX(120.0, W - rightX - pad), H - topY - pad)];
+        // —— 右侧：设置滚动区，铺满整个剩余宽度 ——
+        CGFloat rightX = pad + cardW + 18.0;
+        UIScrollView *right = [[UIScrollView alloc] initWithFrame:CGRectMake(rightX, topY, MAX(160.0, W - rightX - pad), H - topY - pad)];
         right.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         right.showsVerticalScrollIndicator = YES;
+        right.alwaysBounceVertical = YES;
         if (_usesDangoLayout) {
             CGFloat bottomInset = _playerBar.hidden ? 24.0 : 112.0;
             right.contentInset = UIEdgeInsetsMake(0, 0, bottomInset, 0);
@@ -3843,9 +3829,10 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
         UIButton *c = (UIButton *)[_content viewWithTag:900 + i];
         if (![c isKindOfClass:[UIButton class]]) continue;
         BOOL sel = (self.hudCat == i);
-        // R26：选中态用 accentSoft 胶囊（与主页侧栏导航行一致），未选中完全透明；文字色随选中态切换。
-        c.backgroundColor = sel ? [[CalenorTheme shared] accentSoftColor] : [UIColor clearColor];
-        [c setTitleColor:sel ? [[CalenorTheme shared] accentColor] : CalenorTheme.secondaryLabelColor forState:UIControlStateNormal];
+        c.backgroundColor = sel ? [[CalenorTheme shared] accentSoftColor] : [UIColor colorWithWhite:1.0 alpha:0.55];
+        c.layer.borderColor = (sel ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:0.0 alpha:0.08]).CGColor;
+        [c setTitleColor:sel ? [[CalenorTheme shared] accentColor] : CalenorTheme.labelColor forState:UIControlStateNormal];
+        c.tintColor = sel ? [[CalenorTheme shared] accentColor] : CalenorTheme.secondaryLabelColor;
     }
 }
 

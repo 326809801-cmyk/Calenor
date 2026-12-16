@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-2-R36
+Version: 1.9.21-3-R37
 Architecture: iphoneos-arm64
-Description: Calenor R36 · 深度审查修复版（渲染调度/异步刷新/设置闪退/2D歌词/F-19追踪/诊断增强）
+Description: Calenor R37 · 深度审查修复版（渲染调度/异步刷新/设置闪退/2D歌词/F-19追踪/诊断增强）
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
