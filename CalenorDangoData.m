@@ -418,7 +418,9 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
         if (serial != self.searchSerial) return;
         NSMutableArray *out = [NSMutableArray array];
         NSArray *songs = nil;
-        if ([result isKindOfClass:[NSDictionary class]]) songs = [result[@"songs"] isKindOfClass:[NSArray class]] ? result[@"songs"] : nil;
+        // R34：searchSongs 已在 keyPath=songs 解开并回调 NSArray；旧代码只认 NSDictionary → 搜索结果永远为空。
+        if ([result isKindOfClass:[NSArray class]]) songs = (NSArray *)result;
+        else if ([result isKindOfClass:[NSDictionary class]]) songs = [result[@"songs"] isKindOfClass:[NSArray class]] ? result[@"songs"] : nil;
         if (!error && songs) for (NSDictionary *d in songs) { DgTrack *t = [DgTrack fromSongDict:d]; if (t) [out addObject:t]; }
         self.searchResults = error ? @[] : out;
         self.searchError = error ? DgI18nText(@"Source unavailable. Please retry.") : @"";
@@ -782,7 +784,9 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
 - (void)refreshProfile { [[CalenorMusicAuth shared] refreshAccountInfo:^(BOOL ok) {}]; }
 - (void)openLoginFromView:(UIView *)view {
     [[CalenorMusicAuth shared] presentLoginOnWindow:view.window completion:^(BOOL success) {
-        if (success) [[DgLibrary shared] refreshAll];
+        if (!success) return;
+        // R34：登录后先刷新账号信息（accountId 等），再刷新歌单/喜欢。
+        [[CalenorMusicAuth shared] refreshAccountInfo:^(BOOL ok) { (void)ok; [[DgLibrary shared] refreshAll]; }];
     }];
 }
 @end

@@ -39,7 +39,9 @@ static UIWindow *DgActiveKeyWindow(void) {
 static void DgBridgeLogin(void) {
     UIWindow *w = DgActiveKeyWindow();
     [[CalenorMusicAuth shared] presentLoginOnWindow:w completion:^(BOOL success) {
-        if (success) { [CalenorUISfx play:CalenorSfxSuccess]; [[DgLibrary shared] refreshAll]; } // A.4：登录成功 Success
+        if (success) { [CalenorUISfx play:CalenorSfxSuccess];
+            [[CalenorMusicAuth shared] refreshAccountInfo:^(BOOL ok) { (void)ok; [[DgLibrary shared] refreshAll]; }];
+        } // A.4：登录成功 Success
     }];
 }
 
@@ -327,7 +329,7 @@ static NSString *DgMusicSourceLabel(DgMusicSource s) { // MusicSource.label（Mu
     if (state == DgLoginSuccess) {
         _visible = NO;
         // [DIFF D-QR] 源码 NativeLogin.cancel()/NeteaseLogin.cancel()；无后端空转
-        [[DgLibrary shared] refreshAll]; // Library.refreshAll()（Library.kt 等价 DgLibrary.refreshAll）
+        [[CalenorMusicAuth shared] refreshAccountInfo:^(BOOL ok) { (void)ok; [[DgLibrary shared] refreshAll]; }];
         return;
     }
 

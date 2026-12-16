@@ -919,6 +919,14 @@ static NSString *CalenorVinylQualityFromConfig(void) {
             self->_lastInfoArtist = nil;
             self->_lastLyricTrackId = 0;
             self->_lastLyricLines = nil;
+            // R34：清空 refreshAll 脏检查缓存，避免暂停中重开弹窗命中早退 → 封面/歌词空白。
+            self->_lastRTrackId = -1;
+            self->_lastRState = -1;
+            self->_lastRIndex = -1;
+            self->_lastRLines = nil;
+            self->_lastRCover = nil;
+            self->_lastRTime = -1.0;
+            self->_lastRDuration = 0.0;
         };
         if (r10 && ![CalenorTheme shared].musicAnimationsEnabled) {
             finishDismiss(); // 音乐动画关闭：完全跳过窗口关闭动画路径

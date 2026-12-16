@@ -445,7 +445,7 @@ static void OutlineRefreshConfigLocked(void) {
     }
 
     // 全链路自诊断浮层开关（轮廓可见性确认前默认开；确认后可在配置置 outline_diag_overlay=NO 关闭）。
-    sDiagOverlay = [cfg boolForKey:@"outline_diag_overlay" default:YES];
+    sDiagOverlay = [cfg boolForKey:@"outline_diag_overlay" default:NO];
 
     // 纯 C 缓存：thunk/热路径直接读取，无需在渲染线程加锁。
     CGFloat rr, gg, bb;
@@ -462,7 +462,12 @@ static void OutlineRefreshConfigLocked(void) {
         return;
     }
     // 已启用：vtable 槽 hook 作为旁路诊断保留；8B 自绘覆盖层为主路线启动。
-    OutlineInstallLocked();
+    if (!sHookReady) {
+        OutlineInstallLocked();
+    } else {
+        sActiveRoute = @"self_overlay+vtable_bypass";
+        sFailReason = @"已适配（8B 自绘覆盖层主路线；WireframeQueue 槽 hook 旁路）";
+    }
     OutlineOverlayStart();
 }
 
@@ -729,9 +734,12 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
     diagFrameCount++;
     diagDrawCalls = 0;
 
-    // ① 中心测试框始终绘制（验证覆盖层与图层管线本身是否上屏）。
-    [self drawTestBox:viewport];
-    diagDrawCalls++;
+    // ① 中心测试框只在诊断模式下绘制（默认关，避免常驻粉色框）。
+    if (sDiagOverlay) {
+        [self drawTestBox:viewport];
+        diagDrawCalls++;
+    }
+    self.testLayer.hidden = !sDiagOverlay;
 
     CalenorWLCamera camera;
     uintptr_t world = 0, client = 0;
@@ -974,7 +982,8 @@ void CalenorSelectionOutlineInstall(void) {
     dispatch_once(&once, ^{
         sLock = [[NSRecursiveLock alloc] init];
         @synchronized(sLock) {
-            OutlineInstallLocked();
+            // R34：冷启动读取已保存配置并恢复覆盖层（旧代码只安装 hook，不读配置/不启动覆盖层）。
+            OutlineRefreshConfigLocked();
         }
         sInstalled = YES;
     });

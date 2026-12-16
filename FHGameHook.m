@@ -830,7 +830,7 @@ static volatile long long gOmniTicks    = 0;
 // A 包（默认 FH19_SNAP_DEFAULT=0）：命中兜底禁用（设计上从不接 C 通道）+ 坐标 snap 默认关，纯原版追击。
 // 需开 snap 时编译加 -DFH19_SNAP_DEFAULT=1；状态卡按实际宏打印变体标签。
 #ifndef FH19_SNAP_DEFAULT
-#define FH19_SNAP_DEFAULT    0
+#define FH19_SNAP_DEFAULT    1  // R34：追踪吸附打开时启用位置 snap 路线（旧默认 0 使开关无实际效果）
 #endif
 enum {
     FH19_IDLE    = 0,   // 无目标
@@ -1834,7 +1834,8 @@ static void FHF19Update(void *hookThis) {
     gF19HookPosOk = FHReadHookPos(hook, gF19HookPos);
     int hookWorld = gF19HookPosOk && FH19CoordValidWorld(gF19HookPos);
     int tgtWorld  = FH19CoordValidWorld(gF19TargetCenter);
-    if (gF19Dist2 < 0.0f || !tgtWorld || !hookWorld) {
+    // R34：检查本帧目标距离 srcDist2；旧代码读上一帧/重置后的 gF19Dist2(-1) → 每竿必熔断、追踪吸附永不生效。
+    if (srcDist2 < 0.0f || !tgtWorld || !hookWorld) {
         gF19SrcRangeFail++;
         gF19WriteSkipBadCoord++;
         FHF19BreakerOnFault();
@@ -2087,6 +2088,8 @@ static void *FHSlot91HookImpl(void *this, uint64_t rawLR, uint64_t entrySp, uint
         int re = FHSafeReadU64(entrySp + 0x20ULL, &end);
         gP3LastBeginRaw = rb ? begin : 0;
         gP3LastEndRaw   = re ? end : 0;
+        // R34：F-18 最近目标必须用本帧钩子坐标（旧代码只首帧采样，钩子飞走后距离全错）。
+        gF12HookPosOk = FHReadHookPos((uint64_t)(uintptr_t)this, gF12HookPos);
         if (rb && re &&
             end >= begin && (end - begin) % 8ULL == 0 &&
             end - begin <= 0x100000ULL) {

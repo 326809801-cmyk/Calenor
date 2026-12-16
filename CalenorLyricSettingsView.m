@@ -424,7 +424,10 @@ typedef void (^CalenorLyricValueChange)(float value);
 }
 
 - (void)cameraChanged:(__unused NSNotification *)notification {
-    _cameraStatus.text = CalenorGameCameraStatusText();
+    // R34：相机状态通知可能来自后台采样线程，UI 更新统一回主线程。
+    __weak typeof(self) wself = self;
+    void (^apply)(void) = ^{ __strong typeof(wself) self = wself; if (!self) return; self->_cameraStatus.text = CalenorGameCameraStatusText(); };
+    if ([NSThread isMainThread]) apply(); else dispatch_async(dispatch_get_main_queue(), apply);
 }
 
 - (BOOL)matches:(NSString *)keywords {

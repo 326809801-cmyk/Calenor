@@ -86,6 +86,8 @@ BOOL CalenorChatLyricsGlowEnabled(void) { return NO; }
     [self detachFromHost]; // r7：从共享承载窗摘除；空载时承载窗自动 hidden
     _box = nil; _prevLabel = nil; _curLabel = nil; _nextLabel = nil;
     _lastLyricIndex = -2;
+    _lastPrev = nil; _lastCur = nil; _lastNext = nil;
+    [_attrCache removeAllObjects];
     _suppressedByMenu = NO;
     // [审查修复] 拆卸时一并清掉游戏优先档标记；否则下次 setEnabled:YES 会绕过该档直接重新挂载。
     _gamePriority = NO;
@@ -110,6 +112,8 @@ BOOL CalenorChatLyricsGlowEnabled(void) { return NO; }
     [_box addSubview:_curLabel];
     [_box addSubview:_nextLabel];
     _lastLyricIndex = -2;
+    _lastPrev = nil; _lastCur = nil; _lastNext = nil;
+    [_attrCache removeAllObjects];
     if (!_suppressedByMenu) [self attachToHost];
     else [self reloadAppearance];
 }
