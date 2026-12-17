@@ -126,6 +126,50 @@ void CalenorPerfNoteGlassCooldown(void);                  // 玻璃冷却命中�
 void CalenorPerfNoteGlassGiveup(void);                    // 玻璃 giveup 终态计数
 void CalenorPerfNoteGlassHealthFail(void);                // 玻璃健康检查失败计数
 
+// ===== R66：液态玻璃深度账单 + 面板/控制台区域开销 + 面板内帧率 =====
+// 目标：不只看到「glass 慢」，还要看到慢在哪一相（创建/赋值/蒙版层/阴影/静态收尾/健康检查/同步）、
+// 哪一类材质（主面板/侧栏/选中/底栏/设置块/音乐槽/启动页）以及原生折射面积。
+typedef NS_ENUM(NSInteger, CalenorGlassPhase) {
+    CalenorGlassPhaseSignature = 0,   // 签名计算/比对
+    CalenorGlassPhaseEffectLookup,    // 取原生/回退 UIVisualEffect（含缓存命中）
+    CalenorGlassPhaseEffectAssign,    // fx.effect = ...
+    CalenorGlassPhaseLayers,          // 圆角/veil/顶高光/描边写入
+    CalenorGlassPhaseChrome,          // refreshChrome 总耗时（阴影/高光/路径）
+    CalenorGlassPhaseLiquidFinish,    // 静态液态收尾层（gloss/内阴影/specular 边）
+    CalenorGlassPhaseHealth,          // 健康挂载检查
+    CalenorGlassPhaseOffPath,         // 玻璃关闭实底路径
+    CalenorGlassPhaseDangoSync,       // 音乐面板槽位同步（syncGlass）
+    CalenorGlassPhaseLaunchCreate,    // 启动页 CLNGlassView/TextView 创建
+    CalenorGlassPhaseCount
+};
+typedef NS_ENUM(NSInteger, CalenorGlassSurfaceKind) {
+    CalenorGlassNative = 0,           // 原生 UIGlassEffect Clear
+    CalenorGlassBlurFallback = 1,     // UIBlurEffect 回退
+    CalenorGlassOff = 2               // 无实时模糊/关闭
+};
+// material: 0 Standard / 1 Sidebar / 2 Selection / 3 Bar / 4 SettingsBlock / 5 DangoSlot / 6 Launch / 7 Other
+void CalenorPerfGlassRecord(int phase, int material, int kind, double ms, double w, double h);
+void CalenorPerfGlassSurface(int material, int kind, double areaPt2, int layers);
+
+typedef NS_ENUM(NSInteger, CalenorPerfArea) {
+    CalenorPerfAreaConsolePage = 0,   // 主页控制台：单页构建 rebuildPage/buildPage
+    CalenorPerfAreaConsoleChrome,     // 主页控制台：nav/标题/chrome 重建
+    CalenorPerfAreaConsoleSync,       // 主页控制台：syncFromConfig/整页重建
+    CalenorPerfAreaMenuShow,          // 控制台面板 show/卡片/视觉恢复
+    CalenorPerfAreaMenuCard,          // 面板卡片 frame/chrome 重排
+    CalenorPerfAreaMenuVisual,        // 面板玻璃/背景视觉恢复
+    CalenorPerfAreaMusicShow,         // 音乐面板 show/tab 切换总耗时
+    CalenorPerfAreaMusicTab,          // 音乐面板单页构建
+    CalenorPerfAreaDangoGlassSync,    // 音乐面板槽位同步（与玻璃阶段互补）
+    CalenorPerfAreaHUDOverlay,        // HUD 设置浮层开/关/构建
+    CalenorPerfAreaLaunchReveal,      // 启动页点击铺开/退场段
+    CalenorPerfAreaCount
+};
+void CalenorPerfAreaRecord(int area, const char *label, double ms);
+// 面板可见性：用于分离「游戏内」与「面板打开期间」的 FPS/掉帧/最大帧
+void CalenorPerfPanelVisible(int area, BOOL visible);
+
+
 // R34 交互→重绘黑匣子：抓“点了选项但没触发重绘/首帧延迟大”的漏刷问题。
 void CalenorPerfUiAction(const char *name, int linkPaused, int sigChanged);
 void CalenorPerfUiPaintNow(int forced);

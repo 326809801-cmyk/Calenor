@@ -134,6 +134,7 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         // 会把“显示中”的面板反复拆掉重建，是主线程 HANG 的第二个入口。
         if ([CalenorMenuPanel isShowing]) return;
         CFTimeInterval yxShowT0 = CACurrentMediaTime(); // r7
+        CalenorPerfPanelVisible(CalenorPerfAreaMenuShow, YES);
         CalenorPerfScopeEnter(CalenorPerfModulePanel, "menuPanel.show");
         [CalenorUISfx play:CalenorSfxOpen]; // r6：面板开合音效（开关关闭/性能模式时内部静默）
         // R27 追加1：面板背后背景轻模糊。开关默认关，关掉时这一句内部直接 return（零开销）。
@@ -175,6 +176,7 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         CalenorNeuterWindowGates(p.window); // v1.9.2.1：makeKey 后系统可能补挂穿越手势，再清一次
         [CalenorPerfLog markSlow:"MenuPanel.show.commit" from:yxKeyT0]; // r16：上屏 + 系统手势清理
         [CalenorPerfLog markSlow:"MenuPanel.show" from:yxShowT0]; // r7：>1ms 记入性能日志
+        CalenorPerfAreaRecord(CalenorPerfAreaMenuShow, "menuShow", (CACurrentMediaTime() - yxShowT0) * 1000.0);
         CalenorPerfScopeExit(CalenorPerfModulePanel, "menuPanel.show");
         // r16：整页重建（音乐页上千控件）从"上屏关键路径"挪到上屏后的下一轮 runloop。
         // 面板复用、旧页仍在卡片里，用户看到的只是配置态晚一帧刷新；换来打开瞬间不再叠加一次页面重建。
@@ -200,6 +202,7 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         // 此时旧逻辑直接 return 会把"解除屏蔽"整段一起跳过 → 岛/歌词/连点器永久停在 suppressed。
         // 故短路分支必须仍然执行只做状态复位的那部分收尾。
         if (![CalenorMenuPanel isShowing]) {
+            CalenorPerfPanelVisible(CalenorPerfAreaMenuShow, NO);
             [[CalenorChatLyricsManager shared] setSuppressedByMenu:NO];
             [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
             [[CalenorLyricMode shared] setSuppressedByMenu:NO];
@@ -218,6 +221,8 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         [[CalenorFPSHUDManager shared] endEditing];
         [[CalenorCPSHUDManager shared] endEditing];
         [p.window setHidden:YES];
+        CalenorPerfPanelVisible(CalenorPerfAreaMenuShow, NO);
+        CalenorPerfAreaRecord(CalenorPerfAreaMenuShow, "menuDismiss", (CACurrentMediaTime() - yxDismissT0) * 1000.0);
         CalenorPerfScopeExit(CalenorPerfModulePanel, "menuPanel.dismiss");
         [CalenorPerfLog markSlow:"MenuPanel.dismiss.hide" from:yxDismissT0];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -599,6 +604,7 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
 }
 
 - (void)applyCardFrame:(CGRect)f {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     f = [self clampedCardFrame:f];
     _frameApplied = YES; // r7
     _card.frame = f;
@@ -621,6 +627,8 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
     [self stampVisuals]; // r16：同步视觉指纹，避免下次 show 因尺寸变化再白重挂一遍
     [[CalenorConsoleUI shared] relayoutForCard:_card contentTop:[self currentTitleBarHeight]];
     [self applyTitleBarMode];
+
+    CalenorPerfAreaRecord(CalenorPerfAreaMenuCard, "applyCardFrame", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 // R10：音乐工作台、黑胶页、HUD 设置页共用此唯一 frame 源；手机仍走原控制台规则。
@@ -866,6 +874,7 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
 // 关毛玻璃时 Theme 执行 [panel viewWithTag:0x6103 removeFromSuperview]，命中的正是背景图 →
 // 背景被顺手删掉，表现为“调完就消失 / 一会儿有一会儿没 / 黑胶有控制台没”。改用独立 tag。
 - (void)applyBackgroundVisual {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     if (!_card) return;
     NSString *bgPath = [[[CalenorConfig shared] configDir] stringByAppendingPathComponent:@"panel_bg.jpg"];
     BOOL bgOn = [[CalenorConfig shared] boolForKey:@"panel_bg_on" default:NO];
@@ -949,6 +958,7 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         _backgroundLoadingSignature = nil;
         bgImg.hidden = YES;
     }
+    CalenorPerfAreaRecord(CalenorPerfAreaMenuVisual, "applyBackgroundVisual", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 - (void)restorePanelVisuals {

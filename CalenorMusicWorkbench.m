@@ -456,7 +456,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R65·REVIEW";
+        fpLabel.text = @"R66·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -1309,6 +1309,7 @@ static NSString *const kCalenorWbNavTag = @"nav";
 }
 
 - (void)showTab:(CalenorWbTab)tab {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     CalenorPanelPerfActivityBegin(); // R32 PanelPerf3：切 tab 点击拉起采样窗口
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagSwitchTotal); // R32 PanelPerf3：切 tab 一次动作总耗时
     UIView *oldPage = nil;
@@ -1362,6 +1363,8 @@ static NSString *const kCalenorWbNavTag = @"nav";
     }
     _hasRenderedPage = YES;
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagSwitchTotal);
+
+    CalenorPerfAreaRecord(CalenorPerfAreaMusicShow, "showTab", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 // 空态/加载态/错误态统一小视图（诚实状态，不装死）
@@ -3688,6 +3691,7 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
 #pragma mark - HUD 设置（v1.7.0 图3 布局：左分类 / 右设置项 + 搜索 + 恢复默认；窄屏回退分类行→二级页）
 
 - (void)buildSettings {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     CGFloat W = _content.bounds.size.width;
     CGFloat H = _content.bounds.size.height;
     self.hudSplitLayout = W >= 560.0;
@@ -3831,6 +3835,8 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     [chip addSubview:t];
     [_content addSubview:chip];
     if (s.coverURL.length) CalenorWbLoadImage(cov, s.coverURL);
+
+    CalenorPerfAreaRecord(CalenorPerfAreaMusicTab, "buildSettings", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 - (void)hudCatTapped:(UIButton *)b {

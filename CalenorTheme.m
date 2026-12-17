@@ -650,6 +650,10 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
 
 - (void)applyGlassToPanel:(UIView *)panel material:(CalenorThemeMaterial)material {
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGlassApply);
+    CFAbsoluteTime glassT0 = CACurrentMediaTime();
+    const int glassMat = (int)material;
+    const double glassW = panel ? panel.bounds.size.width : 0.0;
+    const double glassH = panel ? panel.bounds.size.height : 0.0;
     if (!panel) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply); return; }
     [self registerGlassPanel:panel];
     NSNumber *prevMaterial = objc_getAssociatedObject(panel, &kCalenorPanelMaterialTagKey);
@@ -679,12 +683,23 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         if (layersOK) {
             if (nowApply - [self glassLastApplyAtForPanel:panel] < kGlassFrameDedupSec) {
                 atomic_fetch_add(&_glassRefreshSkippedCount, 1);
+                CalenorPerfGlassRecord(CalenorGlassPhaseSignature, glassMat,
+                    (self.useNativeLiquidGlassForMaterial ? CalenorGlassNative : CalenorGlassBlurFallback),
+                    (CACurrentMediaTime() - glassT0) * 1000.0, glassW, glassH);
                 CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
                 return;
             }
+            CFAbsoluteTime sigT = CACurrentMediaTime();
             sig = [self glassSignatureForPanel:panel material:material on:on pad:pad veil:veil];
+            CalenorPerfGlassRecord(CalenorGlassPhaseSignature, glassMat,
+                (self.useNativeLiquidGlassForMaterial ? CalenorGlassNative : CalenorGlassBlurFallback),
+                (CACurrentMediaTime() - sigT) * 1000.0, glassW, glassH);
             if ([lastSig isEqualToString:sig]) {
+                CFAbsoluteTime hT = CACurrentMediaTime();
                 BOOL healthy = readyAttached ? [self glassIsHealthy:panel on:on fx:fx] : YES;
+                CalenorPerfGlassRecord(CalenorGlassPhaseHealth, glassMat,
+                    (fx.effect ? CalenorGlassNative : CalenorGlassOff),
+                    (CACurrentMediaTime() - hT) * 1000.0, glassW, glassH);
                 if (healthy) {
                     atomic_fetch_add(&_glassRefreshSkippedCount, 1);
                     CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
@@ -693,7 +708,13 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
             }
         }
     }
-    if (!sig) sig = [self glassSignatureForPanel:panel material:material on:on pad:pad veil:veil];
+    if (!sig) {
+        CFAbsoluteTime sigT = CACurrentMediaTime();
+        sig = [self glassSignatureForPanel:panel material:material on:on pad:pad veil:veil];
+        CalenorPerfGlassRecord(CalenorGlassPhaseSignature, glassMat,
+            (self.useNativeLiquidGlassForMaterial ? CalenorGlassNative : CalenorGlassBlurFallback),
+            (CACurrentMediaTime() - sigT) * 1000.0, glassW, glassH);
+    }
 
     CalenorGlassLevel level = on ? CalenorGlassLevelStandard : CalenorGlassLevelOff;
     if (level == CalenorGlassLevelOff) {
@@ -733,6 +754,10 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         }
         [self refreshChromeForPanel:panel];
         [self markGlassPanelConfigured:panel sig:sig on:NO now:nowApply];
+        CalenorPerfGlassRecord(CalenorGlassPhaseOffPath, glassMat, CalenorGlassOff,
+            (CACurrentMediaTime() - glassT0) * 1000.0, glassW, glassH);
+        CalenorPerfGlassSurface(glassMat, CalenorGlassOff, glassW * glassH,
+            (int)(panel.layer.sublayers.count + 1));
         CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
         return;
     }
@@ -767,10 +792,19 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     NSInteger effectStyle = glassClass ? 10000 + nativeStyle : tp.style;
     NSNumber *appliedStyle = objc_getAssociatedObject(fx, &kCalenorAppliedGlassStyleKey);
     BOOL current = glassClass ? [fx.effect isKindOfClass:glassClass] : [fx.effect isKindOfClass:UIBlurEffect.class];
+    const int glassKind = glassClass ? CalenorGlassNative : CalenorGlassBlurFallback;
     if (transitioningOn || !current || !appliedStyle || appliedStyle.integerValue != effectStyle) {
-        fx.effect = [self backgroundGlassEffectForMaterial:material];
+        CFAbsoluteTime effectT = CACurrentMediaTime();
+        UIVisualEffect *newEffect = [self backgroundGlassEffectForMaterial:material];
+        CalenorPerfGlassRecord(CalenorGlassPhaseEffectLookup, glassMat, glassKind,
+            (CACurrentMediaTime() - effectT) * 1000.0, glassW, glassH);
+        CFAbsoluteTime assignT = CACurrentMediaTime();
+        fx.effect = newEffect;
+        CalenorPerfGlassRecord(CalenorGlassPhaseEffectAssign, glassMat, glassKind,
+            (CACurrentMediaTime() - assignT) * 1000.0, glassW, glassH);
         objc_setAssociatedObject(fx, &kCalenorAppliedGlassStyleKey, @(effectStyle), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    CFAbsoluteTime layersT = CACurrentMediaTime();
     if (fx.layer.cornerRadius != panel.layer.cornerRadius) fx.layer.cornerRadius = panel.layer.cornerRadius;
     CGFloat veilAlpha = veil;
     // R55：恢复上传版配比（设置块 ×0.55 薄蒙版，靠原生 UIGlassEffect 出液态感）。
@@ -814,13 +848,18 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     panel.layer.borderWidth = block ? kCalenorSettingsBlockBorderWidth : 0.5;
     panel.layer.borderColor = [UIColor colorWithWhite:1.0
                                               alpha:(block ? kCalenorBorderAlphaBlock : kCalenorBorderAlphaStandard)].CGColor;
+    CalenorPerfGlassRecord(CalenorGlassPhaseLayers, glassMat, glassKind,
+        (CACurrentMediaTime() - layersT) * 1000.0, glassW, glassH);
 
     [self refreshChromeForPanel:panel];
 
     // R47：配置完成即缓存签名；只有“已挂载且几何有效但层仍不完整”才计入健康失败（真正的异常）。
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGlassHealthy);
+    CFAbsoluteTime healthT = CACurrentMediaTime();
     BOOL layersOK = [self glassLayersConfiguredForPanel:panel on:on];
     BOOL mountedOK = layersOK && (!readyAttached || [self glassIsHealthy:panel on:on fx:fx]);
+    CalenorPerfGlassRecord(CalenorGlassPhaseHealth, glassMat, glassKind,
+        (CACurrentMediaTime() - healthT) * 1000.0, glassW, glassH);
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassHealthy);
     if (mountedOK) {
         [self markGlassPanelConfigured:panel sig:sig on:YES now:nowApply];
@@ -845,6 +884,10 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(panel, &kCalenorGlassPrevOnKey, @(on), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(panel, &kCalenorGlassLastApplyKey, @(nowApply), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    {
+        int lc = (int)((fx ? fx.contentView.layer.sublayers.count : 0) + panel.layer.sublayers.count + 1);
+        CalenorPerfGlassSurface(glassMat, glassKind, glassW * glassH, lc);
     }
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
 }
@@ -891,6 +934,9 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
 - (void)refreshChromeForPanel:(UIView *)panel {
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagChromeRefresh);
     if (!panel) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagChromeRefresh); return; }
+    CFAbsoluteTime chromeT0 = CACurrentMediaTime();
+    NSNumber *chromeMatNum = objc_getAssociatedObject(panel, &kCalenorPanelMaterialTagKey);
+    const int chromeMat = chromeMatNum ? chromeMatNum.intValue : 7;
     UIVisualEffectView *fx = CalenorPanelEffectView(panel);
     // -43 R16：阴影/层次按材质身份分档；不改面板尺寸/圆角。侧栏贴边、底栏悬浮、主面板标准悬浮。
     NSNumber *materialNum = objc_getAssociatedObject(panel, &kCalenorPanelMaterialTagKey);
@@ -907,7 +953,11 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
             || (material == CalenorThemeMaterialStandard || material == CalenorThemeMaterialSidebar
                 || material == CalenorThemeMaterialBar);
         if (wantFinish) {
+            CFAbsoluteTime finishT = CACurrentMediaTime();
             CalenorThemeApplyLiquidFinish(fx.contentView, panel.layer.cornerRadius);
+            CalenorPerfGlassRecord(CalenorGlassPhaseLiquidFinish, chromeMat,
+                [fx.effect isKindOfClass:UIBlurEffect.class] ? CalenorGlassBlurFallback : CalenorGlassNative,
+                (CACurrentMediaTime() - finishT) * 1000.0, panel.bounds.size.width, panel.bounds.size.height);
         } else {
             CalenorThemeRemoveLiquidFinish(fx.contentView);
         }
@@ -970,6 +1020,9 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         objc_setAssociatedObject(panel, &kCalenorShadowPathKey, path, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(panel, &kCalenorShadowRadiusKey, @(cr), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    CalenorPerfGlassRecord(CalenorGlassPhaseChrome, chromeMat,
+        (fx && [fx.effect isKindOfClass:UIBlurEffect.class]) ? CalenorGlassBlurFallback : CalenorGlassNative,
+        (CACurrentMediaTime() - chromeT0) * 1000.0, panel.bounds.size.width, panel.bounds.size.height);
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagChromeRefresh);
 }
 

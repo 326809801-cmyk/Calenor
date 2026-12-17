@@ -1,4 +1,5 @@
 #import "CLNLaunchController.h"
+#import "CalenorPerfLog.h"
 #import "CalenorIslandHUD.h"
 #import "CalenorConfig.h"
 #import "CLNConfig.h"
@@ -2145,6 +2146,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 }
 
 - (void)capsuleTappedUnsafe {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     if (_phase != CLNPhaseVideo) { return; }
     CLNLog(@"点击启动游戏");
     _exitReason = @"按钮";
@@ -2251,6 +2253,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
             });
         }];
     }];
+
+    CalenorPerfAreaRecord(CalenorPerfAreaLaunchReveal, "capsuleTapped", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 /// 阶段 3 高潮：中央玻璃字标重现——淡入、轻扫高光、再缓缓放大淡出，像一场小小的开幕。

@@ -122,6 +122,7 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
 }
 
 - (void)syncFromConfig {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     if (!_card) return;
     // r7：只有配置真的变过才重建当前页。
     // 旧实现每次面板 show 都无条件整页重建（音乐页 = 上千个控件的视图树），
@@ -129,9 +130,12 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
     NSUInteger ver = [CalenorConfig shared].configVersion;
     if (ver == _lastBuiltConfigVersion && _currentPage && _currentPage.superview) return;
     [self rebuildCurrentPageAnimated:NO];
+
+    CalenorPerfAreaRecord(CalenorPerfAreaConsoleSync, "syncFromConfig", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 - (void)rebuildChromeAnimated:(BOOL)animated {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
 #pragma unused(animated)
     if (!_card) return;
     // r7：页面视图在 chrome 重建中存活（先摘下再挂回新容器），只重建导航壳。
@@ -199,6 +203,7 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
     } else {
         [self rebuildCurrentPageAnimated:NO];
     }
+    CalenorPerfAreaRecord(CalenorPerfAreaConsoleChrome, "chrome", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 #pragma mark - 导航
@@ -322,6 +327,7 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
 }
 
 - (void)rebuildCurrentPageAnimated:(BOOL)animated {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     if (!_contentWrap) return;
     _lastBuiltConfigVersion = [CalenorConfig shared].configVersion; // r7：记录本次构建对应的配置版本
     UIView *old = _currentPage;
@@ -360,6 +366,8 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
         old.alpha = 1.0; old.transform = CGAffineTransformIdentity;
         [old removeFromSuperview];
     }
+
+    CalenorPerfAreaRecord(CalenorPerfAreaConsolePage, "rebuildPage", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 - (UIView *)buildPage:(NSInteger)idx {
@@ -2239,6 +2247,8 @@ static void CalenorPreopenWrite(NSString *line) {
 
 // -35 A25：侧栏设置→现有 HUD 设置（旧路径 CalenorLyricSettingsView）；卡片内隔离浮层承载，禁裸跳
 - (void)openMusicHudSettings {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
+    CalenorPerfPanelVisible(CalenorPerfAreaHUDOverlay, YES);
     // 复用原工作台的完整 HUD 设置（全局导航＋歌词/灵动岛子导航＋字体/预览），
     // 尺寸严格等于控制台 _card；Dango 暂时隐藏，避免全屏兄弟视图遮挡。
     UIView *host = _card;
@@ -2299,14 +2309,20 @@ static void CalenorPreopenWrite(NSString *line) {
         NSLog(@"[Calenor][HUD] open guarded: %@", e);
         if (dango) dango.hidden = NO;
     }
+
+    CalenorPerfAreaRecord(CalenorPerfAreaHUDOverlay, "openHudSettings", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 - (void)closeMusicHudSettings {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
+    CalenorPerfPanelVisible(CalenorPerfAreaHUDOverlay, NO);
     [s_hudOverlay removeFromSuperview];
     s_hudOverlay = nil;
     s_hudOverlayStrong = nil;
     s_musicAnchor.dangoView.hidden = NO;
     s_ovPresent = NO;
     s_ovClearedOnExit = YES;
+
+    CalenorPerfAreaRecord(CalenorPerfAreaHUDOverlay, "closeHudSettings", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 // -35 B11：玻璃开关变化时重算 wrap 遮罩（不重建页面）
 // R25 修②：刷的对象改成 _chromeWrap（遮罩真正挂载的容器）。

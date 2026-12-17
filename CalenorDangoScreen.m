@@ -2596,6 +2596,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
 }
 // 玻璃槽 → 项目毛玻璃视图（重复调用安全；tint/圆角/阴影按源码参数）
 - (void)syncGlass:(UIView *)host slots:(NSArray<DgGlassSlot *> *)slots {
+    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     CGFloat scale = self.screen.ui.scale;
     if (!host) return; // R25：宿主为空直接返回（原实现会在 host.subviews 上崩溃）
     // R25 修「玻璃槽数量没有上限」：单遍正常只有 3~10 个槽；一旦某遍出现异常多的槽，
@@ -2750,6 +2751,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
             v.lastShadowKey = sk;
         }
     }
+
+    CalenorPerfAreaRecord(CalenorPerfAreaDangoGlassSync, "syncGlass", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 // R26 C1：把连续圆角（squircle）标记同步到面板自身与所有带圆角的子层。
 // 只改 cornerCurve，不动 cornerRadius / frame / 层级，避免影响 R25 已修好的玻璃槽与阴影。

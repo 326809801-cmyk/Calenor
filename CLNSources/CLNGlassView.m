@@ -1,4 +1,5 @@
 #import "CLNGlassView.h"
+#import "CalenorPerfLog.h"
 #import "CLNGlassBridge.h"
 
 /// R40：双路液态玻璃。
@@ -25,6 +26,7 @@
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
+    CFAbsoluteTime __clnGlassT0 = CACurrentMediaTime();
     if ((self = [super initWithFrame:frame])) {
         _glassStrength = 1.0;
         _tintAlpha = 0.0; // R57：不压黑罩，透出背景；液态感靠系统玻璃+高光/折射
@@ -112,6 +114,7 @@
         _rimGradientLayer.mask = _rimShapeLayer;
         [_contentView.layer addSublayer:_rimGradientLayer];
     }
+    CalenorPerfGlassRecord(CalenorGlassPhaseLaunchCreate, 6, CLNSystemGlassEnabled ? CalenorGlassNative : CalenorGlassBlurFallback, (CACurrentMediaTime() - __clnGlassT0) * 1000.0, frame.size.width, frame.size.height);
     return self;
 }
 

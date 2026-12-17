@@ -1,4 +1,5 @@
 #import "CLNGlassTextView.h"
+#import "CalenorPerfLog.h"
 #import "CLNGlassBridge.h"
 #import <CoreImage/CoreImage.h>
 
@@ -47,6 +48,7 @@ static const CGFloat CLNShadowPadding = 24;
 #pragma mark - 生命周期
 
 - (instancetype)initWithText:(NSString *)text font:(UIFont *)font {
+    CFAbsoluteTime __clnTxtT0 = CACurrentMediaTime();
     if ((self = [super initWithFrame:CGRectZero])) {
         _text = [text copy];
         _font = font;
@@ -104,6 +106,7 @@ static const CGFloat CLNShadowPadding = 24;
 
         _inkOrigin = [[self class] inkRectForText:_text font:_font].origin;
     }
+    CalenorPerfGlassRecord(CalenorGlassPhaseLaunchCreate, 6, CalenorGlassNative, (CACurrentMediaTime() - __clnTxtT0) * 1000.0, 0, 0);
     return self;
 }
 

@@ -20,6 +20,7 @@
 #import <unistd.h>
 #import <string.h>
 #import <stdio.h>
+#import <math.h>
 
 @interface CalenorPerfLog ()
 - (void)enqueueLine:(NSString *)line;
@@ -137,6 +138,34 @@ static volatile atomic_int gScrollNew, gScrollReuse;
 static volatile atomic_llong gScrollMaxFrameUs;
 static volatile atomic_int gCountFishhook, gCountOutline;
 static volatile atomic_int gCountGlassCooldown, gCountGlassGiveup, gCountGlassHealthFail;
+
+// ===== R66：玻璃深度账单 / 面板区域开销 / 面板内帧率 =====
+enum {
+    CalenorGlassMatCount = 8,
+    CalenorGlassTopCount = 12,
+    CalenorAreaTopCount = 12
+};
+struct CalenorGlassPhaseStat { uint64_t count; double sumMs; double maxMs; };
+static struct CalenorGlassPhaseStat gGlassPhase[CalenorGlassPhaseCount][CalenorGlassMatCount];
+struct CalenorGlassSurfaceStat { uint64_t count; double areaPt2; uint64_t layers; };
+static struct CalenorGlassSurfaceStat gGlassSurface[CalenorGlassMatCount][3];
+struct CalenorGlassTop { double ms; int phase; int mat; int kind; float w; float h; };
+static struct CalenorGlassTop gGlassTop[CalenorGlassTopCount];
+static int gGlassTopCount = 0;
+static uint64_t gGlassApplyTotal = 0;
+static uint64_t gGlassNativeCount = 0, gGlassBlurCount = 0, gGlassOffCount = 0;
+struct CalenorAreaStat { uint64_t count; double sumMs; double maxMs; };
+static struct CalenorAreaStat gAreaStat[CalenorPerfAreaCount];
+struct CalenorAreaTop { double ms; int area; char label[40]; };
+static struct CalenorAreaTop gAreaTop[CalenorAreaTopCount];
+static int gAreaTopCount = 0;
+static int gPanelOpenDepth = 0;
+static uint64_t gPanelOpens = 0;
+static double gPanelOpenSec = 0.0;
+static double gPanelOpenStart = 0.0;
+static uint64_t gPanelFramesWindow = 0, gPanelDropsWindow = 0;
+static double gPanelFrameSumWindow = 0.0, gPanelFrameMaxWindow = 0.0;
+
 static BOOL gRingDirty = NO;                            // 环形流水自上次落盘后是否有新事件
 static dispatch_source_t gLiveFlushTimer = NULL;
 
@@ -481,6 +510,12 @@ void CalenorPerfFrameMs(double ms) {
     int b = (ms < 8.3) ? 0 : (ms < 16.6) ? 1 : (ms < 33.0) ? 2 : (ms < 100.0) ? 3 : 4;
     gFrameBuckets[b]++;
     gFrameTotal++;
+    if (gPanelOpenDepth > 0) {
+        gPanelFramesWindow++;
+        gPanelFrameSumWindow += ms;
+        if (ms > gPanelFrameMaxWindow) gPanelFrameMaxWindow = ms;
+        if (ms > 16.6) gPanelDropsWindow++;
+    }
 }
 
 void CalenorPerfUiAction(const char *name, int linkPaused, int sigChanged) {
@@ -554,6 +589,99 @@ void CalenorPerfNoteOutline(void) { if (!gDiagAllOff && gPanelRecordOn) atomic_f
 void CalenorPerfNoteGlassCooldown(void) { if (!gDiagAllOff && gPanelRecordOn) atomic_fetch_add(&gCountGlassCooldown, 1); }
 void CalenorPerfNoteGlassGiveup(void) { if (!gDiagAllOff && gPanelRecordOn) atomic_fetch_add(&gCountGlassGiveup, 1); }
 void CalenorPerfNoteGlassHealthFail(void) { if (!gDiagAllOff && gPanelRecordOn) atomic_fetch_add(&gCountGlassHealthFail, 1); }
+
+// ---- R66 深度账单实现（主线程写、主线程读快照；关闭/全关时 early-return） ----
+static const char *CalenorGlassPhaseName(int ph) {
+    static const char *n[CalenorGlassPhaseCount] = {
+        "signature", "effectLookup", "effectAssign", "layers", "chrome",
+        "liquidFinish", "health", "offPath", "dangoSync", "launchCreate"
+    };
+    return (ph >= 0 && ph < CalenorGlassPhaseCount) ? n[ph] : "?";
+}
+static const char *CalenorGlassMatName(int m) {
+    static const char *n[CalenorGlassMatCount] = {
+        "Standard", "Sidebar", "Selection", "Bar", "SettingsBlock", "DangoSlot", "Launch", "Other"
+    };
+    return (m >= 0 && m < CalenorGlassMatCount) ? n[m] : "Other";
+}
+static const char *CalenorGlassKindName(int k) {
+    return k == CalenorGlassNative ? "nativeClear" : (k == CalenorGlassBlurFallback ? "blurFallback" : "off");
+}
+static const char *CalenorAreaName(int a) {
+    static const char *n[CalenorPerfAreaCount] = {
+        "consolePage", "consoleChrome", "consoleSync", "menuShow", "menuCard", "menuVisual",
+        "musicShow", "musicTab", "dangoGlassSync", "hudOverlay", "launchReveal"
+    };
+    return (a >= 0 && a < CalenorPerfAreaCount) ? n[a] : "?";
+}
+void CalenorPerfGlassRecord(int phase, int material, int kind, double ms, double w, double h) {
+    if (gDiagAllOff) return;
+    if (!gPanelRecordOn && !gCalenorPerfLogOn) return;
+    if (ms < 0 || !isfinite(ms)) ms = 0;
+    if (phase < 0 || phase >= CalenorGlassPhaseCount) phase = 0;
+    if (material < 0 || material >= CalenorGlassMatCount) material = CalenorGlassMatCount - 1;
+    if (kind < 0 || kind > 2) kind = 2;
+    struct CalenorGlassPhaseStat *st = &gGlassPhase[phase][material];
+    st->count++;
+    st->sumMs += ms;
+    if (ms > st->maxMs) st->maxMs = ms;
+    if (phase == CalenorGlassPhaseEffectAssign) gGlassApplyTotal++;
+    // 保留最慢的 12 条事件（同相/同材质/同尺寸聚合感不需要，直接列最慢）
+    if (gGlassTopCount < CalenorGlassTopCount || ms > gGlassTop[gGlassTopCount - 1].ms) {
+        int pos = (gGlassTopCount < CalenorGlassTopCount) ? gGlassTopCount++ : (CalenorGlassTopCount - 1);
+        gGlassTop[pos] = (struct CalenorGlassTop){ ms, phase, material, kind, (float)w, (float)h };
+        while (pos > 0 && gGlassTop[pos].ms > gGlassTop[pos - 1].ms) {
+            struct CalenorGlassTop tmp = gGlassTop[pos]; gGlassTop[pos] = gGlassTop[pos - 1]; gGlassTop[pos - 1] = tmp;
+            pos--;
+        }
+    }
+}
+void CalenorPerfGlassSurface(int material, int kind, double areaPt2, int layers) {
+    if (gDiagAllOff) return;
+    if (!gPanelRecordOn && !gCalenorPerfLogOn) return;
+    if (material < 0 || material >= CalenorGlassMatCount) material = CalenorGlassMatCount - 1;
+    if (kind < 0 || kind > 2) kind = 2;
+    if (!(areaPt2 > 0) || !isfinite(areaPt2)) areaPt2 = 0;
+    if (layers < 0) layers = 0;
+    struct CalenorGlassSurfaceStat *ss = &gGlassSurface[material][kind];
+    ss->count++; ss->areaPt2 += areaPt2; ss->layers += (uint64_t)layers;
+    if (kind == CalenorGlassNative) gGlassNativeCount++;
+    else if (kind == CalenorGlassBlurFallback) gGlassBlurCount++;
+    else gGlassOffCount++;
+}
+void CalenorPerfAreaRecord(int area, const char *label, double ms) {
+    if (gDiagAllOff) return;
+    if (!gPanelRecordOn && !gCalenorPerfLogOn) return;
+    if (ms < 0 || !isfinite(ms)) ms = 0;
+    if (area < 0 || area >= CalenorPerfAreaCount) area = CalenorPerfAreaCount - 1;
+    struct CalenorAreaStat *st = &gAreaStat[area];
+    st->count++; st->sumMs += ms;
+    if (ms > st->maxMs) st->maxMs = ms;
+    if (gAreaTopCount < CalenorAreaTopCount || ms > gAreaTop[gAreaTopCount - 1].ms) {
+        int pos = (gAreaTopCount < CalenorAreaTopCount) ? gAreaTopCount++ : (CalenorAreaTopCount - 1);
+        struct CalenorAreaTop e; e.ms = ms; e.area = area;
+        snprintf(e.label, sizeof(e.label), "%s", label ? label : "?");
+        gAreaTop[pos] = e;
+        while (pos > 0 && gAreaTop[pos].ms > gAreaTop[pos - 1].ms) {
+            struct CalenorAreaTop tmp = gAreaTop[pos]; gAreaTop[pos] = gAreaTop[pos - 1]; gAreaTop[pos - 1] = tmp;
+            pos--;
+        }
+    }
+}
+void CalenorPerfPanelVisible(int area, BOOL visible) {
+    (void)area;
+    if (gDiagAllOff) return;
+    if (visible) {
+        if (gPanelOpenDepth == 0) { gPanelOpenStart = CACurrentMediaTime(); gPanelOpens++; }
+        gPanelOpenDepth++;
+    } else {
+        if (gPanelOpenDepth > 0) gPanelOpenDepth--;
+        if (gPanelOpenDepth == 0 && gPanelOpenStart > 0.0) {
+            gPanelOpenSec += CACurrentMediaTime() - gPanelOpenStart;
+            gPanelOpenStart = 0.0;
+        }
+    }
+}
 
 // 环形流水 5s 增量落盘：仅在有新事件时写；旧文件轮转 .prev，冻死被强杀前最后 5s 事件仍在磁盘。
 static void liveFlush(void) {
@@ -958,6 +1086,52 @@ static double CalenorPerfP95(const struct CalenorScopeStat *s) {
             (long)_pushN, mem, memDelta, (long)visiblePluginWindows,
             winLevelList, fxSnapshot];
     }];
+
+    // R66：面板/玻璃运行账单（10s 窗口 + 累计），把“面板带来的开销”与游戏帧率放同一份运行日志
+    {
+        double pAvg = gPanelFramesWindow > 0 ? gPanelFrameSumWindow / (double)gPanelFramesWindow : 0.0;
+        double pDropPct = gPanelFramesWindow > 0 ? gPanelDropsWindow * 100.0 / (double)gPanelFramesWindow : 0.0;
+        double pOpen = gPanelOpenSec + ((gPanelOpenDepth > 0 && gPanelOpenStart > 0.0) ? (CACurrentMediaTime() - gPanelOpenStart) : 0.0);
+        double ef = 0, ea = 0, ly = 0, ch = 0, fi = 0, he = 0, dg = 0, la = 0, of = 0, sg = 0;
+        for (int m = 0; m < CalenorGlassMatCount; m++) {
+            ef += gGlassPhase[CalenorGlassPhaseEffectLookup][m].sumMs;
+            ea += gGlassPhase[CalenorGlassPhaseEffectAssign][m].sumMs;
+            ly += gGlassPhase[CalenorGlassPhaseLayers][m].sumMs;
+            ch += gGlassPhase[CalenorGlassPhaseChrome][m].sumMs;
+            fi += gGlassPhase[CalenorGlassPhaseLiquidFinish][m].sumMs;
+            he += gGlassPhase[CalenorGlassPhaseHealth][m].sumMs;
+            dg += gGlassPhase[CalenorGlassPhaseDangoSync][m].sumMs;
+            la += gGlassPhase[CalenorGlassPhaseLaunchCreate][m].sumMs;
+            of += gGlassPhase[CalenorGlassPhaseOffPath][m].sumMs;
+            sg += gGlassPhase[CalenorGlassPhaseSignature][m].sumMs;
+        }
+        double nativeArea = 0, blurArea = 0;
+        for (int m = 0; m < CalenorGlassMatCount; m++) {
+            nativeArea += gGlassSurface[m][CalenorGlassNative].areaPt2;
+            blurArea += gGlassSurface[m][CalenorGlassBlurFallback].areaPt2;
+        }
+        double areaVal[CalenorPerfAreaCount];
+        for (int a = 0; a < CalenorPerfAreaCount; a++) areaVal[a] = gAreaStat[a].sumMs;
+        NSString *panelLine = [NSString stringWithFormat:
+            @"PANEL 10s: open=%d opens=%llu openSec=%.1f | panelFrames=%llu avg=%.1fms max=%.1fms drop16.6=%.1f%% | glass apply=%llu native=%llu blur=%llu off=%llu | nativeArea=%.2fMPx blurArea=%.2fMPx | area(ms) consolePage=%.1f chrome=%.1f sync=%.1f menuShow=%.1f menuCard=%.1f menuVisual=%.1f musicShow=%.1f musicTab=%.1f dangoSync=%.1f hud=%.1f launch=%.1f",
+            gPanelOpenDepth, (unsigned long long)gPanelOpens, pOpen,
+            (unsigned long long)gPanelFramesWindow, pAvg, gPanelFrameMaxWindow, pDropPct,
+            (unsigned long long)gGlassApplyTotal, (unsigned long long)gGlassNativeCount,
+            (unsigned long long)gGlassBlurCount, (unsigned long long)gGlassOffCount,
+            nativeArea / 1e6, blurArea / 1e6,
+            areaVal[CalenorPerfAreaConsolePage], areaVal[CalenorPerfAreaConsoleChrome],
+            areaVal[CalenorPerfAreaConsoleSync], areaVal[CalenorPerfAreaMenuShow],
+            areaVal[CalenorPerfAreaMenuCard], areaVal[CalenorPerfAreaMenuVisual],
+            areaVal[CalenorPerfAreaMusicShow], areaVal[CalenorPerfAreaMusicTab],
+            areaVal[CalenorPerfAreaDangoGlassSync], areaVal[CalenorPerfAreaHUDOverlay],
+            areaVal[CalenorPerfAreaLaunchReveal]];
+        NSString *glassLine = [NSString stringWithFormat:
+            @"GLASS total: sig=%.1f effectLookup=%.1f assign=%.1f layers=%.1f chrome=%.1f liquidFinish=%.1f health=%.1f offPath=%.1f dangoSync=%.1f launchCreate=%.1f ms",
+            sg, ef, ea, ly, ch, fi, he, of, dg, la];
+        [self enqueueBlock:^NSString *{ return panelLine; }];
+        [self enqueueBlock:^NSString *{ return glassLine; }];
+        gPanelFramesWindow = 0; gPanelDropsWindow = 0; gPanelFrameSumWindow = 0; gPanelFrameMaxWindow = 0;
+    }
 
     // r17/r9 L6：触控原始快照主线程取出并复位；TOUCH 行在专用队列格式化。
     CalenorTouchSnapshot touchSnap;
@@ -1463,6 +1637,88 @@ static void panelAppendGaps(NSMutableString *out, const struct CalenorPanelEvent
     }
     [out appendString:@"\n"];
 
+    // R66：液态玻璃深度账单——慢在哪个阶段、哪类材质、原生折射面积多大
+    [out appendString:@"— 液态玻璃深度账单（相 × 材质 / 原生折射面积）—\n"];
+    {
+        double sig = 0, lookup = 0, assign = 0, layers = 0, chrome = 0, finish = 0, health = 0, offp = 0, dango = 0, launch = 0;
+        for (int m = 0; m < CalenorGlassMatCount; m++) {
+            sig += gGlassPhase[CalenorGlassPhaseSignature][m].sumMs;
+            lookup += gGlassPhase[CalenorGlassPhaseEffectLookup][m].sumMs;
+            assign += gGlassPhase[CalenorGlassPhaseEffectAssign][m].sumMs;
+            layers += gGlassPhase[CalenorGlassPhaseLayers][m].sumMs;
+            chrome += gGlassPhase[CalenorGlassPhaseChrome][m].sumMs;
+            finish += gGlassPhase[CalenorGlassPhaseLiquidFinish][m].sumMs;
+            health += gGlassPhase[CalenorGlassPhaseHealth][m].sumMs;
+            offp += gGlassPhase[CalenorGlassPhaseOffPath][m].sumMs;
+            dango += gGlassPhase[CalenorGlassPhaseDangoSync][m].sumMs;
+            launch += gGlassPhase[CalenorGlassPhaseLaunchCreate][m].sumMs;
+        }
+        [out appendFormat:@"  原生Clear=%llu 回退Blur=%llu 关闭=%llu | 阶段合计(ms)：sig=%.1f lookup=%.1f assign=%.1f layers=%.1f chrome=%.1f finish=%.1f health=%.1f off=%.1f dango=%.1f launch=%.1f\n",
+            (unsigned long long)gGlassNativeCount, (unsigned long long)gGlassBlurCount,
+            (unsigned long long)gGlassOffCount, sig, lookup, assign, layers, chrome, finish, health, offp, dango, launch];
+        [out appendString:@"  按材质（次数 / 累计ms / 平均ms / maxms / 面积pt² / 层数）：\n"];
+        for (int m = 0; m < CalenorGlassMatCount; m++) {
+            uint64_t cnt = 0, layersSum = 0; double sum = 0, mx = 0, area = 0;
+            for (int ph = 0; ph < CalenorGlassPhaseCount; ph++) {
+                cnt += gGlassPhase[ph][m].count;
+                sum += gGlassPhase[ph][m].sumMs;
+                if (gGlassPhase[ph][m].maxMs > mx) mx = gGlassPhase[ph][m].maxMs;
+            }
+            for (int k = 0; k < 3; k++) { area += gGlassSurface[m][k].areaPt2; layersSum += gGlassSurface[m][k].layers; }
+            if (cnt == 0 && area <= 0) continue;
+            [out appendFormat:@"    %-14s n=%-5llu total=%8.2fms avg=%6.2fms max=%7.2fms area=%9.0fpt² layers=%llu\n",
+                CalenorGlassMatName(m), (unsigned long long)cnt, sum, cnt ? sum / (double)cnt : 0.0, mx,
+                area, (unsigned long long)layersSum];
+        }
+        [out appendString:@"  按阶段（总计 / 最慢材质）：\n"];
+        for (int ph = 0; ph < CalenorGlassPhaseCount; ph++) {
+            uint64_t cnt = 0; double sum = 0, mx = 0; int worstM = 0;
+            for (int m = 0; m < CalenorGlassMatCount; m++) {
+                cnt += gGlassPhase[ph][m].count;
+                sum += gGlassPhase[ph][m].sumMs;
+                if (gGlassPhase[ph][m].sumMs > mx) { mx = gGlassPhase[ph][m].sumMs; worstM = m; }
+            }
+            if (cnt == 0) continue;
+            [out appendFormat:@"    %-13s n=%-5llu total=%8.2fms avg=%6.2fms worst=%s(%.2fms)\n",
+                CalenorGlassPhaseName(ph), (unsigned long long)cnt, sum, sum / (double)cnt,
+                CalenorGlassMatName(worstM), mx];
+        }
+        double nArea = 0, bArea = 0;
+        for (int m = 0; m < CalenorGlassMatCount; m++) { nArea += gGlassSurface[m][0].areaPt2; bArea += gGlassSurface[m][1].areaPt2; }
+        [out appendFormat:@"  折射面积：原生=%.0fpt²(约%.2fMPx) 回退=%.0fpt²(约%.2fMPx)；原生面积越大 GPU 合成越重\n",
+            nArea, nArea / 1e6, bArea, bArea / 1e6];
+        [out appendString:@"  最慢玻璃事件 Top12：\n"];
+        for (int i = 0; i < gGlassTopCount; i++) {
+            struct CalenorGlassTop *e = &gGlassTop[i];
+            [out appendFormat:@"    %d. %8.2fms  %-13s %-14s %-11s size=%.0fx%.0f\n",
+                i + 1, e->ms, CalenorGlassPhaseName(e->phase), CalenorGlassMatName(e->mat),
+                CalenorGlassKindName(e->kind), e->w, e->h];
+        }
+    }
+    [out appendString:@"\n"];
+
+    // R66：面板/控制台/主页区域构建开销（不只音乐面板）
+    [out appendString:@"— 面板/控制台/主页开销（按区域 + 最慢事件）—\n"];
+    {
+        for (int a = 0; a < CalenorPerfAreaCount; a++) {
+            struct CalenorAreaStat *st = &gAreaStat[a];
+            if (st->count == 0) continue;
+            [out appendFormat:@"  %-15s n=%-5llu total=%8.2fms avg=%7.2fms max=%7.2fms\n",
+                CalenorAreaName(a), (unsigned long long)st->count, st->sumMs,
+                st->sumMs / (double)st->count, st->maxMs];
+        }
+        if (gAreaTopCount == 0) {
+            [out appendString:@"  （无区域事件）\n"];
+        } else {
+            [out appendString:@"  最慢面板事件 Top12：\n"];
+            for (int i = 0; i < gAreaTopCount; i++) {
+                struct CalenorAreaTop *e = &gAreaTop[i];
+                [out appendFormat:@"    %d. %8.2fms  %-15s %s\n", i + 1, e->ms, CalenorAreaName(e->area), e->label);
+            }
+        }
+    }
+    [out appendString:@"\n"];
+
     [out appendString:@"— 最近事件流水（旧→新，最多 60 条）—\n"];
     if (n <= 0) {
         [out appendString:@"（暂无事件：若记录为开仍为空，说明桩未覆盖到当前操作路径）\n"];
@@ -1564,6 +1820,14 @@ static int healthConstraintCount(UIView *v) {
     atomic_store(&gScrollNew, 0); atomic_store(&gScrollReuse, 0); atomic_store(&gScrollMaxFrameUs, 0);
     atomic_store(&gCountFishhook, 0); atomic_store(&gCountOutline, 0);
     atomic_store(&gCountGlassCooldown, 0); atomic_store(&gCountGlassGiveup, 0); atomic_store(&gCountGlassHealthFail, 0);
+    memset(gGlassPhase, 0, sizeof(gGlassPhase));
+    memset(gGlassSurface, 0, sizeof(gGlassSurface));
+    memset(gGlassTop, 0, sizeof(gGlassTop)); gGlassTopCount = 0;
+    gGlassApplyTotal = 0; gGlassNativeCount = gGlassBlurCount = gGlassOffCount = 0;
+    memset(gAreaStat, 0, sizeof(gAreaStat));
+    memset(gAreaTop, 0, sizeof(gAreaTop)); gAreaTopCount = 0;
+    gPanelOpenDepth = 0; gPanelOpens = 0; gPanelOpenSec = 0.0; gPanelOpenStart = 0.0;
+    gPanelFramesWindow = 0; gPanelDropsWindow = 0; gPanelFrameSumWindow = 0.0; gPanelFrameMaxWindow = 0.0;
 
     // —— 落盘文件清理：面板账本 / 实时流水(.prev) / 标记段 / 死停报告 ——
     NSString *dir = [CalenorConfig logsDirectory];
