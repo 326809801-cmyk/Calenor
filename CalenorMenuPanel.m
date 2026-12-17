@@ -197,8 +197,8 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
     SEL sel = NSSelectorFromString(suspended ? @"suspendForPanelHidden" : @"resumeForPanelShown");
     for (UIView *v in win.subviews) {
         if ([NSStringFromClass(v.class) containsString:@"Dango"] && [v respondsToSelector:sel]) {
-            if (suspended) [v performSelector:sel];
-            else [v performSelector:sel];
+            IMP imp = [v methodForSelector:sel];
+            if (imp) { ((void (*)(id, SEL))imp)(v, sel); }
         }
     }
 }
