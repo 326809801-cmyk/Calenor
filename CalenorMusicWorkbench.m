@@ -2305,7 +2305,7 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
     y += 8.0; // 末张核心卡底边到分区标题 16pt
     UILabel *sec = [[UILabel alloc] initWithFrame:CGRectMake(20, y, W - 40, 18)];
     sec.text = @"场景模式";
-    sec.font = [UIFont systemFontOfSize(12 weight:UIFontWeightSemibold)];
+    sec.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     sec.textColor = CalenorTheme.secondaryLabelColor;
     [host addSubview:sec];
     y += 18.0 + 10.0;
