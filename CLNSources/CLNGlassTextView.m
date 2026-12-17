@@ -24,6 +24,7 @@ static const CGFloat CLNShadowPadding = 24;
     UIImageView *_overlayView;
     CAGradientLayer *_sheenLayer;
     CALayer *_maskLayer;
+    CALayer *_decorMaskLayer;
     CALayer *_shadowLayer;
     BOOL _usesSystemGlass;
     CGPoint _inkOrigin;
@@ -61,19 +62,24 @@ static const CGFloat CLNShadowPadding = 24;
 
         self.userInteractionEnabled = NO;
 
+        // R76：根因修复——之前把 UIGlassEffect 放在「被字形蒙版的父视图」里，系统 backdrop 采样被祖先蒙版截断，
+        // 字标只剩平面灰字（怎么接 API 都没液态感）。现在把 _effectView 直接挂到未蒙版的 self 上，
+        // 只对 _effectView.layer 本身做字形蒙版；高光/染色/阴影层另用 _decorMaskLayer，保证原生折射真正生效。
         _maskLayer = [CALayer layer];
+        _decorMaskLayer = [CALayer layer];
         _contentView = [[UIView alloc] initWithFrame:self.bounds];
         _contentView.userInteractionEnabled = NO;
-        _contentView.layer.mask = _maskLayer;
+        _contentView.layer.mask = _decorMaskLayer;
         [self addSubview:_contentView];
 
         _effectView = [[UIVisualEffectView alloc] initWithEffect:effect];
-        // 低版本的自绘玻璃把模糊调淡：字里看到的是清楚的背景，通透感来自高光边而不是白底
         _effectView.alpha = _usesSystemGlass ? 1.0 : 0.42;
-        _effectView.frame = _contentView.bounds;
+        _effectView.frame = self.bounds;
         _effectView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _effectView.userInteractionEnabled = NO;
-        [_contentView addSubview:_effectView];
+        _effectView.layer.mask = _maskLayer;
+        [self addSubview:_effectView];
+        [self bringSubviewToFront:_contentView];
 
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
         _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.085 : 0.10];
@@ -157,6 +163,7 @@ static const CGFloat CLNShadowPadding = 24;
     _tintView.frame = bounds;
     _overlayView.frame = bounds;
     _maskLayer.frame = bounds;
+    _decorMaskLayer.frame = bounds;
 
     CGFloat scale = self.window.screen.scale ?: UIScreen.mainScreen.scale;
     if (_renderedScale == scale && CGRectEqualToRect(_renderedBounds, bounds)) { return; }
@@ -180,6 +187,8 @@ static const CGFloat CLNShadowPadding = 24;
     }];
     _maskLayer.contentsScale = scale;
     _maskLayer.contents = (__bridge id)image.CGImage;
+    _decorMaskLayer.contentsScale = scale;
+    _decorMaskLayer.contents = (__bridge id)image.CGImage;
 }
 
 /// 高光边：字减去“挪开一点的字”，剩下的就是朝着那个方向的那条边

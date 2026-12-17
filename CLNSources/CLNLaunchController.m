@@ -2361,6 +2361,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _wordmarkBig.transform = CGAffineTransformMakeScale(0.84, 0.84);
     [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:_frames.wordmarkBigFontSize]];
     _wordmarkBig.frame = _frames.wordmarkBig;
+    // R76：退场字标严格居中（按视图中心校正，消除视觉偏心）
+    _wordmarkBig.center = CGPointMake(CGRectGetMidX(self.view.bounds), _wordmarkBig.center.y);
     NSInteger token = _teardownToken;
     __weak typeof(self) weakSelf = self;
     [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{

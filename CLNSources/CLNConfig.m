@@ -58,11 +58,11 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
 
         // R49：左上角标改回“精致小标”——旧值按屏高 10.4% 算在 iPad 上是 92pt，视觉像一张大标题贴在黑边上。
         // R71：左上角字标再大一点点（0.104→0.114），并增强液态玻璃质感
-        _wordmarkFontRatio = 0.114;
-        _wordmarkFontMin = 28;
-        _wordmarkFontMax = 136;
-        _wordmarkLeftRatio = 0.032;
-        _wordmarkTopRatio = 0.038;
+        _wordmarkFontRatio = 0.135;
+        _wordmarkFontMin = 30;
+        _wordmarkFontMax = 156;
+        _wordmarkLeftRatio = 0.028;
+        _wordmarkTopRatio = 0.032;
 
         // R71：启动游戏胶囊 + 齿轮整体再大 0.2cm（~10pt），齿轮位置再右移 0.2cm
         _capsuleHeightRatio = 0.108;
