@@ -342,6 +342,8 @@ static void CalenorBootstrapTick(void) {
     }
     if (g_yxBootFinished) return;
     g_yxBootAttempt++;
+    // R61：进程内首次 boot 时清掉上次崩溃可能残留的“启动页激活”标记，避免悬浮球永久不显示。
+    if (g_yxBootAttempt == 1) [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"calenor_launch_active"];
     FloatingBallWindow *w = [FloatingBallWindow shared];
     UIWindowScene *scene = CalenorActiveWindowScene();
     if (scene && w.windowScene == nil) {

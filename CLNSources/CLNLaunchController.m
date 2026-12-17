@@ -81,6 +81,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 - (void)pickBuiltinVideo:(UIButton *)sender;
 - (void)resetMedia:(UIButton *)sender;
 - (void)presentMediaPickerAudio:(BOOL)audio;
+- (void)hidePickerWindow;
 @end
 
 static NSString *const kCLNMediaVideoPathKey = @"calenor_launch_custom_video";
@@ -162,6 +163,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     NSString *_customVideoPath;
     NSString *_customAudioPath;
     NSArray<UIButton *> *_mediaBuiltinButtons;
+    UIWindow *_pickerWindow; // R61：文档选择器专用 key window（启动窗本身 canBecomeKey=NO）
     BOOL _pickingAudio;
     CALayer *_assemblyMask;               // 阶段 1 字标组装：上推露出 mask
     UIView *_dustHost;                    // R40：加载段漂浮微光粒子容器
@@ -1763,6 +1765,13 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [self presentMediaPickerAudio:YES];
 }
 
+- (void)hidePickerWindow {
+    if (!_pickerWindow) return;
+    _pickerWindow.hidden = YES;
+    _pickerWindow.rootViewController = nil;
+    _pickerWindow = nil;
+}
+
 - (void)presentMediaPickerAudio:(BOOL)audio {
     _pickingAudio = audio;
     UIDocumentPickerViewController *picker = nil;
@@ -1773,73 +1782,93 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     }
     picker.delegate = self;
     picker.allowsMultipleSelection = NO;
-    UIViewController *presenter = self;
-    while (presenter.presentedViewController) presenter = presenter.presentedViewController;
-    if (presenter.view.window == nil) {
-        for (UIWindow *w in UIApplication.sharedApplication.windows) {
-            if (w.isKeyWindow && w.rootViewController) { presenter = w.rootViewController; break; }
+    // R61：CLNLaunchWindow 是 canBecomeKeyWindow=NO，直接从它 present 文件选择器可能不弹/不回调；
+    // 改为创建一个专用于选择器的临时 key window（盖在启动窗之上），选完/取消即摘除。
+    UIWindow *hostWin = self.view.window;
+    UIWindowScene *scene = hostWin.windowScene;
+    if (!scene) {
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]]) { scene = (UIWindowScene *)sc; break; }
         }
     }
-    [presenter presentViewController:picker animated:YES completion:nil];
+    [self hidePickerWindow];
+    UIWindow *pw = scene ? [[UIWindow alloc] initWithWindowScene:scene]
+                         : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    pw.windowLevel = (hostWin ? hostWin.windowLevel : UIWindowLevelAlert) + 20.0;
+    pw.backgroundColor = UIColor.clearColor;
+    pw.rootViewController = [UIViewController new];
+    pw.rootViewController.view.backgroundColor = UIColor.clearColor;
+    _pickerWindow = pw;
+    pw.hidden = NO;
+    [pw makeKeyAndVisible];
+    [pw.rootViewController presentViewController:picker animated:YES completion:nil];
+    // 启动页 20s 强拆兜底若在选文件期间触发，先把 picker 窗收掉，避免僵尸窗口/卡按住输入。
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(19.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2 || self2->_pickerWindow == nil) return;
+        [self2 hidePickerWindow];
+    });
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     (void)controller;
     NSURL *src = urls.firstObject;
-    if (!src) { _pickingAudio = NO; return; }
     BOOL audio = _pickingAudio;
     _pickingAudio = NO;
-    [src startAccessingSecurityScopedResource];
-    NSFileManager *fm = NSFileManager.defaultManager;
+    [self hidePickerWindow];
+    if (!src) return;
     NSString *dir = [[CalenorConfig shared] configDir];
-    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *disp = src.lastPathComponent.length ? src.lastPathComponent : (audio ? @"launch_audio" : @"launch_video");
     NSString *ext = src.pathExtension.length ? src.pathExtension : (audio ? @"m4a" : @"mov");
     NSString *name = audio ? [NSString stringWithFormat:@"launch_custom_audio.%@", ext]
                            : [NSString stringWithFormat:@"launch_custom_video.%@", ext];
-    NSURL *dst = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:name]];
-    NSError *err = nil;
-    BOOL ok = YES;
-    if ([fm fileExistsAtPath:dst.path]) { [fm removeItemAtURL:dst error:NULL]; }
-    if (![fm copyItemAtURL:src toURL:dst error:&err]) ok = NO;
-    [src stopAccessingSecurityScopedResource];
-    if (ok) {
-        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-        NSString *disp = src.lastPathComponent.length ? src.lastPathComponent : name;
-        if (audio) {
-            [ud setObject:dst.path forKey:kCLNMediaAudioPathKey];
-            [ud setObject:disp forKey:kCLNMediaAudioNameKey];
-        } else {
-            [ud setObject:dst.path forKey:kCLNMediaVideoPathKey];
-            [ud setObject:disp forKey:kCLNMediaVideoNameKey];
+    // R61：大文件复制挪后台，避免主线程同步拷贝 4K 视频触发 watchdog；选完先提示“正在保存”。
+    if (_mediaStatusLabel) _mediaStatusLabel.text = [NSString stringWithFormat:@"正在保存启动%@…\n%@", audio ? @"声音" : @"视频", disp];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            BOOL scoped = [src startAccessingSecurityScopedResource];
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+            NSURL *dst = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:name]];
+            if ([fm fileExistsAtPath:dst.path]) [fm removeItemAtURL:dst error:NULL];
+            NSError *err = nil;
+            BOOL ok = [fm copyItemAtURL:src toURL:dst error:&err];
+            if (scoped) [src stopAccessingSecurityScopedResource];
+            if (ok) {
+                NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+                if (audio) {
+                    [ud setObject:dst.path forKey:kCLNMediaAudioPathKey];
+                    [ud setObject:disp forKey:kCLNMediaAudioNameKey];
+                } else {
+                    [ud setObject:dst.path forKey:kCLNMediaVideoPathKey];
+                    [ud setObject:disp forKey:kCLNMediaVideoNameKey];
+                }
+                [ud synchronize];
+                CLNLog(@"已保存自定义启动%@：%@（原文件复制，不压缩）", audio ? @"声音" : @"视频", dst.path);
+            } else {
+                CLNLog(@"保存自定义启动媒体失败：%@", err.localizedDescription);
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) self2 = weakSelf;
+                if (!self2) return;
+                [self2 refreshMediaStatus];
+                if (ok && self2->_mediaStatusLabel) {
+                    self2->_mediaStatusLabel.text = [self2->_mediaStatusLabel.text stringByAppendingString:@"\n✓ 已保存，下次启动生效"];
+                } else if (!ok && self2->_mediaStatusLabel) {
+                    self2->_mediaStatusLabel.text = @"保存失败：文件无法复制，请换一个文件重试";
+                }
+            });
         }
-        [ud synchronize];
-        CLNLog(@"已保存自定义启动%@：%@（原文件复制，不压缩）", audio ? @"声音" : @"视频", dst.path);
-    } else {
-        CLNLog(@"保存自定义启动媒体失败：%@", err.localizedDescription);
-    }
-    [self refreshMediaStatus];
-    if (ok && _mediaStatusLabel) {
-        _mediaStatusLabel.text = [_mediaStatusLabel.text stringByAppendingString:@"\n✓ 已保存，下次启动生效"];
-    }
+    });
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
     (void)controller;
     _pickingAudio = NO;
-}
-
-- (void)pickBuiltinVideo:(UIButton *)sender {
-    NSInteger choice = sender.tag;
-    if (choice < 1 || choice > 3) choice = 1;
-    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-    NSString *old = [ud stringForKey:kCLNMediaVideoPathKey];
-    if (old.length) [[NSFileManager defaultManager] removeItemAtPath:old error:NULL];
-    [ud removeObjectForKey:kCLNMediaVideoPathKey];
-    [ud removeObjectForKey:kCLNMediaVideoNameKey];
-    [ud setInteger:choice forKey:kCLNMediaVideoChoiceKey];
-    [ud synchronize];
-    [self refreshMediaStatus];
-    if (_mediaStatusLabel) _mediaStatusLabel.text = [_mediaStatusLabel.text stringByAppendingString:@"\n✓ 已切换，下次启动生效"];
+    [self hidePickerWindow];
 }
 
 - (void)resetMedia:(__unused UIButton *)sender {
@@ -1859,6 +1888,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 
 /// 拆窗口前的清理：停播放器、断兜底手势/动画/挂起闭包；不触发 onFinish。
 - (void)clnPrepareTeardown {
+    [self hidePickerWindow];
     [self stopCustomAudio];
     [self closeMediaPanel];
     _teardownToken += 1;

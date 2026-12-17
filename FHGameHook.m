@@ -1034,9 +1034,16 @@ __asm__(
 #define FH_PAD_BASE         0.3f             // 原版窄相垫
 
 uintptr_t        gPadSiteVA = 0;             // 运行期 .5914（安装期写入）
-volatile int     gPadEnable = 0;             // R>0 才写垫
-float            gPadNeg    = -FH_PAD_BASE;  // -0.3·(1+R)
-float            gPadPos    =  FH_PAD_BASE;  // +0.3·(1+R)
+volatile int     gPadEnable = 0;             // 需要扩盒才写垫（默认 OFF 纯透传）
+float            gPadNeg    = -FH_PAD_BASE;  // 兼容旧日志（X/Z 半宽负值）
+float            gPadPos    =  FH_PAD_BASE;  // 兼容旧日志（X/Z 半宽正值）
+// R61：分轴窄相垫（judge 0x5AD8/0x5AE0/0x5AF0/0x5AF8 消费 d9–d12）：
+//   d9  = packed(-padX, -padY)；d10 = packed(+padX, +padY)；s11 = -padZ；s12 = +padZ。
+//   碰撞箱增强 ON 时 W→X/Z、H→Y 直接生效；OFF 时退回 判定半径 R 的 0.3*(1+R)。
+uint64_t         gPadNegXY  = 0;
+uint64_t         gPadPosXY  = 0;
+float            gPadNegZ   = -FH_PAD_BASE;
+float            gPadPosZ   =  FH_PAD_BASE;
 
 #define FH_PAD_DECL(IDX) \
     void *gPadOrig##IDX = NULL; \
@@ -1080,14 +1087,14 @@ __asm__( \
 "7:  adrp  x16, _gPadEnable@PAGE\n" \
 "    ldr   w17, [x16, _gPadEnable@PAGEOFF]\n" \
 "    cbz   w17, 1f\n" \
-"    adrp  x16, _gPadNeg@PAGE\n" \
-"    ldr   s16, [x16, _gPadNeg@PAGEOFF]\n" \
-"    adrp  x17, _gPadPos@PAGE\n" \
-"    ldr   s17, [x17, _gPadPos@PAGEOFF]\n" \
-"    dup   v9.2s, v16.s[0]\n" \
-"    fmov  s11, s16\n" \
-"    dup   v10.2s, v17.s[0]\n" \
-"    fmov  s12, s17\n" \
+"    adrp  x16, _gPadNegXY@PAGE\n" \
+"    ldr   d9, [x16, _gPadNegXY@PAGEOFF]\n" \
+"    adrp  x17, _gPadPosXY@PAGE\n" \
+"    ldr   d10, [x17, _gPadPosXY@PAGEOFF]\n" \
+"    adrp  x16, _gPadNegZ@PAGE\n" \
+"    ldr   s11, [x16, _gPadNegZ@PAGEOFF]\n" \
+"    adrp  x17, _gPadPosZ@PAGE\n" \
+"    ldr   s12, [x17, _gPadPosZ@PAGEOFF]\n" \
 "1:  ldp   x29, x30, [sp], #16\n" \
 "    ret\n" \
 "3:  ldp   x29, x30, [sp], #16\n" \
@@ -1141,21 +1148,43 @@ static volatile uint64_t  gF0X21Stack      = 0;
 static volatile long long gF0VtOutRange    = 0;   // F0 目标 vtable 不在 __DATA_CONST
 static volatile long long gF0ClassGuardTrip= 0;   // P3.14 类身份守卫拦截（非 BlockSource vtable）
 
+static inline uint64_t FHPackFloatPair(float a, float b) {
+    uint32_t ua = 0, ub = 0;
+    memcpy(&ua, &a, 4);
+    memcpy(&ub, &b, 4);
+    return (uint64_t)ua | ((uint64_t)ub << 32);
+}
+
+// R61：修复“碰撞箱宽度/高度调大几乎无感、极大时无效、从人身边穿过去”：
+//   旧实现 W/H 只扩 F0 宽相候选查询盒，真正的窄相判定仍用 判定半径 R 的 ±0.3*(1+R)，
+//   所以候选变多但钩子自身判定盒没变大（R=4 时仅 ±1.5），W/H 调到 8 也无效；
+//   R47 曾把 W/H 映射到分轴 d9–d12，但同包夹带 homing 写 P、restore slot 等高风险改动导致崩溃/失效。
+//   本轮只做低风险修正：沿用 R46 已验证的 thunk 安装/回滚机制，仅把写进 d9–d12 的数值改成分轴 W/H。
 static void FHPadRefresh(void) {
-    // F-10 总开关：禁用时垫回到原版 ±0.3，gPadEnable=0，thunk 一字不写、纯透传原版候选。
+    // 禁用：垫回到原版 ±0.3，gPadEnable=0，thunk 一字不写、纯透传原版候选。
     float R = FHEnabled() ? FHP3Radius() : 0.0f;
     if (!(R >= 0.0f)) R = 0.0f;
     if (R > FH_MAX_RANGE) R = FH_MAX_RANGE;
-    if (R > 0.0f) {
-        float k = FH_PAD_BASE * (1.0f + R);
-        gPadNeg = -k;
-        gPadPos =  k;
-        gPadEnable = 1;
-    } else {
-        gPadNeg = -FH_PAD_BASE;
-        gPadPos =  FH_PAD_BASE;
-        gPadEnable = 0;
+    float basePad = (R > 0.0f) ? (FH_PAD_BASE * (1.0f + R)) : FH_PAD_BASE;
+    float padX = basePad, padY = basePad, padZ = basePad;
+    if (FHEnabled() && FHF0BoxEnabled()) {
+        float W = FHGetF0BoxW();
+        float H = FHGetF0BoxH();
+        if (!(W > 0.0f)) W = FH_F0_W_DEFAULT;
+        if (!(H > 0.0f)) H = FH_F0_H_DEFAULT;
+        if (W > FH_MAX_RANGE) W = FH_MAX_RANGE;
+        if (H > FH_MAX_RANGE) H = FH_MAX_RANGE;
+        // W/H 是“半宽/半高”语义（与 F0 宽相盒一致）：X/Z 用 W，Y 用 H；不小于判定半径的旧垫。
+        if (W > padX) { padX = W; padZ = W; }
+        if (H > padY) { padY = H; }
     }
+    gPadNegXY = FHPackFloatPair(-padX, -padY);
+    gPadPosXY = FHPackFloatPair( padX,  padY);
+    gPadNegZ  = -padZ;
+    gPadPosZ  =  padZ;
+    gPadNeg = -padX;
+    gPadPos =  padX;
+    gPadEnable = (padX > FH_PAD_BASE + 1e-4f || padY > FH_PAD_BASE + 1e-4f || padZ > FH_PAD_BASE + 1e-4f) ? 1 : 0;
 }
 
 // 候选类 vtable+0x158 现场装（段归属 → vtable 形状抽查 → vm_protect → 写 → 读回 → 失败回滚）
@@ -1213,6 +1242,9 @@ static void FHPadInstallForVtable(uint64_t vt) {
                   idx, (unsigned long long)vt, (unsigned long long)origStatic,
                   gPadClassName[idx][0] ? gPadClassName[idx] : "?",
                   (double)FHP3Radius(), (double)gPadPos);
+    if (FHProbeBudgetAllow()) FHLog(@"窄相分轴垫：X/Z=±%.2f Y=±%.2f（碰撞箱 %@ W=%.2f H=%.2f）",
+        (double)gPadPos, (double)gPadPosZ, FHF0BoxEnabled() ? @"开" : @"关",
+        (double)FHGetF0BoxW(), (double)FHGetF0BoxH());
     } else {
         *gPadOrigPtrs[idx] = NULL;
         if (wrote) FHSafeWritePtr(slotPtr, (void *)(uintptr_t)cur);

@@ -1677,11 +1677,13 @@ static char kCalenorAssistSectionKwKey;
     [MGSettings sharedSettings].focusRadius = sl.value;
     UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
     val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100.0];
+    [[MGBlurEngine sharedEngine] refresh]; // R61：静止/测试态调清晰区半径也立即生效
 }
 - (void)motionFocusFeatherChanged:(UISlider *)sl {
     [MGSettings sharedSettings].focusFeather = sl.value;
     UILabel *val = (UILabel *)[self valueLabelForSlider:sl];
     val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100.0];
+    [[MGBlurEngine sharedEngine] refresh];
 }
 - (void)motionVisualTestTapped:(UIButton *)button {
     MGSettings *settings = [MGSettings sharedSettings];

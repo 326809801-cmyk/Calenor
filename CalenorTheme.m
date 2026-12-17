@@ -1,5 +1,6 @@
 // CalenorTheme.m — 实现见头注释；所有参数集中在此，禁止业务代码散落魔法数。
 #import "CalenorTheme.h"
+#import "CLNGlassBridge.h"
 #import "CalenorConfig.h"
 #import "CalenorPerfLog.h"
 #import <objc/runtime.h>
@@ -518,6 +519,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
 - (BOOL)useNativeLiquidGlassForMaterial:(CalenorThemeMaterial)material {
     (void)material;
     if (!self.liquidGlassEnabled) return NO;
+    if (!CLNSystemGlassEnabled) return NO;
     if (CalenorSystemGlassClass() == Nil) return NO;
     return [[CalenorConfig shared] boolForKey:kCalenorGlassNativeKey default:YES];
 }
@@ -527,20 +529,17 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     if (![self useNativeLiquidGlassForMaterial:material]) {
         return [UIBlurEffect effectWithStyle:CalenorTierParamsFor(self.glassTier).style];
     }
-    // R57：所有玻璃面板统一用最透的 UIGlassEffectStyleClear(1) + interactive 触摸液态反馈；
-    // 不再按档位换 Regular/厚 tint（旧做法只透一点、像磨砂塑料，没有液态感）。
-    NSInteger style = 1;
-    static UIVisualEffect *gNativeGlass[2] = { nil, nil };
+    // R61 安全热修：经 CLNGlassBridge（respondsToSelector 全防护）创建 Clear 液态玻璃；
+    // 面板共用同一清透 Clear effect，但保持 interactive:NO（风险评审：共享 interactive 实例 +
+    // 未防护选择器是设置页闪退/卡顿最大嫌疑）；启动胶囊/齿轮由 CLNGlassView 各自持有 interactive 实例。
+    static UIVisualEffect *gPanelClearGlass = nil;
     @synchronized ([CalenorTheme class]) {
-        if (gNativeGlass[style] == nil) {
-            Class<CalenorSystemGlassEffect> glassClass = CalenorSystemGlassClass();
-            if (glassClass == Nil) return [UIBlurEffect effectWithStyle:CalenorTierParamsFor(self.glassTier).style];
-            UIVisualEffect *effect = [glassClass effectWithStyle:style];
-            [(id<CalenorSystemGlassEffect>)effect setInteractive:YES];
-            [(id<CalenorSystemGlassEffect>)effect setTintColor:[UIColor colorWithWhite:1.0 alpha:0.035]];
-            gNativeGlass[style] = effect;
+        if (gPanelClearGlass == nil) {
+            UIVisualEffect *effect = CLNMakeSystemGlassEffectInteractive(YES, NO);
+            if (effect == nil) return [UIBlurEffect effectWithStyle:CalenorTierParamsFor(self.glassTier).style];
+            gPanelClearGlass = effect;
         }
-        return gNativeGlass[style];
+        return gPanelClearGlass;
     }
 }
 
