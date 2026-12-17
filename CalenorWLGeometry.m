@@ -137,8 +137,8 @@ simd_float3 CalenorWLSidePlacement(CGSize canvas, float desiredUnits, float dist
         centerY = ly * fy / distance;
     }
     // Reserve room for breath scaling and lift; keep a positive floor for offscreen slots.
-    float width = fmaxf(.001f, 2 * (.92f - fabsf(centerX)) * distance * invFx / fmaxf(1, (float)canvas.width));
-    float height = fmaxf(.001f, 2 * (.85f - fabsf(centerY)) * distance * invFy / fmaxf(1, (float)canvas.height));
+    float width = fmaxf(.001f, 2 * (.95f - fabsf(centerX)) * distance * invFx / fmaxf(1, (float)canvas.width));
+    float height = fmaxf(.001f, 2 * (.90f - fabsf(centerY)) * distance * invFy / fmaxf(1, (float)canvas.height));
     *units = fminf(CalenorWLFitUnits(canvas, desiredUnits, distance, camera), fminf(width, height)) / 1.018f;
     return (simd_float3){centerX * distance * invFx, centerY * distance * invFy, -distance};
 }
@@ -146,8 +146,8 @@ simd_float3 CalenorWLSidePlacement(CGSize canvas, float desiredUnits, float dist
 float CalenorWLFitUnits(CGSize canvas, float desiredUnits, float distance, CalenorWLCamera camera) {
     if (canvas.width <= 0 || canvas.height <= 0 || desiredUnits <= 0 || distance <= 0) return 0;
     // 86% of the horizontal and 62% of the vertical frustum at the placement distance.
-    float widthLimit = 1.72f * distance / camera.projection.columns[0].x / (float)canvas.width;
-    float heightLimit = 1.24f * distance / camera.projection.columns[1].y / (float)canvas.height;
+    float widthLimit = 2.20f * distance / camera.projection.columns[0].x / (float)canvas.width;
+    float heightLimit = 1.55f * distance / camera.projection.columns[1].y / (float)canvas.height;
     return fminf(desiredUnits, fminf(widthLimit, heightLimit));
 }
 

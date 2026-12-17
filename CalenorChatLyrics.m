@@ -188,6 +188,9 @@ BOOL CalenorChatLyricsGlowEnabled(void) { return NO; }
     l.backgroundColor = UIColor.clearColor;
     l.numberOfLines = 1;
     l.lineBreakMode = NSLineBreakByTruncatingTail;
+    l.adjustsFontSizeToFitWidth = YES;
+    l.minimumScaleFactor = 0.62; // R84：长句/大字号/高字体优先缩放到放下，不再直接截断
+    l.clipsToBounds = NO;
     l.layer.actions = @{@"opacity": [NSNull null], @"transform": [NSNull null],
                         @"position": [NSNull null], @"bounds": [NSNull null]};
     // A7：不再使用任何颜色阴影/辉光（旧实现用主题 accent 紫做 shadow，在亮背景上呈紫色柔光）。
@@ -217,7 +220,7 @@ BOOL CalenorChatLyricsGlowEnabled(void) { return NO; }
     // 滑块范围与设置预览一致；对旧配置/脏值做 finite + 区间钳制（否则 x 越界/scale<=0 会让整盒不可见）。
     CGFloat xOff  = CalenorChatClampFinite([cfg floatForKey:@"lyr2_x" default:0.0], -0.5, 0.5, 0.0);   // X 轴（屏宽比例）
     CGFloat vpos  = CalenorChatClampFinite([cfg floatForKey:@"lyr2_y" default:0.62], 0.0, 1.0, 0.62);  // Y 轴（屏高比例 0=顶）
-    CGFloat scale = CalenorChatClampFinite([cfg floatForKey:@"lyr2_scale" default:1.0], 0.5, 2.0, 1.0); // Z 轴（大小）
+    CGFloat scale = CalenorChatClampFinite([cfg floatForKey:@"lyr2_scale" default:1.0], 0.5, 3.2, 1.0); // R84：2D 极限大小放宽到 3.2× // Z 轴（大小）
 
     CGFloat bw = MAX(1.0, MIN(b.size.width * 0.72, 720.0));
     CGFloat bh = 116.0;
@@ -457,7 +460,9 @@ BOOL CalenorChatLyricsGlowEnabled(void) { return NO; }
         CalenorPerfRecordCacheEvent(NO, "lyr2.attributed");
         // NSStrokeWidthAttributeName 是字号百分比：沿用设置预览（CalenorWLTextView 在 30pt 下）
         // 相对描边口径 4.5% / 3.5%，即数值 1.35 / 1.05；旧实现写死 -0.6（0.6%）几乎不可见且与预览不一致。
-        CGFloat strokeWidth = glow ? 1.35 : 1.05;
+        // R84：修正 2D 描边参数——NSStrokeWidth 是字号百分比，原 1.35/1.05 只有 1.35%/1.05%，比预览(4.5%/3.5%)细 3.3 倍，
+        // 导致 2D 发光几乎不可见；现在与 3D 预览口径统一。
+        CGFloat strokeWidth = glow ? 4.5 : 3.5;
         CGFloat strokeAlpha = glow ? 0.85 : 0.75;
         cached = [[NSMutableAttributedString alloc] initWithString:txt
             attributes:@{ NSFontAttributeName: cur,

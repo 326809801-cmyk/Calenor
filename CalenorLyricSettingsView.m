@@ -144,13 +144,13 @@ static UIImage *lyricSwatch(NSInteger palette) {
     CalenorConfig *cfg = [CalenorConfig shared];
     CATransform3D t = CATransform3DIdentity;
     if (_mode == CalenorLyricMode2D) {
-        CGFloat scale = finiteClamp([cfg floatForKey:@"lyr2_scale" default:1], .5, 2, 1);
+        CGFloat scale = finiteClamp([cfg floatForKey:@"lyr2_scale" default:1], .5, 3.2, 1);
         t.m11 = t.m22 = MIN(w * .88 / MAX(1, canvas.width), scale * .62);
         t.m41 = w * (.5 + finiteClamp([cfg floatForKey:@"lyr2_x" default:0], -.5, .5, 0) * .25);
         t.m42 = viewport.height * (.46 + finiteClamp([cfg floatForKey:@"lyr2_y" default:.62], 0, 1, .62) * .27);
     } else {
         float distance = (float)finiteClamp(cfg.worldLyricsBaseDist, 2, 20, 5);
-        float blockHeight = (float)finiteClamp(cfg.worldLyricsBlockHeight, .35, 1.00, .60);
+        float blockHeight = (float)finiteClamp(cfg.worldLyricsBlockHeight, .35, 2.20, .60);
         float x = (float)finiteClamp(cfg.worldLyricsOffX, -6, 6, 0) * .30f;
         float y = ((float)finiteClamp(cfg.worldLyricsOffY, -6, 6, .55) - .55f) * .23f - distance * .095f;
         CalenorWLCamera camera = CalenorWLMakeLocalCamera(0, 0, (float)(w / viewport.height));
@@ -586,7 +586,7 @@ typedef void (^CalenorLyricValueChange)(float value);
     [self addGroup:look title:@"3D · 外观"];
 
     UIStackView *position = card();
-    [self addSlider:@"世界尺寸（格）" keywords:@"3D 空间 方块 格数 字高 尺寸" value:cfg.worldLyricsBlockHeight min:.35 max:1.00 step:.01 format:@"%.2f" factor:1 world:YES enabled:YES
+    [self addSlider:@"世界尺寸（格）" keywords:@"3D 空间 方块 格数 字高 尺寸" value:cfg.worldLyricsBlockHeight min:.35 max:2.20 step:.01 format:@"%.2f" factor:1 world:YES enabled:YES
              change:^(float v) { cfg.worldLyricsBlockHeight = v; } to:position];
     [self addSlider:@"投影距离（格）" keywords:@"3D 空间 显示距离 离人距离 远近 方块" value:cfg.worldLyricsBaseDist min:2 max:20 step:.25 format:@"%.2f" factor:1 world:YES enabled:YES
              change:^(float v) { cfg.worldLyricsBaseDist = v; } to:position];
@@ -622,7 +622,7 @@ typedef void (^CalenorLyricValueChange)(float value);
              change:^(float v) { [cfg setFloat:v forKey:@"lyr2_x"]; } to:group];
     [self addSlider:@"垂直位置" keywords:@"2D 聊天栏 上下 Y 轴" value:[cfg floatForKey:@"lyr2_y" default:.62] min:0 max:1 step:.005 format:@"%.1f%%" factor:100 world:NO enabled:YES
              change:^(float v) { [cfg setFloat:v forKey:@"lyr2_y"]; } to:group];
-    [self addSlider:@"文字大小" keywords:@"2D 聊天栏 缩放 Z 轴" value:[cfg floatForKey:@"lyr2_scale" default:1] min:.5 max:2 step:.005 format:@"%.1f%%" factor:100 world:NO enabled:YES
+    [self addSlider:@"文字大小" keywords:@"2D 聊天栏 缩放 Z 轴" value:[cfg floatForKey:@"lyr2_scale" default:1] min:.5 max:3.2 step:.005 format:@"%.1f%%" factor:100 world:NO enabled:YES
              change:^(float v) { [cfg setFloat:v forKey:@"lyr2_scale"]; } to:group];
     [self addToggle:@"当前行柔光" keywords:@"2D 聊天栏 辉光" on:[cfg boolForKey:@"lyr2_glow" default:YES] world:NO appearance:YES
               change:^(float v) { [cfg setBool:v != 0 forKey:@"lyr2_glow"]; } to:group];

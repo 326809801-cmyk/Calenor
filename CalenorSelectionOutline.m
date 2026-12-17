@@ -229,6 +229,16 @@ static BOOL OutlineSafeReadText(uint64_t rtAddr, int64_t slide, void *dst, size_
     return kr == KERN_SUCCESS && sz == (vm_size_t)cap;
 }
 
+
+// R84：通用只读内存读取（HitResult 捕获用；失败返回 NO，不写目标）。
+static BOOL OutlineSafeReadMem(uint64_t addr, void *dst, size_t cap) {
+    if (!dst || cap == 0 || addr < 0x1000ULL) return NO;
+    vm_size_t sz = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)addr,
+                                         (vm_size_t)cap, (vm_address_t)dst, &sz);
+    return kr == KERN_SUCCESS && sz == (vm_size_t)cap;
+}
+
 static NSString *OutlineHexDump(const void *buf, size_t n) {
     static const char h[] = "0123456789ABCDEF";
     NSMutableString *s = [NSMutableString stringWithCapacity:n * 2];
@@ -795,16 +805,61 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
             sTargetBlockKind = 1;
             sTargetBlockX = bx; sTargetBlockY = by; sTargetBlockZ = bz;
         } else {
-            int bx = 0, by = 0, bz = 0, steps = 0;
-            if (OutlineDDA(eye, fwd, (float)sReachBlocks, &bx, &by, &bz, &steps)) {
-                sDdaSteps = steps;
-                min = simd_make_float3((float)bx, (float)by, (float)bz);
+            // R84：优先读游戏真实选中结果（ClientInstance+0xB30 → HitResult）：
+            //   HitResult+0x18 type(0=block,1=entity,3=none)、+0x1C face、+0x20 BlockPos(3×int32)。
+            // 指向方块 → 轮廓画在真正选中的方块上；指向空气/实体 → 不出框（不再在空气里画 DDA 终点框）。
+            // 若整条读取链不可用 → 才回退旧 DDA，保证不彻底丢功能。
+            BOOL hrRead = NO, hrBlock = NO;
+            int hbx = 0, hby = 0, hbz = 0;
+            if (client != 0) {
+                uint64_t hrp = 0;
+                if (OutlineSafeReadMem((uint64_t)client + 0xB30ULL, &hrp, sizeof(hrp)) &&
+                    hrp > 0x1000ULL && (hrp & 7ULL) == 0) {
+                    uint8_t hrb[0x2C];
+                    memset(hrb, 0, sizeof(hrb));
+                    if (OutlineSafeReadMem(hrp, hrb, sizeof(hrb))) {
+                        hrRead = YES;
+                        int32_t type = 0, bx = 0, by = 0, bz = 0;
+                        memcpy(&type, hrb + 0x18, 4);
+                        uint8_t face = hrb[0x1C];
+                        memcpy(&bx, hrb + 0x20, 4);
+                        memcpy(&by, hrb + 0x24, 4);
+                        memcpy(&bz, hrb + 0x28, 4);
+                        float dx = ((float)bx + 0.5f) - eye.x;
+                        float dy = ((float)by + 0.5f) - eye.y;
+                        float dz = ((float)bz + 0.5f) - eye.z;
+                        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+                        BOOL finiteOk = isfinite(dist) && fabsf((float)bx) < 3.0e7f && fabsf((float)by) < 3.0e7f && fabsf((float)bz) < 3.0e7f;
+                        if (type == 0 && face <= 5 && finiteOk && dist <= (float)sReachBlocks + 2.5f) {
+                            hrBlock = YES;
+                            hbx = bx; hby = by; hbz = bz;
+                        }
+                    }
+                }
+            }
+            if (hrBlock) {
+                min = simd_make_float3((float)hbx, (float)hby, (float)hbz);
                 max = min + simd_make_float3(1.0f, 1.0f, 1.0f);
                 hasTarget = YES;
                 sTargetBlockKind = 1;
-                sTargetBlockX = bx; sTargetBlockY = by; sTargetBlockZ = bz;
+                sTargetBlockX = hbx; sTargetBlockY = hby; sTargetBlockZ = hbz;
+                sDdaSteps = 0;
+            } else if (!hrRead) {
+                int bx = 0, by = 0, bz = 0, steps = 0;
+                if (OutlineDDA(eye, fwd, (float)sReachBlocks, &bx, &by, &bz, &steps)) {
+                    sDdaSteps = steps;
+                    min = simd_make_float3((float)bx, (float)by, (float)bz);
+                    max = min + simd_make_float3(1.0f, 1.0f, 1.0f);
+                    hasTarget = YES;
+                    sTargetBlockKind = 1;
+                    sTargetBlockX = bx; sTargetBlockY = by; sTargetBlockZ = bz;
+                } else {
+                    sTargetBlockKind = 2;
+                    sDdaSteps = 0;
+                }
             } else {
-                sTargetBlockKind = 2;
+                // HitResult 可读但不是方块命中（空气/实体/超距）→ 不画空气框
+                sTargetBlockKind = 0;
                 sDdaSteps = 0;
             }
         }

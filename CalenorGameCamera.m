@@ -229,9 +229,10 @@ CalenorGameCameraStatus CalenorGameCameraCopyFrame(CalenorWLCamera *camera,
             }
         }
         if (status == CalenorGameCameraReady && !stable) {
+            // R84：优先用最新一帧（f2），不再回退上一好帧造成「停一帧再追两帧」的前行微颤/跳动
             s_tearFrames++;
-            if (s_hasLastGood) { frame = s_lastGoodFrame; stable = YES; }
-            else { frame = f1; stable = YES; }
+            frame = f2;
+            stable = YES;
         }
         if (status == CalenorGameCameraReady &&
             !CalenorWLMakeCameraFromGameFrame(frame.origin, frame.view, frame.fovX, frame.fovY, camera))
