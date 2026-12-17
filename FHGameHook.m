@@ -2093,6 +2093,9 @@ static void FHDumpJudgeStack(uint64_t entrySp) {
 
 __attribute__((noinline, used))
 static void *FHSlot91HookImpl(void *this, uint64_t rawLR, uint64_t entrySp, uint64_t x21Reg) {
+    // R63：性能面板的「鱼钩判定」计数之前只挂在从未调用的 FHF19TickEntry 上，日志恒为 0，无法判断
+    // 安装/调用是否生效；改挂到真实 slot91 判定入口（每次判定都会经过），日志计数即真实活跃度。
+    CalenorPerfNoteFishhook();
     // F-10 总开关 OFF：防御性透传——不计数、不采样、不现场装，直接尾调 orig。
     // （正常路径 OFF 时槽位已被 FHTeardownAll 还原，本闸双保险。）
     if (!FHEnabled()) {
