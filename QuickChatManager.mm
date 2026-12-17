@@ -1,8 +1,9 @@
 // ============================================================
 // QuickChatManager.mm
 // 快捷发言 · 数据层 + 协调器实现
-// 流程：面板录入「添加快捷」→ 胶囊进入拖拽编辑态 → 中上方「完成设置」存位；
-// 常态胶囊点按一次发一次。持久化：QuickChatItems（数组至多 1 条）+ 胶囊位置键。
+// R47：多条话术持久化（QuickChatItems 数组）+ 当前选中下标；
+// 添加 → 选中该条并让悬浮按钮进入拖拽编辑态 →「完成设置」存位；
+// 悬浮按钮固定「快捷发言」，点一下直接把当前话术发到游戏聊天栏。
 // ============================================================
 #import "QuickChatManager.h"
 #import "QuickChatDefines.h"
@@ -10,12 +11,28 @@
 #import "QuickChatButton.h"
 #import "QuickChatOverlay.h"
 #import "CalenorUISfx.h"
+#import <math.h>
 
 @interface QuickChatManager ()
 @property (nonatomic, strong) NSMutableArray<QuickChatItem *> *itemsM;
+@property (nonatomic, assign, readwrite) NSInteger currentIndex;
 @property (nonatomic, strong, nullable) QuickChatButton *capsule;
 @property (nonatomic, strong, nullable) UIButton *doneButton;
 @property (nonatomic, assign) BOOL installed;
+
+- (void)loadItemsFromDefaults;
+- (void)persist;
+- (void)ensureCapsule;
+- (void)refreshCapsuleDisplay;
+- (CGPoint)defaultCapsuleCenter;
+- (CGPoint)desiredCenterForItem:(QuickChatItem *)item;
+- (CGPoint)clampCapsuleCenter:(CGPoint)c;
+- (void)capsuleDidDrop:(QuickChatButton *)button center:(CGPoint)center;
+- (void)showDoneButton;
+- (void)hideDoneButton;
+- (void)layoutDoneButton;
+- (void)doneTapped;
+- (void)orientationDidChange;
 @end
 
 @implementation QuickChatManager
@@ -31,6 +48,7 @@
     self = [super init];
     if (self) {
         _itemsM = [NSMutableArray array];
+        _currentIndex = 0;
         _sender = [QuickChatSender defaultSender];
     }
     return self;
@@ -41,7 +59,9 @@
 }
 
 - (nullable QuickChatItem *)currentItem {
-    return self.itemsM.firstObject;
+    if (self.itemsM.count == 0) return nil;
+    if (self.currentIndex < 0 || self.currentIndex >= (NSInteger)self.itemsM.count) return nil;
+    return self.itemsM[(NSUInteger)self.currentIndex];
 }
 
 #pragma mark - 安装与恢复
@@ -61,7 +81,9 @@
     [self ensureCapsule];
     if (self.capsule) {
         // 恢复进来是常态（非编辑）；位置由持久化恢复。
-        [self.capsule exitEditModeToCenter:self.capsule.center];
+        QuickChatItem *item = self.currentItem;
+        CGPoint c = item ? [self desiredCenterForItem:item] : self.capsule.center;
+        [self.capsule exitEditModeToCenter:c];
     }
 
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -69,7 +91,9 @@
                                                  name:UIDeviceOrientationDidChangeNotification
                                                object:nil];
 
-    NSLog(@"[QuickChat] 已安装，槽位话术 %@", self.currentItem.text ?: @"（空）");
+    NSLog(@"[QuickChat] 已安装，话术 %lu 条，当前第 %ld 条：%@",
+          (unsigned long)self.itemsM.count, (long)self.currentIndex + 1,
+          self.currentItem.text ?: @"（空）");
 }
 
 - (void)attachOverlayToWindow:(nullable UIWindow *)hostWindow {
@@ -80,7 +104,9 @@
 - (void)orientationDidChange {
     if (![NSThread isMainThread]) return;
     if (self.capsule) {
-        self.capsule.center = [self clampCapsuleCenter:self.capsule.center];
+        QuickChatItem *item = self.currentItem;
+        CGPoint c = item ? [self desiredCenterForItem:item] : self.capsule.center;
+        self.capsule.center = [self clampCapsuleCenter:c];
     }
     [self layoutDoneButton];
 }
@@ -88,12 +114,24 @@
 #pragma mark - 持久化
 
 - (void)loadItemsFromDefaults {
+    [self.itemsM removeAllObjects];
     NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:QCStorageKey];
-    if (saved == nil) return;
-    for (NSDictionary *d in saved) {
-        QuickChatItem *item = [QuickChatItem itemWithDictionary:d];
-        if (item) { [self.itemsM addObject:item]; break; }
+    if ([saved isKindOfClass:[NSArray class]]) {
+        for (id obj in saved) {
+            if (![obj isKindOfClass:[NSDictionary class]]) continue;
+            QuickChatItem *item = [QuickChatItem itemWithDictionary:(NSDictionary *)obj];
+            if (item) [self.itemsM addObject:item];
+        }
     }
+    NSInteger idx = [[NSUserDefaults standardUserDefaults] integerForKey:QCQuickChatCurrentIndexKey];
+    if (self.itemsM.count == 0) {
+        idx = 0;
+    } else if (idx < 0) {
+        idx = 0;
+    } else if (idx >= (NSInteger)self.itemsM.count) {
+        idx = (NSInteger)self.itemsM.count - 1;
+    }
+    self.currentIndex = idx;
 }
 
 - (void)persist {
@@ -101,8 +139,10 @@
     for (QuickChatItem *item in self.itemsM) {
         [arr addObject:[item dictionaryValue]];
     }
-    [[NSUserDefaults standardUserDefaults] setObject:arr forKey:QCStorageKey];
-    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:arr forKey:QCStorageKey];
+    [ud setInteger:self.currentIndex forKey:QCQuickChatCurrentIndexKey];
+    [ud synchronize];
 }
 
 - (NSString *)displayNameForItem:(QuickChatItem *)item {
@@ -110,7 +150,7 @@
     return @"快捷发言";
 }
 
-#pragma mark - 录入（单槽替换）
+#pragma mark - 添加 / 选中 / 删除
 
 - (BOOL)addItemWithText:(NSString *)text
                  hint:(NSString * _Nullable * _Nullable)hintOut {
@@ -125,32 +165,128 @@
     }
     [self installIfNeeded];
 
-    NSString *trimmed = [text stringByTrimmingCharactersInSet:
+    // 单行话术：换行/制表折叠为空格，裁剪首尾空白
+    NSMutableString *m = [(text ?: @"") mutableCopy];
+    [m replaceOccurrencesOfString:@"\r\n" withString:@" " options:0 range:NSMakeRange(0, m.length)];
+    [m replaceOccurrencesOfString:@"\r" withString:@" " options:0 range:NSMakeRange(0, m.length)];
+    [m replaceOccurrencesOfString:@"\n" withString:@" " options:0 range:NSMakeRange(0, m.length)];
+    [m replaceOccurrencesOfString:@"\t" withString:@" " options:0 range:NSMakeRange(0, m.length)];
+    NSString *trimmed = [m stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (trimmed.length == 0) {
         if (hintOut) *hintOut = @"先输入一句话再添加";
         return NO;
     }
 
-    [self.itemsM removeAllObjects];
-
-    UIView *container = [QuickChatOverlay shared].container;
-    UIEdgeInsets sa = container.safeAreaInsets;
-    CGFloat h = QCButtonH;
-    CGFloat w = [QuickChatButton sizeForDisplayText:trimmed].width;
-    CGFloat bx = container.bounds.size.width - sa.right - QCScreenMargin - w / 2.0;
-    CGFloat by = sa.top + QCScreenMargin + h / 2.0 + 64.0;
+    // 去重：已有同文案则直接选中它并进入定位编辑，不重复堆积
+    for (NSUInteger i = 0; i < self.itemsM.count; i++) {
+        QuickChatItem *existing = self.itemsM[i];
+        if ([existing.text isEqualToString:trimmed]) {
+            self.currentIndex = (NSInteger)i;
+            [self persist];
+            [self ensureCapsule];
+            [self refreshCapsuleDisplay];
+            [self.capsule enterEditMode];
+            [self showDoneButton];
+            [[NSNotificationCenter defaultCenter]
+                postNotificationName:QuickChatItemsDidChangeNotification object:nil];
+            return YES;
+        }
+    }
 
     QuickChatItem *item = [QuickChatItem itemWithText:trimmed];
-    item.x = bx;
-    item.y = by;
+    CGPoint c;
+    if (self.itemsM.count == 0) {
+        c = [self defaultCapsuleCenter];
+    } else if (self.capsule) {
+        c = [self clampCapsuleCenter:self.capsule.center];
+    } else {
+        c = [self defaultCapsuleCenter];
+    }
+    item.x = c.x;
+    item.y = c.y;
+
     [self.itemsM addObject:item];
+    self.currentIndex = (NSInteger)self.itemsM.count - 1;
     [self persist];
 
     [self ensureCapsule];
     [self refreshCapsuleDisplay];
     [self.capsule enterEditMode];
     [self showDoneButton];
+
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:QuickChatItemsDidChangeNotification object:nil];
+    return YES;
+}
+
+- (BOOL)selectItemAtIndex:(NSInteger)index {
+    if (![NSThread isMainThread]) {
+        __block BOOL ok = NO;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            ok = [self selectItemAtIndex:index];
+        });
+        return ok;
+    }
+    if (index < 0 || index >= (NSInteger)self.itemsM.count) return NO;
+
+    self.currentIndex = index;
+    [self persist];
+
+    [self ensureCapsule];
+    QuickChatItem *item = self.currentItem;
+    if (self.capsule && item) {
+        CGPoint c = [self desiredCenterForItem:item];
+        [self.capsule exitEditModeToCenter:c];
+        [self capsuleDidDrop:self.capsule center:c];
+    }
+    [self hideDoneButton];
+
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:QuickChatItemsDidChangeNotification object:nil];
+    return YES;
+}
+
+- (BOOL)deleteItemAtIndex:(NSInteger)index {
+    if (![NSThread isMainThread]) {
+        __block BOOL ok = NO;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            ok = [self deleteItemAtIndex:index];
+        });
+        return ok;
+    }
+    if (index < 0 || index >= (NSInteger)self.itemsM.count) return NO;
+
+    [self.itemsM removeObjectAtIndex:(NSUInteger)index];
+
+    if (self.itemsM.count == 0) {
+        self.currentIndex = 0;
+        [self persist];
+        if (self.capsule) {
+            [self.capsule removeFromSuperview];
+            self.capsule = nil;
+        }
+        [self hideDoneButton];
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:QuickChatItemsDidChangeNotification object:nil];
+        return YES;
+    }
+
+    if (index < self.currentIndex) self.currentIndex -= 1;
+    if (self.currentIndex >= (NSInteger)self.itemsM.count) {
+        self.currentIndex = (NSInteger)self.itemsM.count - 1;
+    }
+    if (self.currentIndex < 0) self.currentIndex = 0;
+    [self persist];
+
+    [self ensureCapsule];
+    [self refreshCapsuleDisplay];
+    QuickChatItem *item = self.currentItem;
+    if (self.capsule && item) {
+        CGPoint c = [self desiredCenterForItem:item];
+        [self.capsule exitEditModeToCenter:c];
+    }
+    [self hideDoneButton];
 
     [[NSNotificationCenter defaultCenter]
         postNotificationName:QuickChatItemsDidChangeNotification object:nil];
@@ -172,7 +308,7 @@
 
     self.capsule = b;
     [[QuickChatOverlay shared] addSubviewTopmost:b];
-    b.center = [self clampCapsuleCenter:b.center];
+    b.center = [self desiredCenterForItem:item];
 }
 
 - (void)refreshCapsuleDisplay {
@@ -180,7 +316,37 @@
     if (!b) return;
     QuickChatItem *item = self.currentItem;
     [b applyDisplayText:[self displayNameForItem:item]];
-    b.center = [self clampCapsuleCenter:b.center];
+    if (item) {
+        b.center = [self desiredCenterForItem:item];
+    }
+}
+
+- (CGPoint)defaultCapsuleCenter {
+    UIView *sv = [QuickChatOverlay shared].container;
+    UIEdgeInsets sa = sv ? sv.safeAreaInsets : UIEdgeInsetsZero;
+    CGSize bs = sv ? sv.bounds.size : [UIScreen mainScreen].bounds.size;
+    CGSize sz = self.capsule ? self.capsule.bounds.size
+                             : [QuickChatButton sizeForDisplayText:@"快捷发言"];
+    CGFloat w = MAX(sz.width, 108.0);
+    CGFloat h = QCButtonH;
+    CGFloat x = bs.width - sa.right - QCScreenMargin - w / 2.0;
+    CGFloat y = sa.top + QCScreenMargin + h / 2.0 + 64.0;
+    CGPoint c = CGPointMake(x, y);
+    return [self clampCapsuleCenter:c];
+}
+
+/// 条目中心坐标；无效/未初始化坐标回落到默认位置，并钳制到屏幕安全区。
+- (CGPoint)desiredCenterForItem:(QuickChatItem *)item {
+    if (!item) return [self defaultCapsuleCenter];
+    CGPoint c = CGPointMake(item.x, item.y);
+    if (!isfinite(c.x) || !isfinite(c.y) || (c.x == 0.0 && c.y == 0.0)) {
+        c = [self defaultCapsuleCenter];
+    } else {
+        c = [self clampCapsuleCenter:c];
+    }
+    item.x = c.x;
+    item.y = c.y;
+    return c;
 }
 
 - (CGPoint)clampCapsuleCenter:(CGPoint)c {
@@ -188,7 +354,9 @@
     if (!sv) return c;
     UIEdgeInsets sa = sv.safeAreaInsets;
     CGRect b = sv.bounds;
-    CGFloat hw = self.capsule.bounds.size.width / 2.0;
+    CGSize sz = self.capsule ? self.capsule.bounds.size
+                             : [QuickChatButton sizeForDisplayText:@"快捷发言"];
+    CGFloat hw = MAX(sz.width, 108.0) / 2.0;
     CGFloat hh = QCButtonH / 2.0;
     CGFloat minX = sa.left + QCScreenMargin + hw;
     CGFloat maxX = b.size.width - sa.right - QCScreenMargin - hw;
@@ -200,14 +368,16 @@
 }
 
 - (void)capsuleDidDrop:(QuickChatButton *)button center:(CGPoint)center {
+    (void)button;
     QuickChatItem *item = self.currentItem;
     if (!item) return;
-    item.x = center.x;
-    item.y = center.y;
+    CGPoint clamped = [self clampCapsuleCenter:center];
+    item.x = clamped.x;
+    item.y = clamped.y;
     [self persist];
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    [ud setDouble:center.x forKey:QCEntryXKey];
-    [ud setDouble:center.y forKey:QCEntryYKey];
+    [ud setDouble:clamped.x forKey:QCEntryXKey];
+    [ud setDouble:clamped.y forKey:QCEntryYKey];
 }
 
 #pragma mark - 「完成设置」按钮
@@ -268,7 +438,7 @@
         return;
     }
     QuickChatItem *item = self.currentItem;
-    if (item.text.length == 0) {
+    if (item == nil || item.text.length == 0) {
         [[QuickChatOverlay shared] showToast:@"先输入一句话"];
         return;
     }

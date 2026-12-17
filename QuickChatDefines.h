@@ -1,8 +1,8 @@
 // ============================================================
 // QuickChatDefines.h
 // 快捷发言 · 全局常量与视觉规范
-// R32 重做：单槽话术；录入 → 悬浮胶囊进入拖拽编辑 → 中上方「完成设置」存位；
-// 常态胶囊点按一次发一次。锚点表见 QuickChatSender.mm（逆向证据来自 RTTI dump）。
+// R47：支持多条话术保存/选择/删除；悬浮按钮固定显示「快捷发言」，点一下直接调用
+// 游戏真实发送入口（sendChatMsg 内部实现，见 QuickChatSender.mm）。
 // ============================================================
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
@@ -48,6 +48,11 @@ static const CGFloat QCDoneButtonTopInset = 64.0f;   // 距安全区顶部
 static NSString * const QCStorageKey   = @"QuickChatItems";
 static NSString * const QCEntryXKey    = @"QuickChatEntryX";
 static NSString * const QCEntryYKey    = @"QuickChatEntryY";
+// 当前选中的话术下标（多条话术中哪一条由悬浮按钮发送）
+static NSString * const QCQuickChatCurrentIndexKey = @"QuickChatCurrentIndex";
+
+// 单条话术 UTF-8 上限（游戏聊天栏单条长度上限内留余量，发送前按字符边界截断）
+static const NSUInteger QCMaxPhraseUTF8Bytes = 240;
 
 // ---------------- 主程序锁定（UUID 不对 = 版本不对，全部锚点作废） ----------------
 static NSString * const QCExpectedBundleUUID = @"FFF6C31F-D057-3D25-B8D7-D1C298B2CF74";

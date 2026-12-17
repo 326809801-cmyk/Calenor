@@ -1,20 +1,21 @@
 // ============================================================
 // QuickChatSender.h
-// 快捷发言 · 发送层（逆向锚点 + 只读自采集 + 发送钩子预留）
+// 快捷发言 · 真实发送层（主程序逆向锚点校验 + 网易 sendChatMsg 调用）
 //
-// 诚实边界（沉默铁律）：
-//   1. 默认发送器为「未接入」状态：sendText 返回 NO 并给出一行说明，
-//      绝不假装已发出；旧版调试桩（打日志冒充成功）已作废移除。
-//   2. 设备端只读扫描主程序镜像符号表 + 字符串段，收集候选地址；
-//      RTTI dump 挖出的虚表 / 槽位锚点在运行期做只读校验。
-//   3. 实例获取路径与调用约定（this / 参数 / 返回）未独立复核前，
-//      不主动调用任何游戏函数；复核通过后把验证过的调用注入 setSendHook。
+// 逆向结论（minecraftpe 3.10.10，UUID FFF6C31F-D057-3D25-B8D7-D1C298B2CF74）：
+//   1. 网易脚本 API `sendChatMsg` 的注册回调（0x103D5D7D4）内部调用
+//      0x103D5C534：`void sendChatMsg(const char *utf8)`。
+//      该函数与 ChatScreenController::_sendChatMessage 共用同一套标准聊天发送链：
+//      触发聊天事件 → 过滤 → 构造 TextPacket(type=Chat) → 经当前 ClientInstance 发包。
+//   2. 调用前逐项校验：主程序 UUID、函数序言字节、全局上下文/活跃 ClientInstance 指针；
+//      任一校验不过即返回失败并给一行提示，绝不调用未验证地址。
+//   3. 不执行重型探针；tap 时仅做数次 vm_read_overwrite 只读校验后发起调用。
 // ============================================================
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// 发送钩子：复核通过后注入。
+/// 发送钩子：可由上层整体替换默认实现。
 /// 返回 YES = 已提交发送；NO = 失败（UI 层显示一行轻提示，不弹窗不阻塞）
 typedef BOOL (^QCSendHook)(NSString *text);
 
@@ -27,19 +28,17 @@ typedef BOOL (^QCSendHook)(NSString *text);
 
 @interface QuickChatSender : NSObject
 
-/// 默认实现：未接入探针发送器（只读锚点校验 + 候选自采集，不发消息）
+/// 默认实现：校验主程序 UUID / 函数序言 / 游戏上下文后调用游戏真实发送入口。
 + (id<QuickChatSending>)defaultSender;
 
-/// 注入真发送实现（复核通过后调用一次即可）
+/// 注入自定义发送实现（可选；不调用则使用默认真实发送）
 + (void)setSendHook:(nullable QCSendHook)hook;
 
-/// 诊断报告（状态页 / 日志直接取用）：
-/// UUID 匹配、RTTI 锚点运行期校验、符号 / 字符串候选清单。
+/// 诊断报告（只读）：UUID、发送入口校验、游戏上下文状态、RTTI 锚点校验。
 + (NSString *)diagnosticReport;
 
-/// 设备端自采集到的候选地址清单（只读）：
-/// 元素字典键：kind(符号/字符串)、needle、detail、address(十六进制串)、
-/// confidence(高/中)、section。供后续 setSendHook 接线，本层不据此主动调用游戏函数。
+/// 已知发送链锚点（只读，运行期地址 = 静态 VA + slide）：
+/// 元素字典键：kind、needle、detail、address(十六进制串)、confidence、section。
 + (NSArray<NSDictionary *> *)candidateAddresses;
 
 @end

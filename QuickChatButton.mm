@@ -101,7 +101,8 @@
     CGSize s = [QuickChatButton sizeForDisplayText:displayText];
     CGPoint c = self.center;
     self.bounds = CGRectMake(0, 0, s.width, s.height);
-    self.layer.cornerRadius = s.height / 2.0;
+    // R46：固定「快捷发言」长方形圆角按钮（10pt），不再做成长胶囊
+    self.layer.cornerRadius = 10.0;
     self.center = c;
     [self setTitle:displayText forState:UIControlStateNormal];
 }
