@@ -40,7 +40,7 @@ Calenor_LDFLAGS = -lz -Wl,-sectcreate,__CLN,__video,CalenorLaunch.bundle/calenor
 Calenor_CODESIGN_FLAGS = -Sentitlements.plist # [修复-BUILD] 保留交接包私有 API 所需 entitlement 配置
 # R27 追加：CalenorPanelBackdropBlur（面板背景模糊）用 Accelerate 的 vImage 做模糊与 CGImage 互转，
 # R24 的框架清单里没有它 → 链接期 Undefined symbols: _vImageBoxConvolve_ARGB8888 等。补链 Accelerate。
-Calenor_FRAMEWORKS = UIKit QuartzCore AVFoundation WebKit Security MediaToolbox MediaPlayer PhotosUI CoreText CoreGraphics CoreMedia CoreFoundation ImageIO CoreImage OpenGLES Metal Accelerate
+Calenor_FRAMEWORKS = UIKit QuartzCore AVFoundation WebKit Security MediaToolbox MediaPlayer PhotosUI CoreText CoreGraphics CoreMedia CoreFoundation ImageIO CoreImage OpenGLES Metal Accelerate UniformTypeIdentifiers
 
 # r7：CalenorLayerHost —— 2D/3D 歌词共享承载窗（同层合并，减少一个全屏透明窗与一条事件路由链）
 # r6：附带字体随 deb 安装到 /Library/MobileSubstrate/DynamicLibraries/CalenorFonts/（懒注册，不进 dylib）
