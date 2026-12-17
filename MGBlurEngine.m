@@ -1022,16 +1022,22 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 // 蒙版层为覆盖全屏的正方形（边长=对角线），梯度半径恒为对角线一半，保证圆形清晰区。
 - (void)updateFocusMaskForView:(UIView *)overlay settings:(MGSettings *)settings {
     if (!_focusMaskLayer || !overlay) return;
+    // R59：严格按“聚焦”开关语义：
+    //   聚焦关闭 → 不加蒙版，整屏都是模糊（动态模糊全屏生效）；
+    //   聚焦打开 → 才启用中心清晰区蒙版，「清晰区半径 / 边缘过渡 / 聚焦强度」滑杆此时可调。
+    if (!settings.focusEnabled) {
+        if (_maskApplied || overlay.layer.mask != nil) {
+            overlay.layer.mask = nil;
+            _maskApplied = NO;
+            _maskLocationsValid = NO;
+        }
+        return;
+    }
     CGFloat w = _layoutSize.width, h = _layoutSize.height;
     CGFloat diag = hypot(w, h);
     if (!isfinite(diag) || diag < 1.0) diag = 1.0;
-    // R52：聚焦清晰区始终生效——开启“聚焦”用用户半径/过渡；未开启也给一个温和中心清晰区（38%/16%），
-    // 避免整屏 HUD/画面一起糊成一层白雾；中心透明=保持清晰，外围不透明=显示模糊。
-    double radius = 0.38, feather = 0.16;
-    if (settings.focusEnabled) {
-        radius = fmax(0.01, fmin(0.60, settings.focusRadius));
-        feather = fmax(0.01, fmin(0.30, settings.focusFeather));
-    }
+    double radius = fmax(0.01, fmin(0.60, settings.focusRadius));
+    double feather = fmax(0.01, fmin(0.30, settings.focusFeather));
     // 清晰半径(px) = radius * 半屏高(h/2)；蒙版梯度半径(px) = diag/2 → 归一位置 = radius*h/diag。
     double rN = radius * (double)h / (double)diag;
     double fN = feather * (double)h / (double)diag;
