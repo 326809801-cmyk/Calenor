@@ -1,4 +1,6 @@
 #import "CLNLaunchController.h"
+#import "CalenorIslandHUD.h"
+#import "CalenorConfig.h"
 #import "CLNConfig.h"
 #import "CLNGlassView.h"
 #import "CLNGlassTextView.h"
@@ -121,7 +123,8 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     UIView *_glowBloom;                   // 阶段 1 中央柔光绽放
     UIView *_rippleView;                  // 阶段 3 触点涟漪
     UIView *_flashView;                   // 阶段 3 全屏 flash
-    UIView *_assemblyLine;                // 阶段 1 字标组装：1px 细线
+    UIView *_assemblyLine;                // 阶段 1 字标组装：1px 细线（R56 已废弃，不再创建/显示）
+    UIView *_barHaloView;                 // R56：加载条外层柔光泛光
     CALayer *_assemblyMask;               // 阶段 1 字标组装：上推露出 mask
     UIView *_dustHost;                    // R40：加载段漂浮微光粒子容器
     NSMutableArray<CALayer *> *_dustLayers;
@@ -170,6 +173,9 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
         CLNSetFloatingBallHidden(YES);
         _floatingBallHiddenByLaunch = YES;
     }
+    // R56：启动页期间隐藏灵动岛 + 标记启动中（阻止悬浮球启动补显），避免加载页上同时挂着悬浮头像/岛，画面更干净。
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"calenor_launch_active"];
+    [[CalenorIslandHUD shared] setSuppressedByMenu:YES];
     [self beginPhaseClock];
 }
 
@@ -215,33 +221,11 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     CGRect big = _frames.wordmarkBig;
     if (big.size.width <= 0 || big.size.height <= 0) { return; }
     NSTimeInterval t0 = _cfg.clnBarAppearDelay;
-    NSTimeInterval lineDur = MAX(_cfg.clnLineGrowDuration, 0.05);
     NSTimeInterval growDur = MAX(_cfg.clnWordmarkGrowDuration, 0.05);
     NSTimeInterval now = CACurrentMediaTime();
 
-    // 1) 1px 细线：宽度 0→字标宽
-    if (!_assemblyLine) {
-        _assemblyLine = [[UIView alloc] initWithFrame:CGRectZero];
-        _assemblyLine.backgroundColor = _cfg.clnWarmWhite;
-        _assemblyLine.layer.cornerRadius = 0.5;
-        _assemblyLine.userInteractionEnabled = NO;
-        [self.view addSubview:_assemblyLine];
-    }
-    CGFloat lineH = 1.0;
-    CGFloat lineY = CGRectGetMidY(big);
-    _assemblyLine.frame = CGRectMake(big.origin.x, lineY - lineH * 0.5, 0, lineH);
-    CALayer *lineLayer = _assemblyLine.layer;
-    CABasicAnimation *lineW = [CABasicAnimation animationWithKeyPath:@"bounds.size.width"];
-    lineW.fromValue = @0;
-    lineW.toValue = @(big.size.width);
-    lineW.duration = lineDur;
-    lineW.beginTime = now + t0;
-    lineW.fillMode = kCAFillModeBackwards;
-    // easeOutQuint 控制点 (0.22, 1, 0.36, 1)
-    lineW.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
-    [lineLayer addAnimation:lineW forKey:@"clnLineGrow"];
-
-    // 2) 字标从细线向上长出：软边蒙版自下而上推开（上缘 32% 羽化），比硬切更丝滑、更有仪式感
+    // R56：删除字标中间那条“1px 细线”——它停留在字标中间像一根无意义的白杠；字标直接软边上推出现。
+    // 字标从下向上长出：软边蒙版自下而上推开（上缘 32% 羽化），比硬切更丝滑、更有仪式感
     _wordmarkBig.hidden = NO;
     CAGradientLayer *mask = [CAGradientLayer layer];
     mask.frame = big;
@@ -260,7 +244,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     maskUp.fromValue = @(big.size.height * 1.5);
     maskUp.toValue = @(big.size.height * 0.5);
     maskUp.duration = growDur;
-    maskUp.beginTime = now + t0 + lineDur;
+    maskUp.beginTime = now + t0;
     maskUp.fillMode = kCAFillModeBackwards;
     // easeOutQuint (0.22, 1, 0.36, 1)：长尾缓停，像舞台幕布缓缓升起
     maskUp.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
@@ -273,8 +257,6 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     [CATransaction setCompletionBlock:^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self || token != self->_teardownToken) { return; }
-        lineLayer.bounds = CGRectMake(0, 0, big.size.width, lineH);
-        self->_assemblyLine.frame = CGRectMake(big.origin.x, lineY - lineH * 0.5, big.size.width, lineH);
         mask.frame = big;
         self->_wordmarkBig.layer.mask = nil;
         self->_assemblyMask = nil;
@@ -409,6 +391,18 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     ];
     [self.view.layer addSublayer:_haloLayer];
 
+    // R56：加载条外层柔光（暖粉白泛光，跟随胶囊尺寸；只做静态阴影+轻微呼吸，无逐帧模糊/无新增大图层）。
+    _barHaloView = [[UIView alloc] initWithFrame:CGRectZero];
+    _barHaloView.backgroundColor = [_cfg.clnWarmWhite colorWithAlphaComponent:0.26];
+    _barHaloView.userInteractionEnabled = NO;
+    _barHaloView.hidden = YES;
+    _barHaloView.layer.cornerCurve = kCACornerCurveContinuous;
+    _barHaloView.layer.shadowColor = [UIColor colorWithRed:1.0 green:0.88 blue:0.96 alpha:1.0].CGColor;
+    _barHaloView.layer.shadowOpacity = 0.85;
+    _barHaloView.layer.shadowRadius = 20.0;
+    _barHaloView.layer.shadowOffset = CGSizeZero;
+    [self.view addSubview:_barHaloView];
+
     _capsule = [[CLNGlassView alloc] initWithFrame:CGRectZero];
     _capsule.userInteractionEnabled = NO;
 
@@ -434,9 +428,9 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     _headView = [[UIView alloc] initWithFrame:CGRectZero];
     _headView.backgroundColor = UIColor.whiteColor;
     _headView.layer.cornerRadius = 5;
-    _headView.layer.shadowColor = UIColor.whiteColor.CGColor;
-    _headView.layer.shadowOpacity = 0.9;
-    _headView.layer.shadowRadius = 6;
+    _headView.layer.shadowColor = [UIColor colorWithRed:1.0 green:0.90 blue:0.97 alpha:1.0].CGColor;
+    _headView.layer.shadowOpacity = 1.0;
+    _headView.layer.shadowRadius = 11;
     _headView.layer.shadowOffset = CGSizeZero;
     _headView.alpha = 0;
     _headView.userInteractionEnabled = NO;
@@ -688,6 +682,11 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.bar;
             _capsule.cornerRadius = frames.barRadius;
+            _barHaloView.hidden = NO;
+            _barHaloView.alpha = 1.0;
+            _barHaloView.frame = CGRectInset(frames.bar, -2.0, -2.0);
+            _barHaloView.layer.cornerRadius = frames.barRadius;
+            _barHaloView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_barHaloView.bounds cornerRadius:frames.barRadius].CGPath;
             CGRect fill = _fillView.frame;
             _fillView.frame = CGRectMake(0, 0, fill.size.width, frames.bar.size.height);
             _fillView.layer.cornerRadius = frames.barRadius;
@@ -710,6 +709,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
             _assemblyLine.hidden = YES;
             _headView.hidden = YES;
             _wordmarkSmall.alpha = 1;
+            _barHaloView.hidden = YES;
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.capsule;
             _capsule.cornerRadius = frames.capsuleRadius;
@@ -906,6 +906,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     CLNLog(@"进入视频页");
     if (_laidOutSize.width <= 0) { [self.view layoutIfNeeded]; }
     _phase = CLNPhaseVideo;
+    _barHaloView.hidden = YES;
     self.view.transform = CGAffineTransformIdentity;
     // R40：加载段那条 1px 细线只属于加载页；进入视频页必须收掉，否则会横在画面中央。
     if (_assemblyLine && !_assemblyLine.hidden) {
@@ -1073,6 +1074,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     __weak typeof(self) weakSelf = self;
     // 细条收拢变胶囊：bounds / center / cornerRadius 一次连续插值，easeOut 无回弹；藏掉边缘细节层。
     [_capsule beginMorph];
+    _barHaloView.hidden = YES;
     [UIView animateWithDuration:_cfg.capsuleMorphDuration delay:0.05
          options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
         __strong typeof(weakSelf) self = weakSelf;
@@ -1397,12 +1399,18 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     [_haloLayer removeAnimationForKey:@"breathing"];
     [self stopLoadingBreath];
     [_videoView stop];
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"calenor_launch_active"];
+    [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
     if (_floatingBallHiddenByLaunch) {
         _floatingBallHiddenByLaunch = NO;
         if (_floatingBallWasVisible) {
             _floatingBallWasVisible = NO;
             CLNSetFloatingBallHidden(NO);
         }
+    }
+    // 启动页期间若悬浮球启动补显被拦下，退场时按用户偏好恢复显示
+    if (![[CalenorConfig shared] boolForKey:@"fb_hidden" default:NO]) {
+        CLNSetFloatingBallHidden(NO);
     }
     [self refreshDiag];
 }

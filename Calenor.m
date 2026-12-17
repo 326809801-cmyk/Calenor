@@ -351,7 +351,9 @@ static void CalenorBootstrapTick(void) {
     BOOL ready = (w.windowScene != nil);
     if (ready || g_yxBootAttempt >= 8) {
         // [r6] 尊重"隐藏悬浮球"持久化：启动不弹球（配置由设置页开关写入）。
-        if ([[CalenorConfig shared] boolForKey:@"fb_hidden" default:NO]) {
+        // R56：启动页进行中同样不补显悬浮球（启动页自己负责隐藏/退场恢复），避免头像叠在启动画面上。
+        if ([[CalenorConfig shared] boolForKey:@"fb_hidden" default:NO]
+            || [[NSUserDefaults standardUserDefaults] boolForKey:@"calenor_launch_active"]) {
             [w hide];
         } else {
             [w show];

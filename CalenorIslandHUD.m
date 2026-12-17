@@ -31,7 +31,7 @@ static const CGFloat kIslandSideInset      = 14.0;  // 左右各 14pt 不贴边
 static const CGFloat kIslandBottomGap      = 10.0;  // 底部 = 安全区 + 10pt
 static const CGFloat kIslandCornerRadius    = 24.0;  // 连续圆角 24pt
 static const CGFloat kIslandContentPad     = 24.0;  // 内容区底部 inset = 底栏高 + 24
-static const CGFloat kIslandContrastMinDiff = 0.05;  // 填充/背景平均亮度差下限（5%）
+static const CGFloat kIslandContrastMinDiff __attribute__((unused)) = 0.05;  // 填充/背景平均亮度差下限（5%）
 
 // 三路径填充：A 玻璃正常 / B 降级·健康失败 / C 极端兜底。中性灰阶永远与背景有色差，禁用纯白实底。
 // 浅：#FAFAF8；深：#1C1C1E。
@@ -105,6 +105,9 @@ static UIImage *CalenorIslandDecodeThumbnail(NSData *data, CGFloat pointSize) {
 - (UIColor *)islandSecondaryTextColor;
 - (UIColor *)islandHairlineColor;
 - (void)applyFloatingAvatarCover;
+- (void)fpsTick:(CADisplayLink *)link;
+- (void)startLiveFPSMonitor;
+- (void)stopLiveFPSMonitor;
 @end
 
 @implementation CalenorIslandHUD {
@@ -135,6 +138,10 @@ static UIImage *CalenorIslandDecodeThumbnail(NSData *data, CGFloat pointSize) {
     NSURLSessionDataTask *_coverTask;
     NSUInteger _coverGeneration;
     NSTimer *_clock;
+    CADisplayLink *_fpsLink; // R56：空闲岛独立测帧率（不依赖 FPS 悬浮窗开关）
+    NSTimeInterval _fpsWindowStart;
+    NSInteger _fpsFrameCount;
+    NSInteger _liveFPS;
     NSDictionary<NSString *, id> *_subtitleTextAttributes;
     UIFont *_subtitleAttributesFont;
     BOOL _enabled;
@@ -209,6 +216,7 @@ static UIImage *CalenorIslandDecodeThumbnail(NSData *data, CGFloat pointSize) {
         _clock = nil;
     } else if (_enabled) {
         [self startClock];
+        if (_idleRow && !_idleRow.hidden) [self startLiveFPSMonitor];
     }
 }
 
@@ -221,6 +229,7 @@ NSTimeInterval CalenorIslandClockInterval(void) { return [CalenorIslandHUD share
 - (void)setEnabled:(BOOL)on { [self applyEnabled:on persist:YES]; }
 
 - (void)applyEnabled:(BOOL)on persist:(BOOL)persist {
+    if (!on) [self stopLiveFPSMonitor];
     _enabled = on;
     _userClosed = !on; // 仅用户主动关（setEnabled NO）记为关闭态；面板抑制不写这个标记
     if (persist) [[CalenorConfig shared] setBool:on forKey:kCalenorIslandOnKey];
@@ -302,6 +311,7 @@ static CGFloat CalenorIslandRGBLuminance(CGFloat r, CGFloat g, CGFloat b) {
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+static CGFloat CalenorIslandColorLuminance(UIColor *color) __attribute__((unused));
 static CGFloat CalenorIslandColorLuminance(UIColor *color) {
     if (!color) return 0.0;
     CGFloat r = 0, g = 0, b = 0, a = 0;
@@ -513,50 +523,35 @@ static UIWindow *CalenorIslandHostWindow(void) {
     _idleRow.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [host addSubview:_idleRow];
 
-    // R53：空闲行改自适应横向 Stack（旧实现按 244.5pt 死坐标摆位，胶囊缩短后会溢出/空一大截）。
+    // R56：空闲态只保留 FPS + 时间，字号放大、胶囊大幅缩短；不再塞延迟/三条分隔线把岛拉得又长又畸形。
     UIStackView *st = [[UIStackView alloc] init];
     st.axis = UILayoutConstraintAxisHorizontal;
     st.alignment = UIStackViewAlignmentCenter;
-    st.spacing = 4.0 * s;
+    st.spacing = 5.5 * s;
     st.translatesAutoresizingMaskIntoConstraints = NO;
     [_idleRow addSubview:st];
 
-    CGFloat iconSize = 9.5 * s;
-    CGFloat numFont = 9.0 * s;
-    CGFloat unitFont = 6.5 * s;
-    CGFloat clockFont = 9.5 * s;
+    CGFloat iconSize = 11.5 * s;
+    CGFloat numFont = 11.5 * s;
+    CGFloat unitFont = 8.0 * s;
+    CGFloat clockFont = 11.5 * s;
 
     NSString *fpsSym = [UIImage systemImageNamed:@"gauge.medium"] ? @"gauge.medium"
                         : ([UIImage systemImageNamed:@"globe"] ? @"globe" : @"waveform");
     _fpsIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:fpsSym]];
-    _fpsIcon.tintColor = [[CalenorTheme shared] accentColor];
+    _fpsIcon.tintColor = _islandLiquidStyle ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.86];
     _fpsIcon.contentMode = UIViewContentModeScaleAspectFit;
     [_fpsIcon.widthAnchor constraintEqualToConstant:iconSize].active = YES;
     [_fpsIcon.heightAnchor constraintEqualToConstant:iconSize].active = YES;
 
-    _fpsNumber = [self makeTextLabel:CGRectZero text:@"--" font:[UIFont systemFontOfSize:numFont weight:UIFontWeightSemibold] color:[self islandPrimaryTextColor]];
-    _fpsUnit = [self makeTextLabel:CGRectZero text:@"FPS" font:[UIFont systemFontOfSize:unitFont weight:UIFontWeightRegular] color:[self islandSecondaryTextColor]];
+    _fpsNumber = [self makeTextLabel:CGRectZero text:@"--" font:[UIFont monospacedDigitSystemFontOfSize:numFont weight:UIFontWeightSemibold] color:[self islandPrimaryTextColor]];
+    _fpsUnit = [self makeTextLabel:CGRectZero text:@"FPS" font:[UIFont systemFontOfSize:unitFont weight:UIFontWeightMedium] color:[self islandSecondaryTextColor]];
 
-    UIView *sep1 = [[UIView alloc] init];
-    sep1.backgroundColor = [self islandHairlineColor];
-    [sep1.widthAnchor constraintEqualToConstant:1.0].active = YES;
-    [sep1.heightAnchor constraintEqualToConstant:10.0 * s].active = YES;
-    _hairline1 = sep1;
-
-    _latencyIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"link"]];
-    _latencyIcon.tintColor = [self islandSecondaryTextColor];
-    _latencyIcon.contentMode = UIViewContentModeScaleAspectFit;
-    [_latencyIcon.widthAnchor constraintEqualToConstant:iconSize].active = YES;
-    [_latencyIcon.heightAnchor constraintEqualToConstant:iconSize].active = YES;
-
-    _latNumber = [self makeTextLabel:CGRectZero text:@"--" font:[UIFont systemFontOfSize:numFont weight:UIFontWeightSemibold] color:[self islandPrimaryTextColor]];
-    _latUnit = [self makeTextLabel:CGRectZero text:@"ms" font:[UIFont systemFontOfSize:unitFont weight:UIFontWeightRegular] color:[self islandSecondaryTextColor]];
-
-    UIView *sep2 = [[UIView alloc] init];
-    sep2.backgroundColor = [self islandHairlineColor];
-    [sep2.widthAnchor constraintEqualToConstant:1.0].active = YES;
-    [sep2.heightAnchor constraintEqualToConstant:10.0 * s].active = YES;
-    _hairline2 = sep2;
+    UIView *sep = [[UIView alloc] init];
+    sep.backgroundColor = [self islandHairlineColor];
+    [sep.widthAnchor constraintEqualToConstant:1.0].active = YES;
+    [sep.heightAnchor constraintEqualToConstant:13.0 * s].active = YES;
+    _hairline1 = sep;
 
     _clockIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"clock"]];
     _clockIcon.tintColor = [self islandSecondaryTextColor];
@@ -567,15 +562,15 @@ static UIWindow *CalenorIslandHostWindow(void) {
     _clockLabel = [self makeTextLabel:CGRectZero text:@"--:--" font:[UIFont monospacedDigitSystemFontOfSize:clockFont weight:UIFontWeightSemibold] color:[self islandPrimaryTextColor]];
     _clockLabel.textAlignment = NSTextAlignmentCenter;
 
-    for (UIView *v in @[_fpsIcon, _fpsNumber, _fpsUnit, sep1, _latencyIcon, _latNumber, _latUnit, sep2, _clockIcon, _clockLabel]) {
+    for (UIView *v in @[_fpsIcon, _fpsNumber, _fpsUnit, sep, _clockIcon, _clockLabel]) {
         v.translatesAutoresizingMaskIntoConstraints = NO;
         [st addArrangedSubview:v];
     }
     [NSLayoutConstraint activateConstraints:@[
         [st.centerXAnchor constraintEqualToAnchor:_idleRow.centerXAnchor],
         [st.centerYAnchor constraintEqualToAnchor:_idleRow.centerYAnchor],
-        [st.leadingAnchor constraintGreaterThanOrEqualToAnchor:_idleRow.leadingAnchor constant:6.0],
-        [st.trailingAnchor constraintLessThanOrEqualToAnchor:_idleRow.trailingAnchor constant:-6.0],
+        [st.leadingAnchor constraintGreaterThanOrEqualToAnchor:_idleRow.leadingAnchor constant:8.0],
+        [st.trailingAnchor constraintLessThanOrEqualToAnchor:_idleRow.trailingAnchor constant:-8.0],
     ]];
 }
 
@@ -643,14 +638,15 @@ static UIWindow *CalenorIslandHostWindow(void) {
 
     // I-3：长度可调——信息胶囊宽度乘系数（越界钳制回默认），重建时取值一次。
     // R53：灵动岛整体缩短（244.5→190 基准），长度系数仍可 0.70–1.35 横调；信息胶囊/整体胶囊都跟着收窄。
+    // R56：空闲只放 FPS+时间，基准再缩短（190→140）；长度滑杆仍可 0.70–1.35 横调。
     CGFloat lengthFactor = [[CalenorConfig shared] floatForKey:kCalenorIslandLengthKey default:1.0];
     lengthFactor = isfinite(lengthFactor) ? MAX(0.70, MIN(1.35, lengthFactor)) : 1.0;
-    CGFloat rowW = 190.0 * s * lengthFactor;
+    CGFloat rowW = 140.0 * s * lengthFactor;
 
     UIView *infoHost = nil;
     if (style == 1) {
         // 整体胶囊：左封面 + 同一信息宿主（空闲行 / 播放行切换）
-        CGFloat W = MAX(rowW + 44.0, iPad ? 232.0 : 220.0);
+        CGFloat W = MAX(rowW + 40.0, iPad ? 200.0 : 190.0);
         W = MIN(W, regionW);
         CGFloat x = regionX + MAX(0.0, (regionW - W) / 2.0);
         container.frame = CGRectMake(x, barY, W, H);
@@ -670,7 +666,7 @@ static UIWindow *CalenorIslandHostWindow(void) {
     } else {
         // D1：分离双胶囊——左圆胶囊只放封面；右长条信息胶囊与整体胶囊信息同源（空闲行/播放行）。
         CGFloat d = H, gap = 10.0;
-        CGFloat barW = MAX(rowW + 16.0, iPad ? 194.0 : 184.0);
+        CGFloat barW = MAX(rowW + 6.0, iPad ? 172.0 : 164.0);
         CGFloat totalW = d + gap + barW;
         totalW = MIN(totalW, regionW);
         CGFloat x0 = regionX + MAX(0.0, (regionW - totalW) / 2.0);
@@ -731,6 +727,7 @@ static UIWindow *CalenorIslandHostWindow(void) {
     BOOL playing = (st.state == CalenorPlaybackStatePlaying && st.trackId > 0 && st.title.length > 0);
     // D5：强制空闲——即使正在播放歌词，岛也保持空闲态（时间 / 延迟 / 帧率）。
     if (playing && ![self forceIdleEnabled]) {
+        [self stopLiveFPSMonitor];
         _idleRow.hidden = YES;
         _playRow.hidden = NO;
         if (![_titleLabel.text isEqualToString:st.title]) _titleLabel.text = st.title; // v1.9.2.2：同值跳过，免 1Hz relayout
@@ -837,6 +834,7 @@ static UIWindow *CalenorIslandHostWindow(void) {
     _playRow.hidden = YES;
     [_subtitleLabel.layer removeAnimationForKey:@"yx_island_marquee"];
     [self applyFloatingAvatarCover];
+    [self startLiveFPSMonitor];
     [self tickClock]; // FPS 文本 + 当前时间（HH:mm）在此刷新，随秒更新
 }
 
@@ -849,6 +847,37 @@ static UIWindow *CalenorIslandHostWindow(void) {
         _loadedCoverURL = nil; // 头像不占封面缓存标记，下次播放照常加载真实封面
     }
     _coverImg.alpha = 1.0;
+}
+
+// R56：空闲岛自己用 CADisplayLink 统计帧率（0.5s 窗口），不依赖“帧率显示”浮窗是否开启；
+// 只在空闲行可见时运行，播放/隐藏/关闭即停，回调仅做计数，开销可忽略。
+- (void)startLiveFPSMonitor {
+    if (_fpsLink || !_enabled || _suppressedByMenu) return;
+    _fpsFrameCount = 0;
+    _fpsWindowStart = CACurrentMediaTime();
+    _fpsLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(fpsTick:)];
+    _fpsLink.preferredFramesPerSecond = 60;
+    [_fpsLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopLiveFPSMonitor {
+    [_fpsLink invalidate];
+    _fpsLink = nil;
+    _fpsFrameCount = 0;
+    _liveFPS = 0;
+}
+
+- (void)fpsTick:(__unused CADisplayLink *)link {
+    _fpsFrameCount += 1;
+    NSTimeInterval now = CACurrentMediaTime();
+    NSTimeInterval elapsed = now - _fpsWindowStart;
+    if (elapsed >= 0.5) {
+        NSInteger fps = (NSInteger)llround((double)_fpsFrameCount / elapsed);
+        _liveFPS = MAX(0, MIN(240, fps));
+        _fpsFrameCount = 0;
+        _fpsWindowStart = now;
+        [self tickClock];
+    }
 }
 
 - (void)startClock {
@@ -888,7 +917,8 @@ static UIWindow *CalenorIslandHostWindow(void) {
     }
     CalenorFPSHUDManager *fpsManager = [CalenorFPSHUDManager shared];
     NSInteger fps = fpsManager.lastFPS;
-    NSString *fpsText = (fpsManager.isEnabled && fps >= 0) ? [NSString stringWithFormat:@"%ld", (long)fps] : @"--";
+    if (!fpsManager.isEnabled || fps < 0) fps = _liveFPS;
+    NSString *fpsText = (fps > 0) ? [NSString stringWithFormat:@"%ld", (long)fps] : @"--";
     if (![_fpsNumber.text isEqualToString:fpsText]) _fpsNumber.text = fpsText;
     // 延迟段：当前无真实 RTT/网络延迟源，保持占位 "-- ms"（与 v1.9.4 口径一致，不做假数据）。
     if (![_latNumber.text isEqualToString:@"--"]) _latNumber.text = @"--";

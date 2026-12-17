@@ -131,7 +131,7 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _clnFullscreenFallbackControl = YES;
 
         // —— R32C 动效时间轴 ——
-        _clnStage1Duration = 3.6;               // 阶段 1 总时长 2.0~3.0
+        _clnStage1Duration = 4.6;               // R56：阶段 1 总时长在当前 3.6s 基础上 +1s → 4.6s
         _clnGlowBloomDuration = 0.8;
         _clnGlowBloomPeak = 0.18;
         _clnLineGrowDuration = 0.48;
@@ -223,8 +223,8 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
     if (_launchWindowTimeoutSeconds < 5.0) { _launchWindowTimeoutSeconds = 20.0; }
     if (_revealSweepPeakAlpha < 0.0) { _revealSweepPeakAlpha = 0.0; }
     if (_revealSweepPeakAlpha > 0.18) { _revealSweepPeakAlpha = 0.18; }
-    if (_clnStage1Duration < 2.0) { _clnStage1Duration = 3.6; }
-    if (_clnStage1Duration > 4.4) { _clnStage1Duration = 4.4; }
+    if (_clnStage1Duration < 2.0) { _clnStage1Duration = 4.6; }
+    if (_clnStage1Duration > 5.0) { _clnStage1Duration = 5.0; }
     if (_clnDropFrameInterval <= 0.0) { _clnDropFrameInterval = 1.5 / 60.0; }
 }
 
