@@ -1160,6 +1160,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     if (_backdropView.image) { _videoView.backdropImage = _backdropView.image; }
     [_videoView play];
     [self armFallbackTap];
+    // R65：视频页一出现即可单次点击启动——第一下点“启动游戏”或屏幕任意非设置区域就立刻触发退场动画，
+    // 不再等 6 秒兜底武装（旧逻辑在第一下点击时可能被兜底忽略，表现为“还得再点一下屏幕”）。
+    _fallbackArmed = YES;
 
     [self stopLoadingBreath];
 
@@ -1750,8 +1753,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
             gen.requestedTimeToleranceBefore = CMTimeMakeWithSeconds(0.5, 600);
             gen.requestedTimeToleranceAfter = CMTimeMakeWithSeconds(0.5, 600);
             CMTime t = CMTimeMakeWithSeconds(1.0, 600);
-            [gen generateCGImageAsynchronouslyForTime:t completionHandler:^(CGImageRef image, CMTime actualTime, NSError *error) {
-                (void)actualTime; (void)error;
+            void (^deliver)(CGImageRef) = ^(CGImageRef image) {
                 if (!image) return;
                 UIImage *ui = [UIImage imageWithCGImage:image];
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -1760,7 +1762,20 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
                     self2->_mediaThumbCache[key] = ui;
                     iv.image = ui;
                 });
-            }];
+            };
+            if (@available(iOS 16.0, *)) {
+                [gen generateCGImageAsynchronouslyForTime:t completionHandler:^(CGImageRef image, CMTime actualTime, NSError *error) {
+                    (void)actualTime; (void)error;
+                    deliver(image);
+                }];
+            } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                CGImageRef img = [gen copyCGImageAtTime:t actualTime:NULL error:NULL];
+#pragma clang diagnostic pop
+                deliver(img);
+                if (img) CGImageRelease(img);
+            }
         }
     });
 }
@@ -2136,6 +2151,19 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [self refreshDiag];
     _phase = CLNPhaseRevealing;
     _capsule.userInteractionEnabled = NO;
+    // R65：退场动画链自动走完（铺开→字标→收束→finish）；若任何动画 completion 被系统打断，
+    // 4.2s 看门狗强制 finish，绝不要求用户再点一下屏幕才能进游戏。
+    NSInteger autoToken = _teardownToken;
+    __weak typeof(self) autoWeak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(autoWeak) self2 = autoWeak;
+        if (!self2 || autoToken != self2->_teardownToken) return;
+        if (self2->_phase == CLNPhaseRevealing) {
+            CLNLog(@"退场链看门狗：未自动 finish，强制完成");
+            [self2 finish];
+        }
+    });
     [self stopDropProbe];
     [_softHaptic impactOccurred];
     [_haloLayer removeAnimationForKey:@"breathing"];
