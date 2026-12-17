@@ -180,8 +180,8 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 - (double)lastFrameCostMs { return _lastFrameCostMs; }
 - (BOOL)gpuBypassed { return MGRenderStateIsBypassed(); }
 - (double)publishedIntensityMaxLastSecond { return _intensityMaxRecent; }
-- (NSString *)kernel { return @"ca_motion_trail"; }
-- (NSString *)mixSource { return @"backdrop_blur+streak"; }
+- (NSString *)kernel { return _glesActive ? @"gles_history_dir_focus" : @"ca_motion_trail"; }
+- (NSString *)mixSource { return _glesActive ? @"gles_cur+h0+h1+h2+focus" : @"backdrop_blur+streak"; }
 - (double)compositeMaxAlpha { return kMotionMaxBlurAlpha; }
 - (NSString *)fovSource { return _fovAssumed ? @"assumed" : @"game"; }
 - (double)dtNorm { return _dtNorm; }
@@ -213,11 +213,11 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 - (BOOL)perfBypass { return MGRenderStatePerfBypass(); }
 - (BOOL)neighborMaxSeen { return NO; }
 - (int)tileSize { return 0; }
-- (int)sampleCount { return 2; }
+- (int)sampleCount { return _glesActive ? 16 : 2; }
 - (int)uiTouchRejectedCount { return 0; }
-- (int)entryFramebuffer { return 0; }
-- (int)compositeFramebuffer { return 0; }
-- (BOOL)compositeTargetNonDefault { return NO; }
+- (int)entryFramebuffer { return _glesActive ? MGRenderStateEntryFramebuffer() : 0; }
+- (int)compositeFramebuffer { return _glesActive ? MGRenderStateCompositeFramebuffer() : 0; }
+- (BOOL)compositeTargetNonDefault { return _glesActive ? MGRenderStateCompositeTargetNonDefault() : NO; }
 - (int)metalLayerMismatchCount { return 0; }
 - (BOOL)outputVisibleSuspect { return NO; }
 - (NSString *)visualTestState { return _testState ?: @"idle"; }
@@ -302,6 +302,9 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
         return;
     }
     [self applyMasterState];
+    if (_glesActive && _hooksActive) {
+        MGGLESBlurSetActive([MGSettings sharedSettings].masterEnabled ? YES : NO);
+    }
     [self wakeDisplayLink];
 }
 
@@ -367,32 +370,45 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 - (void)activateHooks {
     if (_hooksActive) return;
     if ([CalenorConfig shared].perfMode) return;
-    // R83：优先走 MotionBlur 同款 GLES presentFramebuffer 真后处理（历史拖影+方向模糊+聚焦）；
-    // 找不到 EAGLView/presentFramebuffer 才回退下方 CABackdropLayer 覆盖层。
-    if (MGGLESBlurInstall()) {
-        _hooksActive = YES;
-        _glesActive = YES;
+    _hooksActive = YES;
+    // R89：优先 MotionBlur 同款 GLES presentFramebuffer 后处理；失败回退下方 CABackdropLayer 覆盖层。
+    BOOL gles = MGGLESBlurInstall();
+    _glesActive = gles;
+    if (gles) {
+        MGGLESBlurSetActive(YES);
+        [self removeOverlay];
         MGRenderStateSetHookInstalled(YES);
         MGRenderStateSetPath(@"gles_postprocess");
-        MGRenderStateSetStatus(@"动态模糊就绪：GLES 后处理（历史拖影 + 聚焦）");
-        return;
+        MGRenderStateSetStatus(@"动态模糊就绪：GLES 后处理（4 帧历史 + 方向拖影 + 聚焦）");
+        MGRenderStateSetQualityDivisor(1);
+        MGRenderStateSetAccumReady(YES);
+        MGRenderStateSetTargetLayer(NULL);
+        MGRenderStateSetEncoderDispatched(NO);
+        MGRenderStateSetCameraDriven(NO);
+        MGRenderStateSetTriggerSource(0);
+        MGRenderStateSetAngularSpeed(0.0);
+        MGRenderStateSetShutterPx(0.0);
+        MGRenderStateSetUiTouchRejectedCount(0);
+        MGRenderStatePublish(0.0, 0.0, 0.0, -1.0);
+        MGRenderStatePublishRotation(0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0);
+        MGRenderStateSetVelocityFlow(0.0, 0.0, 0.0, 0.0);
+    } else {
+        // 触摸链路不再参与速度场：MGTouchMotionSource 已改为空实现（旧 sendEvent swizzle 会死递归）。
+        MGTouchMotionSourceInstall();
+        MGRenderStateSetQualityDivisor(4);
+        MGRenderStateSetAccumReady(NO);
+        MGRenderStateSetTargetLayer(NULL);
+        MGRenderStateSetHookInstalled(NO);
+        MGRenderStateSetEncoderDispatched(NO);
+        MGRenderStateSetCameraDriven(NO);
+        MGRenderStateSetTriggerSource(0);
+        MGRenderStateSetAngularSpeed(0.0);
+        MGRenderStateSetShutterPx(0.0);
+        MGRenderStateSetUiTouchRejectedCount(0);
+        MGRenderStatePublish(0.0, 0.0, 0.0, -1.0);
+        MGRenderStatePublishRotation(0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0);
+        MGRenderStateSetVelocityFlow(0.0, 0.0, 0.0, 0.0);
     }
-    _hooksActive = YES;
-    // 触摸链路不再参与速度场：MGTouchMotionSource 已改为空实现（旧 sendEvent swizzle 会死递归）。
-    MGTouchMotionSourceInstall();
-    MGRenderStateSetQualityDivisor(4);
-    MGRenderStateSetAccumReady(NO);
-    MGRenderStateSetTargetLayer(NULL);
-    MGRenderStateSetHookInstalled(NO);
-    MGRenderStateSetEncoderDispatched(NO);
-    MGRenderStateSetCameraDriven(NO);
-    MGRenderStateSetTriggerSource(0);
-    MGRenderStateSetAngularSpeed(0.0);
-    MGRenderStateSetShutterPx(0.0);
-    MGRenderStateSetUiTouchRejectedCount(0);
-    MGRenderStatePublish(0.0, 0.0, 0.0, -1.0);
-    MGRenderStatePublishRotation(0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0);
-    MGRenderStateSetVelocityFlow(0.0, 0.0, 0.0, 0.0);
     if (!_displayLink) {
         _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(handleFrame:)];
         if (_displayLink) {
@@ -418,6 +434,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     if (!_hooksActive && !_overlayWindow && !_overlayView && !_displayLink) return;
     _hooksActive = NO;
     _glesActive = NO;
+    MGGLESBlurSetActive(NO);
     MGTouchMotionSourceUninstall();
     MGGLESBlurUninstall();
     MGMetalBlurUninstall();
@@ -482,12 +499,14 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     _applicationActive = YES;
     // 回前台时清掉可能错过的键盘隐藏态，避免 _keyboardVisible 卡在 YES 导致永不恢复。
     _keyboardVisible = NO;
+    if (_glesActive && _hooksActive) MGGLESBlurSetActive(YES);
     [self wakeDisplayLink];
 }
 
 - (void)applicationWillResignActive:(NSNotification *)note {
     (void)note;
     _applicationActive = NO;
+    if (_glesActive) MGGLESBlurSetActive(NO);
     [self collapseImmediately];
     if (_displayLink) _displayLink.paused = YES;
 }
@@ -495,6 +514,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 - (void)keyboardWillShow:(NSNotification *)note {
     (void)note;
     _keyboardVisible = YES;
+    if (_glesActive) MGGLESBlurSetActive(NO);
     [self collapseImmediately];
     if (_displayLink) _displayLink.paused = YES;
 }
@@ -502,6 +522,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 - (void)keyboardWillHide:(NSNotification *)note {
     (void)note;
     _keyboardVisible = NO;
+    if (_glesActive && _hooksActive) MGGLESBlurSetActive(YES);
     [self wakeDisplayLink];
 }
 
@@ -527,13 +548,22 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 #pragma mark - 每帧主循环
 
 - (void)handleFrame:(CADisplayLink *)link {
-    if (_glesActive) return; // R83：GLES 后处理模式下不走覆盖层帧循环
     CalenorPerfSubsysBegin(CalenorPerfSubsysBlur);
     CFAbsoluteTime frameStart = CFAbsoluteTimeGetCurrent();
     if (!_running || !_hooksActive || !link) {
         CalenorPerfSubsysEnd(CalenorPerfSubsysBlur);
         return;
     }
+    // R89：GLES 路径若连续失败触发 bypass，则卸载钩子并回退到覆盖层（单后端，不双开）。
+    if (_glesActive && MGGLESBlurIsBypassed()) {
+        _glesActive = NO;
+        MGGLESBlurSetActive(NO);
+        MGGLESBlurUninstall();
+        MGRenderStateSetHookInstalled(NO);
+        MGRenderStateSetPath(@"ca_motion_trail");
+        MGRenderStateSetStatus(@"GLES 后处理失败，回退覆盖层");
+    }
+    BOOL glesMode = _glesActive;
     if (kMGOverlayRetired) { // R67：整条覆盖层模糊/聚焦路径停用，零合成、零白雾
         [self hideOverlay];
         MGRenderStatePublish(0.0, 0.0, 0.0, -1.0);
@@ -626,16 +656,33 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     if (target <= 0.0 && _publishedIntensity < 0.004) _publishedIntensity = 0.0;
     if (_publishedIntensity > _peakIntensity) _peakIntensity = _publishedIntensity;
 
+    // R89：发布给 GLES 钩子的方向（已转成屏幕运动方向；测试相位由钩子用 testPhase 自算）。
+    double pubDirX = 0.0, pubDirY = 0.0;
     if (testing) {
         MGRenderStatePublish(1.0, 0.0, 0.0, testPhase);
     } else {
-        MGRenderStatePublish(_publishedIntensity, 0.0, 0.0, -1.0);
+        if (_publishedIntensity > 0.0001) {
+            double mag = hypot(flowX, flowY);
+            if (mag > 1e-6) {
+                pubDirX = -flowX / mag;
+                pubDirY = -flowY / mag;
+            } else {
+                double rx = dYaw * focalX * aspect;
+                double ry = dPitch * focalY;
+                double m2 = hypot(rx, ry);
+                if (m2 > 1e-6) {
+                    pubDirX = -rx / m2;
+                    pubDirY = -ry / m2;
+                }
+            }
+        }
+        MGRenderStatePublish(_publishedIntensity, pubDirX, pubDirY, -1.0);
     }
 
     double dtNorm = fmax(0.0, fmin(dt, 0.05)) / (1.0 / 60.0);
     _dtNorm = dtNorm;
     _velocityMaxPx = velPx;
-    MGRenderStateSetEncoderDispatched(NO);
+    if (!glesMode) MGRenderStateSetEncoderDispatched(NO);
     MGRenderStateSetCameraDriven(cameraDriven);
     if (kMGOverlayRetired) {
         [self hideOverlay];
@@ -676,7 +723,17 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 
     BOOL overlayShown = NO;
     BOOL overlayReady = NO;
-    if (active) {
+    if (glesMode) {
+        // GLES 后处理在游戏 presentFramebuffer 内完成；这里只负责相机采样/参数发布/测试判定。
+        overlayReady = YES;
+        if (testing) {
+            int presNow = MGRenderStatePresentSeenCount();
+            if (presNow > _testPresentStart) {
+                _testOverlaySeen = YES;
+                overlayShown = YES;
+            }
+        }
+    } else if (active) {
         if ([self ensureOverlayWindow]) {
             overlayReady = YES;
             [self layoutOverlayIfNeeded];
@@ -913,6 +970,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 }
 
 - (BOOL)ensureOverlayWindow {
+    if (_glesActive) return NO; // R89：GLES 后处理在游戏 FBO 内完成，绝不叠覆盖层
     if (kMGOverlayRetired) return NO; // R67：覆盖层方案退役，不再创建全屏模糊窗
     if (![NSThread isMainThread]) return NO;
     if (_overlayWindow) {
