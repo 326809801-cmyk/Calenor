@@ -263,11 +263,9 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
         s.workQueue = dispatch_queue_create("com.yxtools.player-engine", DISPATCH_QUEUE_SERIAL);
         // v1.9.13c 修复（音乐无声元凶）：12b 版此处直接读 floatForKey，从未设置过时返回 0 →
         // 每次起播 player.volume=0（无声）。改为：键不存在时默认满音量。
-        if ([[NSUserDefaults standardUserDefaults] objectForKey:@"yx_music_vol"]) {
-            s.musicVol = MAX(0.0, MIN(1.0, (CGFloat)[[NSUserDefaults standardUserDefaults] floatForKey:@"yx_music_vol"]));
-        } else {
-            s.musicVol = 0.72; // [修复-AUDIO] 默认保留游戏音效余量
-        }
+        // R78：所有音乐（本地/内置/网易云）进来统一 40% 音量
+        s.musicVol = 0.40;
+        [[NSUserDefaults standardUserDefaults] setFloat:0.40f forKey:@"yx_music_vol"];
         // 电话/闹钟等中断：暂停；结束后不自动恢复（游戏场景避免突兀出声）
         [[NSNotificationCenter defaultCenter] addObserver:s
                                                  selector:@selector(onInterruption:)
@@ -589,6 +587,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
 }
 
 - (void)playQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(NSString *)queueTitle {
+    self.musicVol = 0.40; [self applyMusicVolumeLive:0.40]; [self persistMusicVolume]; // R78：每首/每队列进来音量 40
     if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) return;
     CalenorRoamQueue *roam = [CalenorRoamQueue shared];
     if (roam.active) {
@@ -608,6 +607,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
 
 // R47：漫游供曲方专用起播入口（不走上面的外部退出逻辑，避免自己停掉自己）。
 - (void)playRoamQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(NSString *)queueTitle {
+    self.musicVol = 0.40; [self applyMusicVolumeLive:0.40]; [self persistMusicVolume]; // R78：漫游同样 40
     if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) return;
     self.roamQueueOwned = YES;
     [self startQueue:tracks startIndex:index queueTitle:queueTitle];
@@ -747,7 +747,7 @@ static CFTimeInterval gLastLiveVolTs = 0.0;
     [self persistMusicVolume];
 }
 - (CGFloat)musicVolume {
-    if (self.musicVol <= 0 && ![[NSUserDefaults standardUserDefaults] objectForKey:@"yx_music_vol"]) return 0.72;
+    if (self.musicVol <= 0) return 0.40;
     return self.musicVol;
 }
 

@@ -58,9 +58,9 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
 
         // R49：左上角标改回“精致小标”——旧值按屏高 10.4% 算在 iPad 上是 92pt，视觉像一张大标题贴在黑边上。
         // R71：左上角字标再大一点点（0.104→0.114），并增强液态玻璃质感
-        _wordmarkFontRatio = 0.135;
-        _wordmarkFontMin = 30;
-        _wordmarkFontMax = 156;
+        _wordmarkFontRatio = 0.122;
+        _wordmarkFontMin = 28;
+        _wordmarkFontMax = 140;
         _wordmarkLeftRatio = 0.028;
         _wordmarkTopRatio = 0.032;
 
@@ -133,7 +133,7 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _clnFullscreenFallbackControl = YES;
 
         // —— R32C 动效时间轴 ——
-        _clnStage1Duration = 3.1;               // R71：加载总时长缩短 1.5s（4.6→3.1），横条约 2.48s 走完
+        _clnStage1Duration = 2.3;               // R78：再减 0.8s（3.1→2.3），横条约 1.68s 走完
         _clnGlowBloomDuration = 0.8;
         _clnGlowBloomPeak = 0.18;
         _clnLineGrowDuration = 0.48;
@@ -225,7 +225,7 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
     if (_launchWindowTimeoutSeconds < 5.0) { _launchWindowTimeoutSeconds = 20.0; }
     if (_revealSweepPeakAlpha < 0.0) { _revealSweepPeakAlpha = 0.0; }
     if (_revealSweepPeakAlpha > 0.18) { _revealSweepPeakAlpha = 0.18; }
-    if (_clnStage1Duration < 2.0) { _clnStage1Duration = 3.1; }
+    if (_clnStage1Duration < 2.0) { _clnStage1Duration = 2.3; }
     if (_clnStage1Duration > 5.0) { _clnStage1Duration = 5.0; }
     if (_clnDropFrameInterval <= 0.0) { _clnDropFrameInterval = 1.5 / 60.0; }
 }

@@ -77,7 +77,7 @@ static const CGFloat CLNShadowPadding = 24;
         [_contentView addSubview:_effectView];
 
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
-        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.085 : 0.10];
+        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.055 : 0.10];
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
         [_contentView addSubview:_tintView];
@@ -87,7 +87,7 @@ static const CGFloat CLNShadowPadding = 24;
         _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _overlayView.userInteractionEnabled = NO;
         // 系统玻璃自带高光，叠加的收一半
-        _overlayView.alpha = _usesSystemGlass ? 0.74 : 1.0; // R71：强化镜面边/棱彩/厚度，让液态字标有真实玻璃体
+        _overlayView.alpha = _usesSystemGlass ? 0.86 : 1.0; // R78：镜面/棱彩再提亮，让左上角标更接近液态玻璃
         [_contentView addSubview:_overlayView];
 
         // 一道从左扫到右的斜向高光
@@ -240,13 +240,13 @@ static const CGFloat CLNShadowPadding = 24;
         // 泛光：把左上那条高光模糊后晕开（更亮，液态玻璃边缘的光晕）
         CGContextSaveGState(cg);
         CGContextSetShadowWithColor(cg, CGSizeZero, self.font.pointSize * 0.065,
-                                    [UIColor colorWithWhite:1.0 alpha:0.80].CGColor);
+                                    [UIColor colorWithWhite:1.0 alpha:0.92].CGColor);
         [rimTopLeft drawInRect:full];
         CGContextRestoreGState(cg);
 
         // 棱彩折射边：冷蓝 + 暖粉两条错位细边，制造液态玻璃的色散
-        [rimPrism drawInRect:full blendMode:kCGBlendModeNormal alpha:0.42];
-        [rimWarm drawInRect:full blendMode:kCGBlendModeNormal alpha:0.34];
+        [rimPrism drawInRect:full blendMode:kCGBlendModeNormal alpha:0.55];
+        [rimWarm drawInRect:full blendMode:kCGBlendModeNormal alpha:0.46];
 
         // 锐利的高光边：左上强，右下弱
         [rimTopLeft drawInRect:full blendMode:kCGBlendModeNormal alpha:1.0];
@@ -278,7 +278,7 @@ static const CGFloat CLNShadowPadding = 24;
     if (!output) { return; }
 
     _shadowLayer.contents = (__bridge_transfer id)output;
-    _shadowLayer.opacity = 0.44;
+    _shadowLayer.opacity = 0.52;
     _shadowLayer.frame = CGRectOffset(CGRectInset(self.bounds, -pad, -pad), 0, 3);
 }
 
