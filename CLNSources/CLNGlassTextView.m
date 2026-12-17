@@ -2,6 +2,9 @@
 #import "CalenorPerfLog.h"
 #import "CLNGlassBridge.h"
 #import <CoreImage/CoreImage.h>
+#import <math.h>
+#import <stdlib.h>
+#import <string.h>
 
 static CIContext *CLNGlassCIContext(void) {
     static CIContext *context;
@@ -11,6 +14,59 @@ static CIContext *CLNGlassCIContext(void) {
 }
 
 static const CGFloat CLNShadowPadding = 24;
+
+// R88：轻量可分离盒式模糊（滑窗 O(N)，只在布局时跑一次，不进渲染循环）。
+static void CLNBoxPassH(const float *src, float *dst, size_t w, size_t h, int k) {
+    float win = (float)(2 * k + 1);
+    for (size_t y = 0; y < h; y++) {
+        const float *row = src + y * w;
+        float *out = dst + y * w;
+        float sum = 0.0f;
+        for (int j = -k; j <= k; j++) {
+            long xx = j < 0 ? 0 : (j >= (long)w ? (long)w - 1 : j);
+            sum += row[xx];
+        }
+        for (size_t x = 0; x < w; x++) {
+            out[x] = sum / win;
+            long sub = (long)x - k;
+            if (sub < 0) sub = 0;
+            long add = (long)x + k + 1;
+            if (add >= (long)w) add = (long)w - 1;
+            sum += row[add] - row[sub];
+        }
+    }
+}
+
+static void CLNBoxPassV(const float *src, float *dst, size_t w, size_t h, int k) {
+    float win = (float)(2 * k + 1);
+    for (size_t x = 0; x < w; x++) {
+        float sum = 0.0f;
+        for (int j = -k; j <= k; j++) {
+            long yy = j < 0 ? 0 : (j >= (long)h ? (long)h - 1 : j);
+            sum += src[(size_t)yy * w + x];
+        }
+        for (size_t y = 0; y < h; y++) {
+            dst[y * w + x] = sum / win;
+            long sub = (long)y - k;
+            if (sub < 0) sub = 0;
+            long add = (long)y + k + 1;
+            if (add >= (long)h) add = (long)h - 1;
+            sum += src[(size_t)add * w + x] - src[(size_t)sub * w + x];
+        }
+    }
+}
+
+// 两轮盒式模糊近似高斯；sigma 为预览调参口径的等效半径。
+static void CLNBlurMask(const float *src, float *dst, float *tmp,
+                        size_t w, size_t h, float sigma) {
+    int k = (int)lroundf(sigma * 1.15f);
+    if (k < 1) k = 1;
+    if (k > 20) k = 20;
+    CLNBoxPassH(src, tmp, w, h, k);
+    CLNBoxPassV(tmp, dst, w, h, k);
+    CLNBoxPassH(dst, tmp, w, h, k);
+    CLNBoxPassV(tmp, dst, w, h, k);
+}
 
 @interface CLNGlassTextView ()
 @property (nonatomic, copy) NSString *text;
@@ -53,16 +109,16 @@ static const CGFloat CLNShadowPadding = 24;
         _text = [text copy];
         _font = font;
 
-        // R71：字标改用 Regular 档原生液态玻璃（更有玻璃体/折射与高光，Clear 在字形蒙版里太透太平），
-        // 再叠更强的镜面高光/棱彩边/内阴影，解决左上角标“没有液态感”。
-        UIVisualEffect *systemGlass = CLNMakeSystemGlassEffectInteractive(NO, YES);
+        // R88：对齐 iOS 26 锁屏时间的“清透液态玻璃字”——底材改 Clear 档原生玻璃，
+        // 不再用 Regular 磨砂把字内部糊成一块灰白板；通透度与折射交给系统玻璃，
+        // 自绘层只负责玻璃的受光棱边/镜面高光/色散与投影（见 rebuildOverlayWithScale:）。
+        UIVisualEffect *systemGlass = CLNMakeSystemGlassEffectInteractive(YES, NO);
         _usesSystemGlass = systemGlass != nil;
         UIVisualEffect *effect = systemGlass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
 
         self.userInteractionEnabled = NO;
 
-        // R77：R76 把 effectView 直接裸露挂载导致整块矩形玻璃板（UIVisualEffectView.layer.mask 不裁 backdrop）。
-        // 恢复字形蒙版父容器：玻璃只出现在字形内，不再出现白板；同时保留 Regular 档 + 强镜面/棱彩高光。
+        // 字形蒙版放在父容器上：玻璃只出现在字形内部，不出现矩形玻璃板。
         _maskLayer = [CALayer layer];
         _contentView = [[UIView alloc] initWithFrame:self.bounds];
         _contentView.userInteractionEnabled = NO;
@@ -70,31 +126,31 @@ static const CGFloat CLNShadowPadding = 24;
         [self addSubview:_contentView];
 
         _effectView = [[UIVisualEffectView alloc] initWithEffect:effect];
-        _effectView.alpha = _usesSystemGlass ? 1.0 : 0.42;
+        _effectView.alpha = _usesSystemGlass ? 1.0 : 0.40;
         _effectView.frame = _contentView.bounds;
         _effectView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _effectView.userInteractionEnabled = NO;
         [_contentView addSubview:_effectView];
 
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
-        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.055 : 0.10];
+        // 只留极薄一层白，保证亮背景上还能读出字形；不再大面积泛白压掉背景。
+        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.025 : 0.065];
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
         [_contentView addSubview:_tintView];
 
-        // 高光 / 泛光 / 厚度：只在尺寸变化时烘焙一次
+        // 受光层：按字形距离场算出左上棱边高光、右下内阴影、冷粉棱彩与镜面扫光带。
         _overlayView = [[UIImageView alloc] initWithFrame:_contentView.bounds];
         _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _overlayView.userInteractionEnabled = NO;
-        // 系统玻璃自带高光，叠加的收一半
-        _overlayView.alpha = _usesSystemGlass ? 0.86 : 1.0; // R78：镜面/棱彩再提亮，让左上角标更接近液态玻璃
+        _overlayView.alpha = 1.0;
         [_contentView addSubview:_overlayView];
 
-        // 一道从左扫到右的斜向高光
+        // 一道从左扫到右的斜向高光（进入画面时掠过一次）
         _sheenLayer = [CAGradientLayer layer];
         _sheenLayer.colors = @[
             (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.6].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.72].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
         ];
         _sheenLayer.locations = @[@0, @0.5, @1];
@@ -183,76 +239,133 @@ static const CGFloat CLNShadowPadding = 24;
     _maskLayer.contents = (__bridge id)image.CGImage;
 }
 
-/// 高光边：字减去“挪开一点的字”，剩下的就是朝着那个方向的那条边
-- (UIImage *)rimImageWithOffset:(CGPoint)offset
-                          color:(UIColor *)color
-                         format:(UIGraphicsImageRendererFormat *)format {
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:self.bounds.size format:format];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        NSDictionary *attributes = @{ NSFontAttributeName: self.font, NSForegroundColorAttributeName: color };
-        [self.text drawAtPoint:CGPointMake(-self->_inkOrigin.x, -self->_inkOrigin.y) withAttributes:attributes];
-        CGContextSetBlendMode(context.CGContext, kCGBlendModeDestinationOut);
-        [self.text drawAtPoint:CGPointMake(offset.x - self->_inkOrigin.x, offset.y - self->_inkOrigin.y)
-                withAttributes:attributes];
-    }];
-}
-
+/// R88：从字形像素生成玻璃受光图（不依赖背景，只叠在字形内部）。
+/// 做法：字形 alpha 做高斯模糊得到“厚度场” → 求梯度当假法线 → 左上主光给镜面棱边/泛光，
+/// 背光侧给冷色内阴影与粉暖色散；字腹只保留很薄的白蓝渐变 + 一道斜向镜面反光。
 - (void)rebuildOverlayWithScale:(CGFloat)scale {
-    CGSize size = self.bounds.size;
-    CGRect full = CGRectMake(0, 0, size.width, size.height);
+    // 受光层按最多 2× 烘图（3× 屏上由 UIImageView 缩放显示），3× 只留给字形蒙版，避免启动首帧卡顿。
+    CGFloat overlayScale = MIN(scale, 2.0);
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.scale = scale;
+    format.scale = overlayScale;
     format.opaque = NO;
-
-    CGFloat edge = MAX(1.5, self.font.pointSize * 0.028);
-    UIImage *rimTopLeft = [self rimImageWithOffset:CGPointMake(edge, edge) color:UIColor.whiteColor format:format];
-    UIImage *rimBottomRight = [self rimImageWithOffset:CGPointMake(-edge, -edge) color:UIColor.whiteColor format:format];
-    UIImage *rimPrism = [self rimImageWithOffset:CGPointMake(edge * 0.55, -edge * 0.65)
-                                           color:[UIColor colorWithRed:0.72 green:0.88 blue:1.0 alpha:0.9]
-                                          format:format];
-    UIImage *rimWarm = [self rimImageWithOffset:CGPointMake(-edge * 0.55, edge * 0.65)
-                                          color:[UIColor colorWithRed:1.0 green:0.80 blue:0.90 alpha:0.85]
-                                         format:format];
-    UIImage *bevel = [self rimImageWithOffset:CGPointMake(-edge * 1.9, -edge * 1.9)
-                                        color:[UIColor colorWithWhite:0.0 alpha:0.20]
-                                       format:format];
-
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        CGContextRef cg = context.CGContext;
-
-        // 上亮下暗带一点冷/暖折光：顶部白高光、底部微蓝粉，玻璃有体积与厚度
-        CGFloat components[12] = { 1, 1, 1, 0.26, 1, 1, 1, 0.03, 0.78, 0.86, 1.0, 0.16 };
-        CGFloat locations[3] = { 0, 0.52, 1.0 };
-        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-        CGGradientRef gradient = CGGradientCreateWithColorComponents(space, components, locations, 3);
-        CGContextDrawLinearGradient(cg, gradient, CGPointZero, CGPointMake(0, size.height), 0);
-        CGGradientRelease(gradient);
-        CGColorSpaceRelease(space);
-
-        // 右下内侧压一点暗，显出玻璃的厚度
-        CGContextSaveGState(cg);
-        CGContextSetShadowWithColor(cg, CGSizeZero, self.font.pointSize * 0.03,
-                                    [UIColor colorWithWhite:0.0 alpha:0.42].CGColor);
-        [bevel drawInRect:full];
-        CGContextRestoreGState(cg);
-
-        // 泛光：把左上那条高光模糊后晕开（更亮，液态玻璃边缘的光晕）
-        CGContextSaveGState(cg);
-        CGContextSetShadowWithColor(cg, CGSizeZero, self.font.pointSize * 0.065,
-                                    [UIColor colorWithWhite:1.0 alpha:0.92].CGColor);
-        [rimTopLeft drawInRect:full];
-        CGContextRestoreGState(cg);
-
-        // 棱彩折射边：冷蓝 + 暖粉两条错位细边，制造液态玻璃的色散
-        [rimPrism drawInRect:full blendMode:kCGBlendModeNormal alpha:0.55];
-        [rimWarm drawInRect:full blendMode:kCGBlendModeNormal alpha:0.46];
-
-        // 锐利的高光边：左上强，右下弱
-        [rimTopLeft drawInRect:full blendMode:kCGBlendModeNormal alpha:1.0];
-        [rimBottomRight drawInRect:full blendMode:kCGBlendModeNormal alpha:0.46];
+    UIGraphicsImageRenderer *maskRenderer = [[UIGraphicsImageRenderer alloc] initWithSize:self.bounds.size format:format];
+    UIImage *maskImage = [maskRenderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [self.text drawAtPoint:CGPointMake(-self->_inkOrigin.x, -self->_inkOrigin.y)
+                withAttributes:@{ NSFontAttributeName: self.font,
+                                  NSForegroundColorAttributeName: UIColor.whiteColor }];
     }];
-    _overlayView.image = image;
+    CGImageRef maskCG = maskImage.CGImage;
+    if (!maskCG) { _overlayView.image = nil; return; }
+    size_t w = CGImageGetWidth(maskCG), h = CGImageGetHeight(maskCG);
+    if (w < 2 || h < 2) { _overlayView.image = nil; return; }
+    size_t n = w * h;
+
+    uint8_t *glyphRGBA = calloc(n * 4, 1);
+    uint8_t *glyphA = calloc(n, 1);
+    float *mask = malloc(n * sizeof(float));
+    float *blur = malloc(n * sizeof(float));
+    float *tmp = malloc(n * sizeof(float));
+    uint8_t *outRGBA = calloc(n * 4, 1);
+    if (!glyphRGBA || !glyphA || !mask || !blur || !tmp || !outRGBA) {
+        free(glyphRGBA); free(glyphA); free(mask); free(blur); free(tmp); free(outRGBA);
+        _overlayView.image = nil;
+        return;
+    }
+
+    // 读出字形 alpha。CGBitmapContext 第 0 行对应图像顶行，和后面受光方向/输出同一坐标系。
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef readCtx = CGBitmapContextCreate(glyphRGBA, w, h, 8, w * 4, space,
+                                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    if (readCtx) {
+        CGContextSetBlendMode(readCtx, kCGBlendModeCopy);
+        CGContextDrawImage(readCtx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), maskCG);
+        CGContextRelease(readCtx);
+    }
+    for (size_t i = 0; i < n; i++) {
+        glyphA[i] = glyphRGBA[i * 4 + 3];
+        mask[i] = glyphA[i] / 255.0f;
+    }
+
+    CGFloat fs = MAX(1.0f, (CGFloat)self.font.pointSize);
+    float edgeScale = (float)MAX((CGFloat)1.6, fs * 0.028) * (float)overlayScale;
+    CLNBlurMask(mask, blur, tmp, w, h, edgeScale * 0.62f);
+
+    const float invW = 1.0f / (float)(w - 1);
+    const float invH = 1.0f / (float)(h - 1);
+    for (size_t y = 0; y < h; y++) {
+        size_t ym = y > 0 ? y - 1 : 0;
+        size_t yp = y + 1 < h ? y + 1 : h - 1;
+        for (size_t x = 0; x < w; x++) {
+            size_t i = y * w + x;
+            float m = mask[i];
+            if (m <= 0.001f) continue;
+            size_t xm = x > 0 ? x - 1 : 0;
+            size_t xp = x + 1 < w ? x + 1 : w - 1;
+            float gx = (blur[y * w + xp] - blur[y * w + xm]) * 0.5f;
+            float gy = (blur[yp * w + x] - blur[ym * w + x]) * 0.5f;
+            float len = sqrtf(gx * gx + gy * gy) + 1e-6f;
+            float nx = gx / len, ny = gy / len; // 指向字形内部
+            float edge = fminf(1.0f, len * edgeScale * 2.2f);
+            float u = (float)x * invW, v = (float)y * invH;
+
+            float spec = fmaxf(0.0f, nx * 0.55f + ny * 0.75f);
+            float spec2 = fmaxf(0.0f, -(nx * 0.55f + ny * 0.75f));
+            float s = u * 0.78f + v * 0.55f;
+            float d1 = (s - 0.28f) / 0.055f;
+            float d2 = (s - 0.55f) / 0.020f;
+            float sheen = 0.22f * expf(-0.5f * d1 * d1) + 0.10f * expf(-0.5f * d2 * d2);
+            float body = (0.085f + 0.075f * (1.0f - v)) * (0.55f + 0.45f * m);
+
+            float sr = 0, sg = 0, sb = 0, sa = 0;
+            float ar, ag, ab, aa;
+            // 字腹：很薄的白蓝底
+            ar = 0.90f; ag = 0.96f; ab = 1.0f; aa = body;
+            sr += ar * aa; sg += ag * aa; sb += ab * aa; sa += aa;
+            // 斜向镜面反光带
+            aa = sheen * m;
+            sr += aa; sg += aa; sb += aa; sa += aa;
+            // 左上主光：锐利镜面棱边 + 泛光
+            float hi = powf(spec, 1.1f) * edge;
+            aa = fminf(1.0f, hi);
+            sr += aa; sg += aa; sb += aa; sa += aa;
+            aa = 0.30f * powf(spec, 2.0f) * edge;
+            sr += 0.82f * aa; sg += 0.93f * aa; sb += 1.0f * aa; sa += aa;
+            // 背光侧：冷色内阴影，压出玻璃厚度
+            aa = 0.52f * spec2 * edge;
+            sr += 0.04f * aa; sg += 0.07f * aa; sb += 0.14f * aa; sa += aa;
+            // 棱彩色散：左上偏青蓝、右下偏粉
+            float cool = fmaxf(0.0f, nx * 0.7f + ny * 0.3f) * edge * spec;
+            float warm = fmaxf(0.0f, -(nx * 0.7f + ny * 0.3f)) * edge * spec2;
+            aa = 0.42f * cool;
+            sr += 0.46f * aa; sg += 0.84f * aa; sb += 1.0f * aa; sa += aa;
+            aa = 0.34f * warm;
+            sr += 1.0f * aa; sg += 0.62f * aa; sb += 0.82f * aa; sa += aa;
+
+            // 最终由字形遮罩裁边；预乘 RGBA 写入位图。
+            float aOut = fminf(1.0f, sa * m);
+            if (aOut <= 1e-4f) continue;
+            float pr = fminf(aOut, fmaxf(0.0f, sr * m));
+            float pg = fminf(aOut, fmaxf(0.0f, sg * m));
+            float pb = fminf(aOut, fmaxf(0.0f, sb * m));
+            outRGBA[i * 4 + 0] = (uint8_t)lroundf(pr * 255.0f);
+            outRGBA[i * 4 + 1] = (uint8_t)lroundf(pg * 255.0f);
+            outRGBA[i * 4 + 2] = (uint8_t)lroundf(pb * 255.0f);
+            outRGBA[i * 4 + 3] = (uint8_t)lroundf(aOut * 255.0f);
+        }
+    }
+
+    CGContextRef outCtx = CGBitmapContextCreate(outRGBA, w, h, 8, w * 4, space,
+                                                kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    if (outCtx) {
+        CGImageRef cg = CGBitmapContextCreateImage(outCtx);
+        if (cg) {
+            _overlayView.image = [UIImage imageWithCGImage:cg scale:overlayScale orientation:UIImageOrientationUp];
+            CGImageRelease(cg);
+        }
+        CGContextRelease(outCtx);
+    }
+    CGColorSpaceRelease(space);
+    free(glyphRGBA); free(glyphA); free(mask); free(blur); free(tmp); free(outRGBA);
 }
 
 - (void)rebuildShadowWithScale:(CGFloat)scale {
@@ -278,7 +391,7 @@ static const CGFloat CLNShadowPadding = 24;
     if (!output) { return; }
 
     _shadowLayer.contents = (__bridge_transfer id)output;
-    _shadowLayer.opacity = 0.52;
+    _shadowLayer.opacity = 0.58;
     _shadowLayer.frame = CGRectOffset(CGRectInset(self.bounds, -pad, -pad), 0, 3);
 }
 
