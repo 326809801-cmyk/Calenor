@@ -542,7 +542,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _revealFrostTint = [[UIView alloc] initWithFrame:_revealFrostView.contentView.bounds];
     _revealFrostTint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _revealFrostTint.userInteractionEnabled = NO;
-    _revealFrostTint.backgroundColor = [UIColor colorWithRed:1.0 green:0.93 blue:0.97 alpha:0.12];
+    _revealFrostTint.backgroundColor = [UIColor colorWithRed:1.0 green:0.93 blue:0.97 alpha:0.075]; // R80：更通透柔和
     [_revealFrostView.contentView addSubview:_revealFrostTint];
     [self.view insertSubview:_revealFrostView belowSubview:_capsule];
 
@@ -1660,6 +1660,23 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     if ([pl prepareToPlay]) { _customAudioPlayer = pl; [pl play]; }
 }
 
+- (void)fadeOutCustomAudioAndStop:(NSTimeInterval)duration {
+    AVAudioPlayer *pl = _customAudioPlayer;
+    if (!pl) return;
+    _customAudioPlayer = nil;
+    CGFloat v0 = pl.volume;
+    __weak typeof(self) ws = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const int steps = 16;
+        for (int i = 1; i <= steps; i++) {
+            pl.volume = v0 * (1.0f - (float)i / (float)steps);
+            [NSThread sleepForTimeInterval:duration / (double)steps];
+        }
+        [pl stop];
+        (void)ws;
+    });
+}
+
 - (void)stopCustomAudio {
     [_customAudioPlayer stop];
     _customAudioPlayer = nil;
@@ -2291,7 +2308,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _buttonSkin.hidden = YES; // R57：铺开成整屏玻璃前摘掉按钮专属液态表面
     _mediaSettingsButton.hidden = YES;
     _mediaSettingsButton.userInteractionEnabled = NO;
-    [self stopCustomAudio];
+    // R80：启动后声音柔和淡出（视频 0.85s；自定义声音同步淡出）
+    [_videoView fadeOutAndStop:0.85];
+    [self fadeOutCustomAudioAndStop:0.85];
     // 铺开后的玻璃比屏幕大一圈，圆角落在屏幕外
     CGRect full = CGRectInset(self.view.bounds, -60, -60);
     CGSize visual = _capsule.bounds.size;
@@ -2303,7 +2322,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [_capsule beginMorph];
     [_capsule adoptFullBounds:full keepingVisual:visual visualRadius:visualRadius];
     _capsule.glassStrength = 1;
-    _capsule.tintAlpha = 0.12; // R71：更透一点，靠波前高光+毛玻璃动效而不是奶白染色出液态感
+    _capsule.tintAlpha = 0.08; // R80：铺开更通透，靠波前高光+毛玻璃动效
     // R71：同步铺开可见毛玻璃层（从按钮位置放大 + 淡入），加两道错开的液态玻璃波前环增强仪式感
     _revealFrostView.hidden = NO;
     _revealFrostView.alpha = 0.0;
@@ -2318,7 +2337,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         if (!self) { return; }
         self->_capsule.transform = CGAffineTransformIdentity;
         self->_capsule.cornerRadius = 32;
-        self->_revealFrostView.alpha = 0.84;
+        self->_revealFrostView.alpha = 0.72;
         self->_revealFrostView.transform = CGAffineTransformIdentity;
         self->_revealFrostView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感

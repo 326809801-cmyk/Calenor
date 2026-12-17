@@ -74,11 +74,15 @@
     }
     self.installed = YES;
 
-    [QuickChatOverlay shared];
-    [[QuickChatOverlay shared] attachToWindow:nil];
-
     [self loadItemsFromDefaults];
-    [self ensureCapsule];
+    // R80：旧版本只要存过话术就自动挂快捷发言悬浮窗，导致未开启也压住登录/触控。
+    // 现在默认不显示；只有用户主动开启/新添加话术才挂载。
+    BOOL floatOn = [[NSUserDefaults standardUserDefaults] boolForKey:@"quickchat_float_enabled"];
+    if (floatOn) {
+        [QuickChatOverlay shared];
+        [[QuickChatOverlay shared] attachToWindow:nil];
+        [self ensureCapsule];
+    }
     if (self.capsule) {
         // 恢复进来是常态（非编辑）；位置由持久化恢复。
         QuickChatItem *item = self.currentItem;
@@ -164,6 +168,10 @@
         return ok;
     }
     [self installIfNeeded];
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"quickchat_float_enabled"];
+    [QuickChatOverlay shared];
+    [[QuickChatOverlay shared] attachToWindow:nil];
+    [self ensureCapsule];
 
     // 单行话术：换行/制表折叠为空格，裁剪首尾空白
     NSMutableString *m = [(text ?: @"") mutableCopy];

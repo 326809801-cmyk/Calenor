@@ -205,6 +205,24 @@
     }];
 }
 
+- (void)fadeOutAndStop:(NSTimeInterval)duration {
+    // R80：点启动游戏后先柔和淡出背景声音，再停播放器（不硬切爆音）
+    if (!_player || duration <= 0.0) { [self stop]; return; }
+    CGFloat startVol = _player.volume;
+    if (startVol <= 0.001) { [self stop]; return; }
+    [self.volumeTimer invalidate];
+    const NSInteger steps = 20;
+    __block NSInteger step = 0;
+    __weak typeof(self) ws = self;
+    self.volumeTimer = [NSTimer scheduledTimerWithTimeInterval:duration / (NSTimeInterval)steps repeats:YES block:^(NSTimer *timer) {
+        __strong typeof(ws) s2 = ws; if (!s2) { [timer invalidate]; return; }
+        step += 1;
+        CGFloat k = 1.0 - MIN(1.0, (CGFloat)step / (CGFloat)steps);
+        s2->_player.volume = startVol * k;
+        if (step >= steps) { [timer invalidate]; [s2 stop]; }
+    }];
+}
+
 - (void)stop {
     self.wantsPlaying = NO;
     [self.volumeTimer invalidate];

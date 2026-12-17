@@ -23,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)play;
 - (void)stop;
+- (void)fadeOutAndStop:(NSTimeInterval)duration;
 
 @end
 

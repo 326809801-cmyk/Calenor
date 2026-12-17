@@ -1128,7 +1128,6 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     if (!backdropCls || ![_blurView.layer isKindOfClass:backdropCls]) return;
     @try {
         static id gauss = nil, motion = nil;
-        static BOOL triedMotion = NO;
         static dispatch_once_t once;
         dispatch_once(&once, ^{
             Class filterCls = NSClassFromString(@"CAFilter");
@@ -1136,7 +1135,6 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
                 gauss = [filterCls filterWithName:@"gaussianBlur"];
                 motion = [filterCls filterWithName:@"motionBlur"];
             }
-            triedMotion = YES;
         });
         if (!gauss) return;
         double inten = 0.45;
