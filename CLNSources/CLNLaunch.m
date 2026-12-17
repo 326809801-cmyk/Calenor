@@ -383,14 +383,7 @@
 #pragma mark - UIGestureRecognizerDelegate
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    // R50：视频页右上角“启动画面”按钮（tag 0x434C4E01）不能被窗口级兜底 tap 抢走——
-    // 否则启动页停留超过 6s 后点按钮会直接“放行进入游戏”，弹不出切换菜单。
-    UIView *v = touch.view;
-    while (v) {
-        if (v.tag == 0x434C4E01) return NO;
-        v = v.superview;
-    }
-    // 其余区域一律接收：保证任何视图都吞不掉这个窗口级兜底 tap。
+    // 一律接收：不做区域限制，保证任何视图都吞不掉这个窗口级兜底 tap。
     return YES;
 }
 

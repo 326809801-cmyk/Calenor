@@ -550,16 +550,14 @@ static DgGlassStyle DgSidebarMenuGlass(void) {
             if (pl) [self.screen openPlaylist:pl from:nil];
         }];
     }
-    // ④私人漫游 → openPlaylist:roamPlaylist from:nil；选中：opened.pid==DgRoamID
-    BOOL onRoam = (page == DgPagePLAYLIST && opened != nil && opened.pid == DgRoamID);
+    // ④私人漫游 → R51：打开 R26 同款“模式选择页”（3 核心模式 + 17 场景），不再打开普通歌单列表。
+    BOOL onRoam = (page == DgPageROAM);
     {
         __weak typeof(self) wself = self;
-        NSString *key = [NSString stringWithFormat:@"pl:%lld", DgRoamID];
-        [self dgNavTargetKey:key glyph:@"✈" label:@"私人漫游" active:onRoam redIcon:NO
+        [self dgNavTargetKey:@"roam:modes" glyph:@"✈" label:@"私人漫游" active:onRoam redIcon:NO
                         side:side yRef:&y newKey:&newKey newTarget:&newTarget action:^{
             __strong typeof(wself) self = wself; if (!self) return;
-            DgPlaylist *pl = [DgLibrary shared].roamPlaylist;
-            if (pl) [self.screen openPlaylist:pl from:nil];
+            [self.screen go:DgPageROAM];
         }];
     }
     // ⑤播客 → 无后端：showStatus（D-NAV）；无选中态
@@ -810,7 +808,7 @@ static DgGlassStyle DgSidebarMenuGlass(void) {
     // R32 C1：构建指纹 8pt 低 alpha 页脚小字（账号行底部），截图即可确认设备实际加载的 dylib。
     CGFloat fpSize = [self dgPt:8.0f];
     CGFloat fpCy = ub.origin.y + ubH - 5.0f;
-    [ui text:@"R50·REVIEW" x:ub.origin.x + 6.0f cy:fpCy size:fpSize
+    [ui text:@"R51·REVIEW" x:ub.origin.x + 6.0f cy:fpCy size:fpSize
         color:DgColorA(DgTextSecondary, 0.5) font:DgFontRegular];
 }
 

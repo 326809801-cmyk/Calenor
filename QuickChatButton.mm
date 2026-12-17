@@ -53,6 +53,18 @@
 
     [self addTarget:self action:@selector(handleTap)
    forControlEvents:UIControlEventTouchUpInside];
+    // R51：常态长按 0.5s 进入定位编辑（否则无法拖动）；点按仍是直接发送。
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleLongPress:)];
+    lp.minimumPressDuration = QCLongPressDuration;
+    lp.allowableMovement = 14.0;
+    [self addGestureRecognizer:lp];
+}
+
+- (void)handleLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    if (_qcState != QCButtonStatePlaced) return;
+    if (self.onBeginEdit) self.onBeginEdit(self);
+    else [self enterEditMode];
 }
 
 #pragma mark - 尺寸
@@ -176,6 +188,7 @@
 - (void)dealloc {
     self.onTap = nil;
     self.onDrop = nil;
+    self.onBeginEdit = nil;
 }
 
 @end

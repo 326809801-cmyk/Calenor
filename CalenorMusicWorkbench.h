@@ -19,17 +19,13 @@ NS_ASSUME_NONNULL_BEGIN
 //  场景模式（伤感/运动/助眠…14 个）=按关键词匹配官方歌单。
 + (NSArray<NSString *> *)roamCoreModes;
 + (NSArray<NSString *> *)roamSceneModes;
-/// 与 roamSceneModes 一一对应的 SF Symbol 名（只读缓存，不在滚动/重绘里新建）。
-+ (NSArray<NSString *> *)roamSceneIcons;
-/// 带 NEW 角标的场景名集合。
-+ (NSSet<NSString *> *)roamSceneNewBadges;
 + (NSString *)roamModeDesc:(NSString *)mode;
 /// 「选项 → 请求」单源：点击起播与接口探测都走这里，禁止两处各写一套。
 /// 返回 @{@"path": …, @"params": …}；场景具体端点/参数值待报告 42 映射表细化。
 + (NSDictionary *)roamRequestForMode:(NSString *)mode;
 /// 场景网格单元格（图标 + 文字 + NEW 角标），Workbench 页与黑胶弹窗共用同一套构造。
 + (UIButton *)roamSceneChipWithMode:(NSString *)mode frame:(CGRect)frame active:(BOOL)active;
-/// 漫游接口全项探测：3 模式 + 35 场景逐项真实请求（300ms 间隔），回主线程返回结果行数组。
+/// 漫游接口全项探测：3 模式 + 17 场景（R26 列表）逐项真实请求（300ms 间隔），回主线程返回结果行数组。
 /// 行字段：index/name/url/params/http/code/count/titles/verdict/signature。
 + (void)runRoamProbe:(void (^)(NSArray<NSDictionary *> *))done;
 + (void)launchRoamMode:(NSString *)mode completion:(void (^)(BOOL ok))done;

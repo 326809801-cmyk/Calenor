@@ -1116,42 +1116,33 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
         cols = MAX(2, (int)((area.size.width + gap) / (96.0f + gap)));
         coverW = (area.size.width - gap * (cols - 1)) / cols;
     } else {
-        // 【覆盖A26】n/c 联合求解：c=(contentW−(n−1)·gap)/n；c∈[110,132]pt，n≤8 优先取最大 n。
-        // contentW 用 area.width（上游已扣侧栏 204pt 与卡片/padding，本函数不重复扣）；pt 约束 /_ui.scale 换算到本单位。
-        // 榜单页同约束 [110,132]；A21 的 128pt 仅作初值登记，不参与固定档位。
+        // R51：封面网格按“从左到右填满整行、放不下再换行”自适应列数（不再固定最多 6 列 / 右缘留白）。
+        // 基础列数 n = floor((W+gap)/(minC+gap))，保证每格 ≥ minC 且整行铺满 area.width；
+        // 若单格超过 maxC 则继续加列，直到单格落入 [minC,maxC]（极端宽屏也铺满，不靠裁 maxC 留右白）。
         CGFloat minC = 110.0f / _ui.scale;
-        CGFloat maxC = 164.0f / _ui.scale; // -43 R15：封面 162→164pt 微微增大；minC=110 不动
-        const int kMaxCols = 6; // -42 R13：网格 7→6 列（albumWall 分支 :1042-1045 固定 96 不参与本约束）
-        int nStart = MAX(2, MIN(kMaxCols, (int)floor((area.size.width + gap) / (minC + gap))));
+        CGFloat maxC = 164.0f / _ui.scale;
+        int nStart = MAX(2, (int)floor((area.size.width + gap) / (minC + gap)));
         cols = nStart;
-        // -37 J13/G3：c/n 约束内加高度约束——优先选 realRows*rowH≥areaH 的组合（库少时不留底白）；
-        // 无解钳 c=110 取最大 n 并登记 gridNoFill。
+        coverW = (area.size.width - gap * (cols - 1)) / cols;
+        while (coverW > maxC && cols < 12) {
+            cols++;
+            coverW = (area.size.width - gap * (cols - 1)) / cols;
+        }
+        // 行数填满内容区：在不破坏横向铺满、且单格不超过 maxC 的前提下，优先选能撑满高度的列数。
         BOOL filled = NO;
-        for (int n = nStart; n >= 2; n--) {
+        for (int n = cols; n >= 2; n--) {
             CGFloat c = (area.size.width - gap * (n - 1)) / n;
-            if (c < minC) continue;
+            if (c < minC || c > maxC) continue;
             NSInteger rr = (items.count + n - 1) / n;
-            if (rr * (c + 46.0f) >= area.size.height) { cols = n; filled = YES; break; }
+            if (rr * (c + 46.0f) >= area.size.height) { cols = n; coverW = c; filled = YES; break; }
         }
         if (!filled) {
-            cols = nStart; // 无解：最大 n + 下方 c 钳位路径（minC 起算）
-            for (int n = nStart; n >= 2; n--) {
-                CGFloat c = (area.size.width - gap * (n - 1)) / n;
-                cols = n;
-                if (c >= minC) break;
-            }
+            // 条目少/高度大：保持“从第一列铺到最右”的列数；末行不足项数时自然收尾，不推右留左白。
+            coverW = (area.size.width - gap * (cols - 1)) / cols;
         }
         self.gridNoFill = !filled;
-        coverW = (area.size.width - gap * (cols - 1)) / cols;
-        if (coverW > maxC) {
-            // -43 R14：超宽钳 maxC；gridW<areaW 时左对齐（条目少不再推右留左白）；clamped 单独标记供自检反算复核
-            coverW = maxC;
-            CGFloat gridW = cols * coverW + (cols - 1) * gap;
-            xOff = (gridW < area.size.width - 1.0f) ? 0.0f : (area.size.width - gridW) / 2.0f;
-            self.gridClamped = YES;
-        } else {
-            self.gridClamped = NO;
-        }
+        xOff = 0.0f;
+        self.gridClamped = NO;
         self.gridAreaWPt = area.size.width * _ui.scale;
         self.gridGapPt = gap * _ui.scale;
         self.gridMinCPt = minC * _ui.scale;

@@ -6,7 +6,6 @@
 #import "CLNResources.h"
 #import "CLNGlassBridge.h"
 #import "CLNLog.h"
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 typedef NS_ENUM(NSInteger, CLNPhase) {
     CLNPhaseLoading,
@@ -26,7 +25,6 @@ typedef struct {
     CGPoint welcomeCenter;
     CGFloat wordmarkBigFontSize;
     CGFloat wordmarkSmallFontSize;
-    CGRect videoSettings;      // R50：视频页右上角“启动画面”切换按钮
 } CLNFrames;
 
 // R49：启动页展示期间隐藏插件悬浮球（右上角头像），保持启动画面干净；退场/失败时恢复。
@@ -62,67 +60,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 #pragma clang diagnostic pop
 }
 
-// R50：启动画面多视频支持（内置默认 + 用户导入/外部视频）
-// 设计约束：不把多个大视频塞进 dylib（否则包体/RAM 都爆）；外部视频放 App Documents/CalenorLaunchVideos，
-// 只在实际选中时由 AVPlayer 按需读取，同一时刻只解码一个视频；选择结果写入 NSUserDefaults 永久保存。
-static NSString *const CLNLaunchVideoBuiltin = @"__builtin__";
-static NSString *const CLNLaunchVideoSelectionKey = @"CLNLaunchVideoSelection";
-
-static NSURL *CLNLaunchVideosDirectoryURL(void) {
-    NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    NSString *base = docs.firstObject;
-    if (base.length == 0) { return nil; }
-    NSURL *dir = [[NSURL fileURLWithPath:base isDirectory:YES] URLByAppendingPathComponent:@"CalenorLaunchVideos" isDirectory:YES];
-    [[NSFileManager defaultManager] createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-    return dir;
-}
-
-static BOOL CLNLaunchVideoExtensionAllowed(NSString *ext) {
-    NSString *e = ext.lowercaseString;
-    return [e isEqualToString:@"mov"] || [e isEqualToString:@"mp4"] || [e isEqualToString:@"m4v"];
-}
-
-/// 返回可选启动画面列表：内置默认 + Documents/CalenorLaunchVideos 下的视频文件（按名称排序）。
-static NSArray<NSDictionary *> *CLNLaunchVideoItems(void) {
-    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
-    [out addObject:@{ @"file": CLNLaunchVideoBuiltin, @"title": @"默认启动画面（内置 4K）" }];
-    NSURL *dir = CLNLaunchVideosDirectoryURL();
-    NSArray<NSURL *> *files = dir ? [[NSFileManager defaultManager] contentsOfDirectoryAtURL:dir
-                                                                  includingPropertiesForKeys:@[NSURLIsRegularFileKey]
-                                                                                     options:NSDirectoryEnumerationSkipsHiddenFiles
-                                                                                       error:NULL] : nil;
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
-    for (NSURL *u in files) {
-        if (!CLNLaunchVideoExtensionAllowed(u.pathExtension)) continue;
-        id isReg = nil;
-        [u getResourceValue:&isReg forKey:NSURLIsRegularFileKey error:NULL];
-        if ([isReg respondsToSelector:@selector(boolValue)] && ![isReg boolValue]) continue;
-        [names addObject:u.lastPathComponent];
-    }
-    [names sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
-    for (NSString *n in names) {
-        [out addObject:@{ @"file": n, @"title": n }];
-    }
-    return out;
-}
-
-static NSString *CLNLaunchSelectedVideoFile(void) {
-    NSString *sel = [[NSUserDefaults standardUserDefaults] stringForKey:CLNLaunchVideoSelectionKey];
-    if (sel.length == 0 || [sel isEqualToString:CLNLaunchVideoBuiltin]) return CLNLaunchVideoBuiltin;
-    NSURL *dir = CLNLaunchVideosDirectoryURL();
-    NSURL *u = dir ? [dir URLByAppendingPathComponent:sel] : nil;
-    if (u && [[NSFileManager defaultManager] fileExistsAtPath:u.path] && CLNLaunchVideoExtensionAllowed(u.pathExtension)) return sel;
-    return CLNLaunchVideoBuiltin;
-}
-
-static void CLNLaunchSaveVideoSelection(NSString *file) {
-    NSString *sel = file.length ? file : CLNLaunchVideoBuiltin;
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    [ud setObject:sel forKey:CLNLaunchVideoSelectionKey];
-    [ud synchronize];
-}
-
-@interface CLNLaunchController () <UIDocumentPickerDelegate>
+@interface CLNLaunchController ()
 @property (nonatomic, readwrite) BOOL isFinished;
 @end
 
@@ -191,9 +129,6 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
     CAGradientLayer *_exitBloomLayer;     // R41：启动瞬间从按钮扩散的柔光
     BOOL _floatingBallHiddenByLaunch;     // R49：启动页隐藏悬浮球标记，退场时只恢复自己隐藏过的
     BOOL _floatingBallWasVisible;         // R49：隐藏前它是否可见（尊重用户 fb_hidden=YES，不误恢复）
-    UIButton *_videoSettingsButton;       // R50：视频页右上角“启动画面”切换按钮
-    NSString *_selectedVideoFile;         // R50：当前选中的视频文件名（__builtin__ 或外部文件）
-    NSUInteger _videoLoadToken;           // R50：异步加载视频代次，防止旧选择回调覆盖新选择
 }
 
 #pragma mark - 生命周期
@@ -539,199 +474,46 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
     _welcomeLabel.alpha = 0;
     [self.view addSubview:_welcomeLabel];
 
-    // R50：视频页右上角「启动画面」设置按钮（加载/展开阶段隐藏，进入视频页才出现）。
-    _videoSettingsButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    _videoSettingsButton.frame = CGRectZero;
-    _videoSettingsButton.hidden = YES;
-    _videoSettingsButton.layer.cornerRadius = 19.0;
-    _videoSettingsButton.layer.masksToBounds = YES;
-    _videoSettingsButton.layer.borderWidth = 0.6;
-    _videoSettingsButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
-    _videoSettingsButton.backgroundColor = [UIColor clearColor];
-    UIVisualEffectView *vsBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
-    vsBlur.userInteractionEnabled = NO;
-    vsBlur.frame = _videoSettingsButton.bounds;
-    vsBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    vsBlur.layer.cornerRadius = 19.0;
-    vsBlur.clipsToBounds = YES;
-    [_videoSettingsButton insertSubview:vsBlur atIndex:0];
-    UIImageSymbolConfiguration *vsCfg = [UIImageSymbolConfiguration configurationWithPointSize:13.0 weight:UIImageSymbolWeightSemibold];
-    [_videoSettingsButton setImage:[UIImage systemImageNamed:@"slider.horizontal.3" withConfiguration:vsCfg] forState:UIControlStateNormal];
-    [_videoSettingsButton setTitle:@"启动画面" forState:UIControlStateNormal];
-    _videoSettingsButton.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
-    [_videoSettingsButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    _videoSettingsButton.tintColor = UIColor.whiteColor;
-    _videoSettingsButton.contentEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 12);
-    _videoSettingsButton.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 6);
-    _videoSettingsButton.titleEdgeInsets = UIEdgeInsetsMake(0, 6, 0, -6);
-    _videoSettingsButton.accessibilityLabel = @"切换启动画面";
-    _videoSettingsButton.tag = 0x434C4E01; // CLNLaunch.m 兜底手势识别此 tag，点“启动画面”不触发全局放行
-    [_videoSettingsButton addTarget:self action:@selector(videoSettingsTapped:) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:_videoSettingsButton];
-
     // R39：左上角代码状诊断小字已移除；调试信息只写日志，不再上屏。
 }
 
 - (void)prepareVideo {
-    NSString *sel = _selectedVideoFile.length ? _selectedVideoFile : CLNLaunchSelectedVideoFile();
-    _selectedVideoFile = sel;
-    [self loadVideoForSelection:sel];
-}
-
-/// R50：加载指定启动画面（__builtin__ 走内嵌资源；其余走 App Documents 外部文件，按需读取）。
-- (void)loadVideoForSelection:(NSString *)sel {
-    if (sel.length == 0) sel = CLNLaunchVideoBuiltin;
-    _selectedVideoFile = sel;
+    // 资源解析可能要往沙箱缓存写几十兆视频，绝不能放在主线程，
+    // 否则启动页第一秒就被这个同步 IO 卡住。
     NSString *resource = _cfg.videoResource;
     NSString *extension = _cfg.videoExtension;
-    BOOL builtin = [sel isEqualToString:CLNLaunchVideoBuiltin];
-    NSTimeInterval startAt = builtin ? _cfg.videoStartTime : 0.0; // 用户导入的视频从头播放，不跳过前 2.5 秒
-    NSUInteger token = ++_videoLoadToken;
+    NSTimeInterval startAt = _cfg.videoStartTime;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSURL *url = nil;
-        NSString *error = nil;
-        if (builtin) {
-            url = CLNVideoFileURL(resource, extension);
-            error = CLNLastResourceError();
-        } else {
-            NSURL *dir = CLNLaunchVideosDirectoryURL();
-            NSURL *u = dir ? [dir URLByAppendingPathComponent:sel] : nil;
-            if (u && [[NSFileManager defaultManager] fileExistsAtPath:u.path]) url = u;
-            else error = @"外部视频文件不存在，已切回默认启动画面";
-        }
+        NSURL *url = CLNVideoFileURL(resource, extension);
+        NSString *error = CLNLastResourceError();
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) self = weakSelf;
-            if (!self || token != self->_videoLoadToken || self->_phase == CLNPhaseFinished) { return; }
+            if (!self) { return; }
+            CLNLog(@"视频资源 %@", url.lastPathComponent ?: error ?: @"(找不到)");
             if (!url) {
                 [self noteProblem:error ?: @"视频文件读不到"];
-                if (!builtin) {
-                    CLNLaunchSaveVideoSelection(CLNLaunchVideoBuiltin);
-                    self->_selectedVideoFile = CLNLaunchVideoBuiltin;
-                    [self loadVideoForSelection:CLNLaunchVideoBuiltin];
-                }
                 return;
             }
-            CLNLog(@"视频资源 %@（%@）", url.lastPathComponent ?: error ?: @"(找不到)", builtin ? @"内置" : @"外部");
             self->_videoView.onFailure = ^(NSString *message) {
                 CLNLog(@"视频：%@", message);
                 [weakSelf noteProblem:message];
             };
             [self->_videoView prepareWithURL:url startAt:startAt completion:^(UIImage *image) {
                 __strong typeof(weakSelf) self = weakSelf;
-                if (!self || token != self->_videoLoadToken) { return; }
+                if (!self) { return; }
                 self->_snapshot = image;
                 CLNLog(@"首帧%@", image ? [NSString stringWithFormat:@"就绪 %@", NSStringFromCGSize(image.size)] : @"取不到");
                 if (!image) { [self noteProblem:@"视频首帧取不到"]; }
                 if (image) { self->_videoView.backdropImage = image; }
                 if (self->_phase == CLNPhaseVideo) { [self->_videoView play]; }
+                // 不再重置 _laidOutSize / setNeedsLayout：避免主线程在字标飞出那一秒重跑全屏模糊。
                 if (self->_laidOutSize.width <= 0) {
                     [self.view setNeedsLayout];
                 } else {
                     [self refreshBackdropsAsync];
                 }
             }];
-        });
-    });
-}
-
-#pragma mark - 启动画面切换 / 导入（R50）
-
-- (void)videoSettingsTapped:(UIButton *)sender {
-    NSArray<NSDictionary *> *items = CLNLaunchVideoItems();
-    NSString *cur = _selectedVideoFile.length ? _selectedVideoFile : CLNLaunchSelectedVideoFile();
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"启动画面"
-                                                                   message:@"选择后永久保存，启动时使用所选画面；可导入本地视频"
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSDictionary *it in items) {
-        NSString *file = it[@"file"];
-        NSString *title = it[@"title"];
-        BOOL selected = [file isEqualToString:cur];
-        NSString *label = selected ? [NSString stringWithFormat:@"✓ %@", title] : title;
-        __weak typeof(self) weakSelf = self;
-        [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-            [weakSelf applyVideoSelection:file];
-        }]];
-    }
-    __weak typeof(self) weakSelf = self;
-    [sheet addAction:[UIAlertAction actionWithTitle:@"导入视频…" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        [weakSelf importVideoTapped];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    if (sheet.popoverPresentationController) {
-        sheet.popoverPresentationController.sourceView = sender;
-        sheet.popoverPresentationController.sourceRect = sender.bounds;
-        sheet.popoverPresentationController.permittedArrowDirections = UIPopoverArrowDirectionUp;
-    }
-    [self presentViewController:sheet animated:YES completion:nil];
-}
-
-- (void)applyVideoSelection:(NSString *)file {
-    if (file.length == 0) return;
-    CLNLaunchSaveVideoSelection(file);
-    _selectedVideoFile = file;
-    if (_phase == CLNPhaseFinished) return;
-    // 切换后立即用新视频重载；已进入视频页会直接开始播放新画面，还在加载页则进入视频页后再播。
-    [self loadVideoForSelection:file];
-}
-
-- (void)importVideoTapped {
-    if (@available(iOS 14.0, *)) {
-        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeMovie] asCopy:YES];
-        picker.delegate = self;
-        picker.allowsMultipleSelection = NO;
-        [self presentViewController:picker animated:YES completion:nil];
-    } else {
-        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"导入视频" message:@"当前系统版本不支持文件选择器" preferredStyle:UIAlertControllerStyleAlert];
-        [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:a animated:YES completion:nil];
-    }
-}
-
-- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    NSURL *src = urls.firstObject;
-    if (!src) return;
-    BOOL scoped = [src startAccessingSecurityScopedResource];
-    __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSURL *dir = CLNLaunchVideosDirectoryURL();
-        NSString *ext = src.pathExtension.lowercaseString;
-        NSString *errMsg = nil;
-        NSString *saved = nil;
-        if (!dir || !CLNLaunchVideoExtensionAllowed(ext)) {
-            errMsg = @"只支持 mov / mp4 / m4v 视频";
-        } else {
-            NSString *base = src.lastPathComponent.stringByDeletingPathExtension;
-            NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|"];
-            base = [[base componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"_"];
-            if (base.length == 0) base = @"launch_video";
-            if (base.length > 48) base = [base substringToIndex:48];
-            NSString *name = [base stringByAppendingPathExtension:ext];
-            NSURL *dst = [dir URLByAppendingPathComponent:name];
-            NSInteger n = 2;
-            while ([fm fileExistsAtPath:dst.path]) {
-                name = [NSString stringWithFormat:@"%@_%ld.%@", base, (long)n++, ext];
-                dst = [dir URLByAppendingPathComponent:name];
-            }
-            NSError *copyErr = nil;
-            if ([fm copyItemAtURL:src toURL:dst error:&copyErr]) {
-                saved = name;
-            } else {
-                errMsg = copyErr.localizedDescription ?: @"复制视频失败";
-            }
-        }
-        if (scoped) [src stopAccessingSecurityScopedResource];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            typeof(self) self = weakSelf;
-            if (!self || self->_phase == CLNPhaseFinished) return;
-            if (!saved) {
-                UIAlertController *a = [UIAlertController alertControllerWithTitle:@"导入失败" message:errMsg ?: @"未知错误" preferredStyle:UIAlertControllerStyleAlert];
-                [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
-                [self presentViewController:a animated:YES completion:nil];
-                return;
-            }
-            [self applyVideoSelection:saved];
         });
     });
 }
@@ -804,13 +586,6 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
     CGFloat wmLeft = MAX((phone ? 0.045 : _cfg.wordmarkLeftRatio) * width, safe.left + (phone ? 12.0 : 4.0));
     CGFloat wmTop = MAX(phone ? 0.0 : _cfg.wordmarkTopRatio * height, safe.top + (phone ? 10.0 : 4.0));
     _frames.wordmarkSmall = CGRectMake(wmLeft, wmTop, smallSize.width, smallSize.height);
-
-    // 视频页右上角“启动画面”按钮：手机 104×36，平板 116×38，贴安全区。
-    CGFloat vsH = phone ? 36.0 : 38.0;
-    CGFloat vsW = phone ? 104.0 : 116.0;
-    CGFloat vsX = width - safe.right - (phone ? 14.0 : 16.0) - vsW;
-    CGFloat vsY = MAX(safe.top + 8.0, phone ? 10.0 : 14.0);
-    _frames.videoSettings = CGRectMake(MAX(safe.left + 8.0, vsX), vsY, vsW, vsH);
 
     CGFloat bigFontSize = MIN(_cfg.loadingWordmarkFontRatio * height, _cfg.loadingWordmarkFontMax);
     UIFont *bigFont = [self wordmarkFontOfSize:bigFontSize];
@@ -903,7 +678,6 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
 
     switch (_phase) {
         case CLNPhaseLoading: {
-            _videoSettingsButton.hidden = YES;
             _assemblyLine.hidden = NO;
             _assemblyLine.alpha = 1;
             _headView.hidden = NO;
@@ -927,7 +701,6 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
         case CLNPhaseFinished: {
             // 展开/收场动画正在跑，这里绝对不能碰 capsule 的 frame、transform、cornerRadius：
             // 任何一次 layout 都会把动画打断或直接弹回胶囊尺寸。
-            _videoSettingsButton.hidden = YES;
             _wordmarkBig.hidden = YES;
             _assemblyLine.hidden = YES;
             break;
@@ -936,9 +709,6 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
             _wordmarkBig.hidden = YES;
             _assemblyLine.hidden = YES;
             _headView.hidden = YES;
-            _videoSettingsButton.hidden = NO;
-            _videoSettingsButton.frame = frames.videoSettings;
-            _videoSettingsButton.layer.cornerRadius = frames.videoSettings.size.height * 0.5;
             _wordmarkSmall.alpha = 1;
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.capsule;
@@ -1155,9 +925,6 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
     }
     // 根因 C：进入视频页立刻开胶囊交互，不等 morph 动画 completion；applyFrames Video 分支再补一次。
     _capsule.userInteractionEnabled = YES;
-    _videoSettingsButton.hidden = NO;
-    _videoSettingsButton.frame = _frames.videoSettings;
-    _videoSettingsButton.layer.cornerRadius = _frames.videoSettings.size.height * 0.5;
     [self refreshDiag];
     [self startDropProbe];
 
@@ -1651,7 +1418,6 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
     [self refreshDiag];
     _phase = CLNPhaseRevealing;
     _capsule.userInteractionEnabled = NO;
-    _videoSettingsButton.hidden = YES;
     [self stopDropProbe];
     [_softHaptic impactOccurred];
     [_haloLayer removeAnimationForKey:@"breathing"];

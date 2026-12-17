@@ -40,6 +40,8 @@ typedef NS_ENUM(NSUInteger, QCButtonState) {
 
 // ---- 回调（Manager 挂接）----
 @property (nonatomic, copy, nullable) void (^onTap)(QuickChatButton *button);
+/// R51：长按悬浮按钮请求进入拖拽定位态（由管理器展示「完成设置」）。
+@property (nonatomic, copy, nullable) void (^onBeginEdit)(QuickChatButton *button);
 @property (nonatomic, copy, nullable) void (^onDrop)(QuickChatButton *button, CGPoint centerInView);
 
 @end

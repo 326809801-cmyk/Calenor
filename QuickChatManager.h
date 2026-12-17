@@ -42,6 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
                  hint:(NSString * _Nullable * _Nullable)hintOut;
 
 /// 面板层：选中某条已保存话术作为悬浮按钮的当前发送内容（同步胶囊位置）。
+- (void)beginEditingCapsule; // R51：手动进入悬浮按钮位置编辑（长按按钮或面板「调整位置」触发）
 - (BOOL)selectItemAtIndex:(NSInteger)index;
 
 /// 面板层：删除某条已保存话术（自动修正当前选中项；删空后隐藏悬浮按钮）。

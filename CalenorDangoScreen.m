@@ -5,6 +5,7 @@
 #import "CalenorDangoInternal.h"
 #import "CalenorIslandHUD.h" // R26：侧栏「主题/调色板」切玻璃时同步刷新灵动岛
 #import "CalenorVinylPlayerPopup.h"
+#import "CalenorMusicWorkbench.h" // R51：R26 私人漫游模式页（核心/场景列表与起播）
 #import <CoreImage/CoreImage.h>
 #import "CalenorDangoScreen.h"
 #import "CalenorDangoCore.h"
@@ -19,6 +20,10 @@
 #import "CalenorConfig.h"
 #import "CalenorPerfLog.h"
 #import "MGSettings.h"
+
+@interface CalenorToastView : UIView // 前向声明（实现见 Calenor.m）
++ (void)showToast:(NSString *)message isError:(BOOL)isError;
+@end
 #import "MGBlurEngine.h"
 
 extern BOOL DgGlassBackendEnabled; // CalenorDangoCore.m
@@ -174,6 +179,11 @@ typedef NS_ENUM(NSInteger, DgGrab) { // [MAP] MusicScreen.kt:324 enum Grab
         case DgPageQUEUE: if ([DgScreenState shared].coverView) [self.tracks focusCurrentInCoverflow]; break;
         default: break;
     }
+    if (p == DgPageROAM) {
+        // 私人漫游模式页：返回键回音乐主页（与 R26 侧栏入口语义一致）。
+        [DgScreenState shared].hasBackPage = YES;
+        [DgScreenState shared].backPage = DgPageHOME;
+    }
 }
 
 // [MAP] MusicScreen.kt:132-157 goBack()
@@ -223,6 +233,11 @@ typedef NS_ENUM(NSInteger, DgGrab) { // [MAP] MusicScreen.kt:324 enum Grab
 
 // [MAP] MusicScreen.kt:186-197 openPlaylist()（v1.7.5）
 - (void)openPlaylist:(DgPlaylist *)p from:(NSNumber *)fromPage {
+    // R51：任何入口点到「私人漫游」伪歌单（侧栏/搜索/历史等）都进 R26 模式选择页，而不是普通曲目列表。
+    if (p != nil && p.pid == DgRoamID) {
+        [self go:DgPageROAM];
+        return;
+    }
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagSwitchTotal);
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagPageSwitch);
     [CalenorUISfx play:CalenorSfxPage]; // A.1 N2：打开歌单详情
@@ -756,6 +771,109 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     self.cachedSubPage = (NSInteger)page; self.cachedSubCount = (NSInteger)count; self.cachedSubText = sub;
     return sub;
 }
+- (void)drawRoamPage:(CGRect)area;
+- (void)roamModeChosen:(NSString *)mode;
+
+// R51：R26 私人漫游模式选择页（Dango 原生绘制）——标题/副标题/3 核心模式卡/17 场景纯文字网格/说明。
+// 点任一模式调用 CalenorMusicWorkbench launchRoamMode（与黑胶页/旧工作台共用同一套 R47 API 优化链），
+// 成功后按 R26 行为直接弹黑胶唱片页。
+- (void)drawRoamPage:(CGRect)area {
+    DgUi *ui = self.ui;
+    CGFloat x0 = area.origin.x;
+    CGFloat W = area.size.width;
+    if (W < 120.0) return;
+    CGFloat top = area.origin.y + 4.0;
+    CGFloat bottom = DgBottom(area) - ui.bottomInset - 8.0;
+
+    NSString *cur = [[CalenorConfig shared] objectForKey:@"roam_mode" default:@"默认模式"];
+    BOOL logged = [CalenorMusicAuth shared].hasSession;
+    __weak typeof(self) weakSelf = self;
+
+    [ui headerAnim:^{
+        [ui text:@"私人漫游" x:x0 cy:top + 12.0 size:20 color:DgTextPrimary font:DgFontDisplay];
+        [ui text:[NSString stringWithFormat:@"当前：%@ · 点模式即播并跳转黑胶", cur]
+                x:x0 cy:top + 38.0 size:11 color:DgTextSecondary font:DgFontSemibold];
+    }];
+
+    if (!logged) {
+        NSString *hint = @"私人漫游需要登录：点左下角头像登录";
+        [ui text:hint x:x0 cy:top + 92.0 size:13 color:DgTextSecondary font:DgFontMedium];
+        return;
+    }
+
+    DgColor accent = DgAccent;
+    CGFloat y = top + 64.0;
+    NSArray<NSString *> *cores = [CalenorMusicWorkbench roamCoreModes];
+    for (NSString *mode in cores) {
+        if (y + 58.0 > bottom) break;
+        CGRect card = DgB(x0, y, W, 58.0);
+        BOOL active = [cur isEqualToString:mode];
+        BOOL hov = [ui hover:card];
+        DgColor fill = active ? DgColorA(accent, 0.18f) : (hov ? DgCardHover : DgCard);
+        [ui card:card color:fill radius:14.0];
+        if (active) {
+            [ui card:DgB(x0 + 2.0, y + 2.0, W - 4.0, 54.0) color:DgColorA(accent, 0.06f) radius:12.0];
+        }
+        [ui text:mode x:x0 + 16.0 cy:y + 20.0 size:15 color:(active ? accent : DgTextPrimary) font:DgFontSemibold];
+        [ui text:[CalenorMusicWorkbench roamModeDesc:mode] x:x0 + 16.0 cy:y + 40.0 size:11 color:DgTextSecondary font:DgFontRegular];
+        NSString *m = mode;
+        [ui addHit:card key:nil action:^{ [weakSelf roamModeChosen:m]; }];
+        y += 66.0;
+    }
+
+    y += 4.0;
+    if (y + 16.0 <= bottom) {
+        [ui text:@"场景模式" x:x0 cy:y + 8.0 size:12 color:DgTextSecondary font:DgFontSemibold];
+    }
+    y += 26.0;
+    NSArray<NSString *> *scenes = [CalenorMusicWorkbench roamSceneModes];
+    CGFloat pad = 12.0;
+    CGFloat chipW = (W - pad * 4.0) / 5.0;
+    CGFloat chipH = 46.0;
+    for (NSUInteger i = 0; i < scenes.count; i++) {
+        NSUInteger row = i / 5, col = i % 5;
+        CGFloat cy0 = y + (chipH + pad) * row;
+        if (cy0 + chipH > bottom) break;
+        CGRect chip = DgB(x0 + (chipW + pad) * col, cy0, chipW, chipH);
+        BOOL active = [cur isEqualToString:scenes[i]];
+        BOOL hov = [ui hover:chip];
+        DgColor fill = active ? DgColorA(accent, 0.18f) : (hov ? DgCardHover : DgCard);
+        [ui card:chip color:fill radius:12.0];
+        NSString *title = scenes[i];
+        [ui text:title cx:chip.origin.x + chip.size.width * 0.5f cy:chip.origin.y + chip.size.height * 0.5f
+                size:13 color:(active ? accent : DgTextPrimary) font:DgFontMedium];
+        [ui addHit:chip key:nil action:^{ [weakSelf roamModeChosen:title]; }];
+    }
+    NSUInteger rows = (scenes.count + 4) / 5;
+    y += rows * (chipH + pad) + 6.0;
+    if (y + 20.0 <= bottom) {
+        [ui text:@"场景模式按关键词匹配官方歌单；" x:x0 cy:y + 8.0 size:10.5 color:DgTextTertiary font:DgFontRegular];
+        [ui text:@"播放中可点底部封面或灵动岛进黑胶唱片。" x:x0 cy:y + 22.0 size:10.5 color:DgTextTertiary font:DgFontRegular];
+    }
+}
+
+- (void)roamModeChosen:(NSString *)mode {
+    if (mode.length == 0) return;
+    if (![CalenorMusicAuth shared].hasSession) {
+        [CalenorToastView showToast:@"私人漫游需要登录：点左下角头像登录" isError:YES];
+        return;
+    }
+    [CalenorToastView showToast:[NSString stringWithFormat:@"%@ · 准备中…", mode] isError:NO];
+    __weak typeof(self) weakSelf = self;
+    [CalenorMusicWorkbench launchRoamMode:mode completion:^(BOOL ok) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            if (ok) {
+                [CalenorToastView showToast:[NSString stringWithFormat:@"私人漫游·%@ 已开始", mode] isError:NO];
+                [[CalenorVinylPlayerPopup shared] show];
+            } else {
+                [CalenorToastView showToast:[NSString stringWithFormat:@"%@启动失败，换个模式或稍后再试", mode] isError:YES];
+            }
+        });
+    }];
+}
+
 // [MAP] MusicScreen.kt:482-520 drawContent()（v1.7.5）
 - (void)drawContent:(CGRect)area {
     NSString *foot = DgI18nMessage([DgLibrary shared].status);
@@ -810,6 +928,7 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
         }
         case DgPageSETTINGS: [self.settings draw:body]; break;
         case DgPageARTIST: [self.artistPage draw:body]; break;
+        case DgPageROAM: [self drawRoamPage:body]; break; // R51：R26 私人漫游模式页
         // 【用户覆盖项①】账号歌单/收藏歌单：复用源码 GridPage.draw（:509 同构调用），条目按 owned 过滤
         case DgPageOWNED:
         case DgPageCOLLECTED: {
@@ -1178,9 +1297,6 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
 }
 @end
 
-@interface CalenorToastView : UIView // 前向声明（实现见 Calenor.m）
-+ (void)showToast:(NSString *)message isError:(BOOL)isError;
-@end
 extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（Sidebar.m 定义）
 
 @interface CalenorDangoMusicView ()
@@ -1699,6 +1815,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     uint64_t h = 1469598103934665603ULL;
     h = [self mix:h v:(uint64_t)s.page];
     h = [self mix:h v:(uint64_t)(s.opened.pid)];
+    // R51：当前漫游模式变化时刷新高亮（点模式后立即重绘，不等播放状态推送）
+    h = [self mix:h v:(uint64_t)([[CalenorConfig shared] objectForKey:@"roam_mode" default:@"默认模式"].hash)];
     h = [self mix:h v:(uint64_t)(s.lastQuery ? s.lastQuery.hash : 0)];
     h = [self mix:h v:(uint64_t)(s.artist.aid ? s.artist.aid.hash : (s.artist.name ? s.artist.name.hash : 0))];
     h = [self mix:h v:(uint64_t)s.hasBackPage];

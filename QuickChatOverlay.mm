@@ -60,7 +60,10 @@ static UIWindow *qc_keyWindow(void) {
     if (self) {
         _container = [[QCOverlayPassView alloc] initWithFrame:[UIScreen mainScreen].bounds];
         _container.backgroundColor = UIColor.clearColor;
-        _container.translatesAutoresizingMaskIntoConstraints = NO;
+        // R51：必须保持 translatesAutoresizingMaskIntoConstraints=YES！
+        // 旧 R47 把它和 addSubviewTopmost 里的 view 都设成 NO 却没有任何 constraints，
+        // 结果悬浮按钮/「完成设置」/toast 全被 Auto Layout 压成 0 尺寸：添加后看不见按钮、点不动、toast 也不显示。
+        _container.translatesAutoresizingMaskIntoConstraints = YES;
         _container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     }
     return self;
@@ -99,6 +102,7 @@ static UIWindow *qc_keyWindow(void) {
             }
             if (scene != nil) {
                 w = [[UIWindow alloc] initWithWindowScene:scene];
+                w.frame = scene.coordinateSpace.bounds;
             } else {
                 w = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
             }
@@ -122,7 +126,8 @@ static UIWindow *qc_keyWindow(void) {
 
 - (void)addSubviewTopmost:(UIView *)view {
     if (!view || view.superview == self.container) return;
-    view.translatesAutoresizingMaskIntoConstraints = NO;
+    // R51：保持 autoresizing/手动 frame 定位，不再设 translates=NO（否则无约束 → 0 尺寸不可见不可点）。
+    view.translatesAutoresizingMaskIntoConstraints = YES;
     [self.container addSubview:view];
     [self.container bringSubviewToFront:view];
 }

@@ -561,7 +561,7 @@ static UIVisualEffectView *CalenorSlotFx(UIView *panel) {
         @"cover_w_pt": @(gd.gridCoverW * scale), @"no_fill": @(gd.gridNoFill),
         // -42 R13 P1-7：网格几何复核（列数配置上限 6；封面 pt 上下限与钳位/填充标记）
         @"area_w_pt": @(gd.gridAreaWPt), @"gap_pt": @(gd.gridGapPt),
-        @"max_cols_config": @6, @"min_c_pt": @(gd.gridMinCPt), @"max_c_pt": @(gd.gridMaxCPt),
+        @"max_cols_config": @12, @"min_c_pt": @(gd.gridMinCPt), @"max_c_pt": @(gd.gridMaxCPt),
         @"clamped": @(gd.gridClamped),
         // -43 R14：滚动取证——网格/关于页 pos 与 target 回声（偏差供真机对照跟手性）
         @"grid_pos": @(gd.gridPos), @"grid_target": @(gd.gridTarget),

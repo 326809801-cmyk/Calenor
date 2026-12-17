@@ -186,8 +186,13 @@
             [self persist];
             [self ensureCapsule];
             [self refreshCapsuleDisplay];
-            [self.capsule enterEditMode];
-            [self showDoneButton];
+            // R51：添加/选中后保持“已放置”态，点悬浮按钮立即发送；定位改成长按或面板「调整位置」。
+            QuickChatItem *cur = self.currentItem;
+            if (self.capsule && cur) {
+                CGPoint c = [self desiredCenterForItem:cur];
+                [self.capsule exitEditModeToCenter:c];
+            }
+            [self hideDoneButton];
             [[NSNotificationCenter defaultCenter]
                 postNotificationName:QuickChatItemsDidChangeNotification object:nil];
             return YES;
@@ -212,12 +217,31 @@
 
     [self ensureCapsule];
     [self refreshCapsuleDisplay];
-    [self.capsule enterEditMode];
-    [self showDoneButton];
+    // R51：旧实现在这里自动 enterEditMode + showDoneButton，但 R47 的 overlay Auto Layout 又把按钮压成 0 尺寸，
+    // 用户添加后既看不到「完成设置」，悬浮按钮又停在编辑态（点按被忽略）→ 表现就是“添加没用/点不动/发不出”。
+    QuickChatItem *cur = self.currentItem;
+    if (self.capsule && cur) {
+        CGPoint c = [self desiredCenterForItem:cur];
+        [self.capsule exitEditModeToCenter:c];
+    }
+    [self hideDoneButton];
 
     [[NSNotificationCenter defaultCenter]
         postNotificationName:QuickChatItemsDidChangeNotification object:nil];
     return YES;
+}
+
+- (void)beginEditingCapsule {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self beginEditingCapsule]; });
+        return;
+    }
+    if (!self.currentItem) return;
+    [self ensureCapsule];
+    if (self.capsule) {
+        [self.capsule enterEditMode];
+        [self showDoneButton];
+    }
 }
 
 - (BOOL)selectItemAtIndex:(NSInteger)index {
@@ -305,6 +329,7 @@
     __weak typeof(self) ws = self;
     b.onTap  = ^(QuickChatButton *btn) { [ws sendCurrent]; };
     b.onDrop = ^(QuickChatButton *btn, CGPoint c) { [ws capsuleDidDrop:btn center:c]; };
+    b.onBeginEdit = ^(QuickChatButton *btn) { [ws beginEditingCapsule]; };
 
     self.capsule = b;
     [[QuickChatOverlay shared] addSubviewTopmost:b];
@@ -448,6 +473,8 @@
     BOOL ok = [self.sender sendText:item.text message:&msg];
     if (!ok) {
         [[QuickChatOverlay shared] showToast:msg ?: @"发送失败"];
+    } else {
+        [[QuickChatOverlay shared] showToast:@"已发送"];
     }
 }
 

@@ -49,7 +49,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_ENUM(NSInteger, DgPage) { // Library.kt:18 enum Page（v1.7.5）
     DgPageHOME, DgPageCHARTS, DgPagePLAYLIST, DgPageSEARCH, DgPageQUEUE, DgPagePARTY, DgPageSETTINGS, DgPageARTIST,
-    DgPageOWNED, DgPageCOLLECTED // 用户显式覆盖项①：侧栏「账号歌单/收藏歌单」入口对应页（非源码 Page，登记偏离）
+    DgPageOWNED, DgPageCOLLECTED, // 用户显式覆盖项①：侧栏「账号歌单/收藏歌单」入口对应页（非源码 Page，登记偏离）
+    DgPageROAM // R51：私人漫游模式选择页（按 R26 源码 UI：3 核心模式 + 17 场景纯文字网格）
+
 };
 typedef NS_ENUM(NSInteger, DgPlayState) { // MusicPlayer.kt:19 State
     DgStateSTOPPED, DgStateLOADING, DgStatePLAYING, DgStatePAUSED, DgStateERROR
