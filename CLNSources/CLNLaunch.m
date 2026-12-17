@@ -220,6 +220,13 @@
         (void)timer;
         __strong typeof(weakSelf) self = weakSelf;
         if (!self || !self.window) { return; }
+        CLNLaunchController *controller = self.controller;
+        // R75：用户明确要求“不点启动游戏胶囊就永远不进游戏”。视频页等待期间硬超时不得拆窗自动进游戏；
+        // 只有仍卡在加载/建窗阶段才允许强拆兜底。
+        if (controller && !controller.isFinished && [controller isInVideoPhase]) {
+            CLNLog(@"硬超时跳过：已进入视频页，等待用户主动点启动游戏胶囊");
+            return;
+        }
         CLNLog(@"!! 超时强拆：窗口已挂 %.1fs 仍未退场", seconds);
         [self tearDownWindow:self.window reason:@"超时强拆"];
     }];
