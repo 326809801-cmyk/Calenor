@@ -584,18 +584,17 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
     _selectedVideoFile = sel;
     NSString *resource = _cfg.videoResource;
     NSString *extension = _cfg.videoExtension;
-    NSTimeInterval startAt = _cfg.videoStartTime;
+    BOOL builtin = [sel isEqualToString:CLNLaunchVideoBuiltin];
+    NSTimeInterval startAt = builtin ? _cfg.videoStartTime : 0.0; // 用户导入的视频从头播放，不跳过前 2.5 秒
     NSUInteger token = ++_videoLoadToken;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSURL *url = nil;
         NSString *error = nil;
-        BOOL builtin = [sel isEqualToString:CLNLaunchVideoBuiltin];
         if (builtin) {
             url = CLNVideoFileURL(resource, extension);
             error = CLNLastResourceError();
         } else {
-            startAt = 0.0; // 用户导入的视频从头播放，不跳过前 2.5 秒
             NSURL *dir = CLNLaunchVideosDirectoryURL();
             NSURL *u = dir ? [dir URLByAppendingPathComponent:sel] : nil;
             if (u && [[NSFileManager defaultManager] fileExistsAtPath:u.path]) url = u;
@@ -783,7 +782,7 @@ static void CLNLaunchSaveVideoSelection(NSString *file) {
     _frames.barRadius = barHeight * 0.5;
 
     // R50：平板/手机自适应尺寸——手机按短边取字号、按钮保持 44pt 可点、边距尊重安全区。
-    BOOL phone = (UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPhone) || MIN(width, height) < 500.0;
+    BOOL phone = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPhone) || MIN(width, height) < 500.0;
     CGFloat capHeight = phone ? MIN(MAX(0.075 * height, 44.0), 46.0)
                               : MIN(MAX(_cfg.capsuleHeightRatio * height, _cfg.capsuleHeightMin), _cfg.capsuleHeightMax);
     // 宽度跟着文字走：文字宽 + 两侧留白
