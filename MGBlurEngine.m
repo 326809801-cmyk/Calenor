@@ -119,6 +119,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 
     BOOL _running;
     BOOL _hooksActive;
+    BOOL _glesActive;
     BOOL _applicationActive;
     BOOL _keyboardVisible;
     BOOL _bypassHandled;
@@ -366,6 +367,16 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 - (void)activateHooks {
     if (_hooksActive) return;
     if ([CalenorConfig shared].perfMode) return;
+    // R83：优先走 MotionBlur 同款 GLES presentFramebuffer 真后处理（历史拖影+方向模糊+聚焦）；
+    // 找不到 EAGLView/presentFramebuffer 才回退下方 CABackdropLayer 覆盖层。
+    if (MGGLESBlurInstall()) {
+        _hooksActive = YES;
+        _glesActive = YES;
+        MGRenderStateSetHookInstalled(YES);
+        MGRenderStateSetPath(@"gles_postprocess");
+        MGRenderStateSetStatus(@"动态模糊就绪：GLES 后处理（历史拖影 + 聚焦）");
+        return;
+    }
     _hooksActive = YES;
     // 触摸链路不再参与速度场：MGTouchMotionSource 已改为空实现（旧 sendEvent swizzle 会死递归）。
     MGTouchMotionSourceInstall();
@@ -406,6 +417,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 - (void)deactivateHooks {
     if (!_hooksActive && !_overlayWindow && !_overlayView && !_displayLink) return;
     _hooksActive = NO;
+    _glesActive = NO;
     MGTouchMotionSourceUninstall();
     MGGLESBlurUninstall();
     MGMetalBlurUninstall();
@@ -515,6 +527,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 #pragma mark - 每帧主循环
 
 - (void)handleFrame:(CADisplayLink *)link {
+    if (_glesActive) return; // R83：GLES 后处理模式下不走覆盖层帧循环
     CalenorPerfSubsysBegin(CalenorPerfSubsysBlur);
     CFAbsoluteTime frameStart = CFAbsoluteTimeGetCurrent();
     if (!_running || !_hooksActive || !link) {
