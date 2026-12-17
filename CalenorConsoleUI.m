@@ -659,6 +659,35 @@ static char kCalenorAssistSectionKwKey;
 
 #pragma mark - 文案池（v1.9.10：用户精选 82 句 · 中/日/英三语 · 每次打开随机抽一句）
 
+// R81：主页控制台文案随机优化——最近 12 条持久化避重；不放回随机直到本轮用尽，绝不连续重复。
+- (NSString *)nextConsoleQuote {
+    NSArray<NSString *> *pool = [self quotePool];
+    if (pool.count == 0) return @"";
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSArray *saved = [ud arrayForKey:@"console_quote_recent12"];
+    NSMutableArray<NSNumber *> *recent = [NSMutableArray array];
+    for (id v in (saved ?: @[])) {
+        if (![v isKindOfClass:[NSNumber class]]) continue;
+        NSInteger idx = [v integerValue];
+        if (idx >= 0 && idx < (NSInteger)pool.count) [recent addObject:@(idx)];
+    }
+    while (recent.count > 12) [recent removeObjectAtIndex:0];
+    NSMutableSet<NSNumber *> *recentSet = [NSMutableSet setWithArray:recent];
+    NSMutableArray<NSNumber *> *candidates = [NSMutableArray array];
+    for (NSUInteger i = 0; i < pool.count; i++) {
+        if (![recentSet containsObject:@(i)]) [candidates addObject:@(i)];
+    }
+    if (candidates.count == 0) { // 整池都轮过了：重置避重窗口重新来
+        [recent removeAllObjects];
+        for (NSUInteger i = 0; i < pool.count; i++) [candidates addObject:@(i)];
+    }
+    NSNumber *pick = candidates[arc4random_uniform((uint32_t)candidates.count)];
+    [recent addObject:pick];
+    while (recent.count > 12) [recent removeObjectAtIndex:0];
+    [ud setObject:[recent copy] forKey:@"console_quote_recent12"];
+    return pool[pick.integerValue];
+}
+
 - (NSArray<NSString *> *)quotePool {
     return @[
         // —— 中文 · 忧郁深情（56）——
@@ -770,8 +799,7 @@ static char kCalenorAssistSectionKwKey;
 
     // v1.9.4 文案卡（置顶）：50 句忧郁 + 5 句欢迎入池，每次打开随机抽一句。
     // 高度按同字体同宽度实测（boundingRect）动态计算，杜绝文字穿出卡片；字号舒适不缩成蚊子腿。
-    NSArray<NSString *> *quotePool = [self quotePool];
-    NSString *quote = quotePool[arc4random_uniform((uint32_t)quotePool.count)];
+    NSString *quote = [self nextConsoleQuote];
     // v1.9.7：按用户要求恢复 v1.9.5 原版文案卡（左布局 / 原字号 / 原卡片，无小题）
     CGFloat qPadX = 16.0, qPadY = 12.0;
     CGFloat qFontSz = (w >= 700.0) ? 16.0 : 14.0; // 宽屏（iPad）稍大，其余舒适档

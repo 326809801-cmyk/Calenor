@@ -263,23 +263,13 @@ static __attribute__((unused)) NSString *CalenorWelcomeHudHookSource(void) { // 
 }
 
 
-// R20：欢迎卡文案池（来源 文案池.txt，共 93 条；简体、停顿用空格；按首空格拆两行）。
+// R81：欢迎卡文案池只保留伤感文案（删掉 10 条欢迎/方块世界等非伤感文案 → 83 条）。
 // 首帧零解码/零 IO：条目以 NSString 字面量内嵌源码，启动后仅在内存持有一份，不读资源文件。
 static NSArray<NSString *> *CalenorWelcomePool(void) {
     static NSArray<NSString *> *pool = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         pool = @[
-            @"欢迎使用 Calenor",
-            @"欢迎回来 Calenor 已就绪",
-            @"Calenor 陪你进入世界",
-            @"世界已加载 Calenor 与你同行",
-            @"Calenor 为你点亮这一局",
-            @"欢迎使用 Calenor 祝你玩得开心",
-            @"Calenor 已就位 开始探索吧",
-            @"又见面了 Calenor 一直都在",
-            @"欢迎回到方块世界 Calenor",
-            @"Calenor 已准备就绪 尽情出发",
             @"愿得一人心",
             @"然而水过无痕",
             @"人各有心 心各有见",
@@ -364,7 +354,7 @@ static NSArray<NSString *> *CalenorWelcomePool(void) {
             @"人和人的羁绊太浅了 浅到一个没解开的误会 那些建立关系的日夜一文不值",
             @"我怕说的太重伤你 所以我反复修改语气 试图让那些话变得轻飘飘的 可我的心里何止又只有那么一点点难过",
         ];
-        NSCAssert(pool.count == 93, @"Calenor welcome pool must contain 93 phrases");
+        NSCAssert(pool.count == 83, @"Calenor welcome pool must contain 83 sad phrases");
     });
     return pool;
 }
@@ -542,17 +532,23 @@ static CGFloat CalenorWelcomeVeilAlpha(UIView *panel) {
         // R20：文案池规模 + 洗牌队列（最近 8 条持久化避重）
         NSArray<NSString *> *pool = CalenorWelcomePool();
         _welcomeQuoteCount = pool.count;
-        _welcomeQuotePoolMode = @"shuffle_queue_persist8";
+        _welcomeQuotePoolMode = @"shuffle_queue_persist12_norepeat";
         _repeatDistance = -1;
         _lastFiredQuoteIndex = -1;
         _recentQuoteIndexes = [NSMutableArray array];
         _shuffleQueue = [NSMutableArray array];
-        NSArray *saved = [[CalenorConfig shared] objectForKey:@"welcome_quote_recent8" default:nil];
+        NSArray *saved = [[CalenorConfig shared] objectForKey:@"welcome_quote_recent12" default:nil];
+        if (![saved isKindOfClass:[NSArray class]]) {
+            saved = [[CalenorConfig shared] objectForKey:@"welcome_quote_recent8" default:nil]; // 兼容旧窗口
+        }
         if ([saved isKindOfClass:[NSArray class]]) {
             for (id v in saved) {
-                if ([v isKindOfClass:[NSNumber class]]) [_recentQuoteIndexes addObject:v];
+                if (![v isKindOfClass:[NSNumber class]]) continue;
+                NSInteger idx = [v integerValue];
+                if (idx >= 0 && idx < (NSInteger)pool.count) [_recentQuoteIndexes addObject:@(idx)]; // 池变小后丢弃越界旧索引
             }
         }
+        while (_recentQuoteIndexes.count > 12) [_recentQuoteIndexes removeObjectAtIndex:0];
         [self refillShuffleQueue];
     }
     return self;
@@ -567,9 +563,15 @@ static CGFloat CalenorWelcomeVeilAlpha(UIView *panel) {
         NSNumber *n = @(i);
         if (![recent containsObject:n]) [candidates addObject:n];
     }
-    if (candidates.count == 0) { // 池小于避重窗口的兜底：清空 recent 重新洗牌
+    if (candidates.count == 0) { // 池小于避重窗口的兜底：保留最近 1 条之外重新洗牌
         [_recentQuoteIndexes removeAllObjects];
         for (NSUInteger i = 0; i < poolCount; i++) [candidates addObject:@(i)];
+    }
+    // 去掉上次刚弹的条目（防止洗牌把同一句放队尾导致连播）
+    if (_lastFiredQuoteIndex >= 0 && candidates.count > 1) {
+        NSNumber *last = @(_lastFiredQuoteIndex);
+        NSUInteger pos = [candidates indexOfObject:last];
+        if (pos != NSNotFound) [candidates removeObjectAtIndex:pos];
     }
     // Fisher–Yates 洗牌（arc4random_uniform）
     for (NSInteger i = (NSInteger)candidates.count - 1; i > 0; i--) {
@@ -1068,6 +1070,11 @@ static BOOL CalenorWelcomeCameraReady(CalenorGameCameraStatus status, const Cale
     NSNumber *idx = _shuffleQueue.lastObject;
     [_shuffleQueue removeLastObject];
     NSInteger i = idx.integerValue;
+    if (i < 0 || i >= (NSInteger)pool.count || (i == _lastFiredQuoteIndex && _shuffleQueue.count > 0)) {
+        if (_shuffleQueue.count == 0) [self refillShuffleQueue];
+        idx = _shuffleQueue.lastObject; [_shuffleQueue removeLastObject];
+        i = idx.integerValue;
+    }
 
     // repeat_distance：本次与上次同条目的弹出距离；recent 窗口内查不到记 -1。
     if (_lastFiredQuoteIndex < 0) {
@@ -1085,11 +1092,11 @@ static BOOL CalenorWelcomeCameraReady(CalenorGameCameraStatus status, const Cale
     }
     _lastFiredQuoteIndex = i;
 
-    // 写入最近 8 条并持久化（仅弹卡时一次，零逐帧开销）。
+    // 写入最近 12 条并持久化（避重窗口 8→12；仅弹卡时一次，零逐帧开销）。
     [_recentQuoteIndexes removeObject:idx];
     [_recentQuoteIndexes addObject:idx];
-    while (_recentQuoteIndexes.count > 8) [_recentQuoteIndexes removeObjectAtIndex:0];
-    [[CalenorConfig shared] setObject:[_recentQuoteIndexes copy] forKey:@"welcome_quote_recent8"];
+    while (_recentQuoteIndexes.count > 12) [_recentQuoteIndexes removeObjectAtIndex:0];
+    [[CalenorConfig shared] setObject:[_recentQuoteIndexes copy] forKey:@"welcome_quote_recent12"];
     return pool[i];
 }
 
