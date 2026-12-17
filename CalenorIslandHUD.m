@@ -99,6 +99,14 @@ static UIImage *CalenorIslandDecodeThumbnail(NSData *data, CGFloat pointSize) {
 }
 @end
 
+@interface CalenorIslandHUD ()
+- (BOOL)islandLiquidOn;
+- (UIColor *)islandPrimaryTextColor;
+- (UIColor *)islandSecondaryTextColor;
+- (UIColor *)islandHairlineColor;
+- (void)applyFloatingAvatarCover;
+@end
+
 @implementation CalenorIslandHUD {
     CalenorIslandWindow *_window;
     UIView *_capsule;        // 内容根（单或双胶囊的整体容器）
@@ -143,11 +151,6 @@ static UIImage *CalenorIslandDecodeThumbnail(NSData *data, CGFloat pointSize) {
     CGFloat _contrastGateDelta;     // 最近一次实测亮度差（诊断可截图）
     NSInteger _contrastBumpSteps;   // 本次布局为达标追加的加深/提亮档数
 }
-- (BOOL)islandLiquidOn;
-- (UIColor *)islandPrimaryTextColor;
-- (UIColor *)islandSecondaryTextColor;
-- (UIColor *)islandHairlineColor;
-- (void)applyFloatingAvatarCover;
 
 + (void)load {
     // 启动恢复：注入时机早，延迟到 scene 就绪后按配置恢复一次（与 CalenorVisualFXCenter 同一时机策略）。

@@ -763,15 +763,19 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     }
     if (fx.layer.cornerRadius != panel.layer.cornerRadius) fx.layer.cornerRadius = panel.layer.cornerRadius;
     CGFloat veilAlpha = veil;
-    // R26 E2 蒙版倍率；R27 G3 设置块再乘专用磨砂倍率。
-    // 自定义背景生效时设置块改用 10% 白蒙版（8%~14% 区间），照片透出；遮罩深度滑杆不进这套蒙版。
+    // R54：R43 把设置块压到跟导航一样透（约 6.6% 白蒙版），在花哨游戏背景上卡片直接“消失”、字看不清。
+    // 恢复为可读的浅色磨砂卡片（仍保留玻璃/液态描边与通透底，但白底足以托住文字）；自定义背景仍走 10% 让图透出。
     if (material == CalenorThemeMaterialSettingsBlock) {
-        veilAlpha = self.customBackgroundActive ? kCalenorSettingsBlockCustomBgVeilAlpha
-                                               : veilAlpha * tp.veilMul * kCalenorSettingsBlockVeilMul;
+        if (self.customBackgroundActive) {
+            veilAlpha = kCalenorSettingsBlockCustomBgVeilAlpha;
+        } else {
+            CGFloat base = (self.glassTier == CalenorGlassTierClear) ? 0.46 : 0.56;
+            veilAlpha = base * MAX(0.72, self.glassStrength);
+        }
     } else {
         veilAlpha *= tp.veilMul;
+        veilAlpha *= self.glassStrength;
     }
-    veilAlpha *= self.glassStrength;
     UIColor *baseVeil = [UIColor colorWithRed:0.957 green:0.965 blue:0.980 alpha:veilAlpha];
     UIView *veilView = [CalenorTheme veilViewInPanel:panel];
     if (veilView && ![veilView.backgroundColor isEqual:baseVeil]) {
