@@ -441,10 +441,9 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
         // 外层窗口 frame/圆角/阴影/打开动画由 CalenorMenuPanel 与 CalenorTheme 统一拥有，
         // 黑胶页和 HUD 设置复用同一 frame；这里只做内容根容器，避免重复玻璃与二次留白。
         _musicWindow.backgroundColor = UIColor.clearColor;
-        // R20：工作台侧栏/底栏属非必要层，改 frost 填充+描边，不再建系统实时模糊层。
-        [[CalenorTheme shared] applyVeilToPanel:_sidebarPanel material:CalenorThemeMaterialSidebar];
-        [[CalenorTheme shared] applyVeilToPanel:_playerBar material:CalenorThemeMaterialBar];
-        CalenorThemeRemoveLiquidFinish(_playerBar);
+        // R73：侧栏/底栏恢复原生液态玻璃，与设置区块/HUD 设置统一（用户要求同质化）。
+        [[CalenorTheme shared] applyGlassToPanel:_sidebarPanel material:CalenorThemeMaterialSidebar];
+        [[CalenorTheme shared] applyGlassToPanel:_playerBar material:CalenorThemeMaterialBar];
     }
     _musicWindow.frame = self.bounds;
     CGFloat winW = _musicWindow.bounds.size.width, winH = _musicWindow.bounds.size.height;
@@ -456,7 +455,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R72·REVIEW";
+        fpLabel.text = @"R73·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -4074,7 +4073,7 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     t.adjustsFontForContentSizeCategory = _usesDangoLayout;
     [sv addSubview:t];
     UILabel *s = [[UILabel alloc] initWithFrame:CGRectMake(12, subY, rw - 110, _usesDangoLayout ? MAX(24.0, y + rowH - subY - 4.0) : 14)];
-    s.text = @"播放时岛只显示头像 / FPS / 延迟 / 时钟，不显示歌词";
+    s.text = @""; // R73：删注释小字
     s.font = [UIFont systemFontOfSize:10.5];
     s.textColor = CalenorTheme.tertiaryLabelColor;
     s.numberOfLines = _usesDangoLayout ? 2 : 1;
@@ -4178,7 +4177,7 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     t.adjustsFontForContentSizeCategory = _usesDangoLayout;
     [sv addSubview:t];
     UILabel *s = [[UILabel alloc] initWithFrame:CGRectMake(12, subY, rw - 110, _usesDangoLayout ? MAX(24.0, y + rowH - subY - 4.0) : 14)];
-    s.text = @"仅控制灵动岛；FPS/CPS 请在控制台“辅助功能”页设置";
+    s.text = @""; // R73：删注释小字
     s.font = [UIFont systemFontOfSize:10.5];
     s.textColor = CalenorTheme.tertiaryLabelColor;
     s.numberOfLines = _usesDangoLayout ? 2 : 1;
@@ -4955,8 +4954,7 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     _pbTotalTime.font = CalenorWbMonoUIFont(9.5, UIFontWeightRegular);
     _pbSlider.minimumTrackTintColor = [[CalenorTheme shared] accentColor];
     _pbSlider.maximumTrackTintColor = [UIColor colorWithWhite:0 alpha:0.12];
-    CalenorThemeRemoveLiquidFinish(_playerBar);
-    [[CalenorTheme shared] applyVeilToPanel:_playerBar material:CalenorThemeMaterialBar];
+    [[CalenorTheme shared] applyGlassToPanel:_playerBar material:CalenorThemeMaterialBar];
     [self applyDangoFontsToView:_playerBar];
     [self layoutMorePanel];
 }

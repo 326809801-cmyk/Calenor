@@ -1312,6 +1312,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
 @property (nonatomic) NSTimer *hbTimer;
 @property (nonatomic) BOOL hbGlass, hbPlaying;
 @property (nonatomic) BOOL panelSuspended; // R68：面板窗口隐藏时停机（零后台重绘）
+@property (nonatomic) BOOL textPoolGrowing; // R73：文字池分帧扩容中（保持帧循环到补齐）
 @property (nonatomic) NSUInteger hbConfigVersion;
 @property (nonatomic) NSTimeInterval hbTime;
 @property (nonatomic) CGRect hbFrame;
@@ -1589,7 +1590,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     BOOL pageIntroAnim = (self.screen.ui.pageAt > 0 && (DgNowMillis() - self.screen.ui.pageAt) < 900);
     BOOL active = DgSpringActiveCount > 0 || self.screen.tracks.animating || self.screen.grid.animating
         || (self.moved || self.dragMode) || proxyActive
-        || self.screen.textInputActive || (alpha > 0.001 && alpha < 0.999)
+        || self.textPoolGrowing || self.screen.textInputActive || (alpha > 0.001 && alpha < 0.999)
         || self.screen.pageFadeAlpha < 0.999 || pageIntroAnim; // R34：header/item 入场最长 870ms，不能 120ms 就停帧
     // M-3 根因③：hbPlaying（播放进度变化）不再作为内容区全屏重绘的 active 条件——
     // 进度刷新已由 barSig 的 currentTime 量化签名（chB，仅重绘底栏）覆盖；
@@ -1723,7 +1724,10 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     NSMutableArray<NSNumber *> *hashes = bar ? self.textLabelHashB : self.textLabelHash;
     NSUInteger need = specs.count;
     UIView *layer = bar ? self.textLayerB : self.textLayer; // R25 修穿模：两层文字层分开挂
-    while (pool.count < need) {
+    // R73：切换榜单/网格时 UILabel 池一次性膨胀会集中分配 layer backing（日志 gridCell 291ms malloc + 267ms
+    // CGBitmapFillBytes 急停）。现在每帧最多新建 8 个，分帧补齐；文字逐帧出现，不再单帧冻结数百毫秒。
+    NSUInteger newThisFrame = 0;
+    while (pool.count < need && newThisFrame < 8) {
         UILabel *lb = [[UILabel alloc] initWithFrame:CGRectZero];
         lb.backgroundColor = [UIColor clearColor];
         lb.userInteractionEnabled = NO;
@@ -1733,6 +1737,18 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         [layer addSubview:lb];
         [pool addObject:lb];
         [hashes addObject:@(0)];
+        newThisFrame++;
+    }
+    self.textPoolGrowing = (pool.count < need);
+    if (self.textPoolGrowing) {
+        // 本帧先画已就绪的标签；下一轮 main 继续补齐（强制唤醒 idle 的 link）
+        __weak typeof(self) ws = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(ws) s2 = ws;
+            if (!s2 || !s2.textPoolGrowing) return;
+            s2.lastSigC = 0;
+            if (s2.link.paused && !s2.hidden && !s2.panelSuspended) s2.link.paused = NO;
+        });
     }
     NSInteger nonempty = 0, visible = 0;
     CGRect hostBounds = self.bounds;

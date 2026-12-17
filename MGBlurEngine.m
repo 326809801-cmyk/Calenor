@@ -54,7 +54,7 @@ static const double kReleaseRate = 9.0;
 // R67：紧急停用覆盖层“动态模糊”——UIVisualEffectView 全屏模糊会造成白雾/马赛克观感 + 全屏合成卡顿，
 // 且无法做到世界模糊/HUD 清晰；真正的动态模糊必须走游戏渲染管线后处理（半分辨率方向模糊 + 合成），
 // 在管线方案落地前先彻底停用覆盖层，零白雾、零额外合成/全屏模糊开销。
-static const BOOL kMGOverlayRetired = YES;
+static const BOOL kMGOverlayRetired = NO; // R73：改用纯 CABackdropLayer 高斯模糊（无材质白雾/tint）重新启用
 static const double kMotionMaxBlurAlpha = 0.92;   // R52：真模糊（深色系高斯），不再用低 alpha 叠加出“白雾”
 static const double kFocusMaxBlurAlpha = 0.90;
 static const double kMotionMaxStreakAlpha = 0.0;  // R52：白色拖影层已移除（它才是白雾/假动态模糊的来源）
@@ -84,13 +84,24 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     return rect;
 }
 
+// R73：纯背景高斯模糊层——不使用 UIBlurEffect/材质（白雾、马赛克、HUD 被乳白盖住都来自材质 tint），
+// 直接对背后内容做 gaussianBlur；半径随动态模糊/聚焦强度可调，聚焦仍由径向蒙版挖中心。
+@interface MGBlurBackdropView : UIView
+@end
+@implementation MGBlurBackdropView
++ (Class)layerClass {
+    Class c = NSClassFromString(@"CABackdropLayer");
+    return c ?: [CALayer class];
+}
+@end
+
 @implementation MGBlurEngine {
     CADisplayLink *_displayLink;
 
     // 独立穿透窗 + 合成层（全部在主线程创建/销毁；仅挂载期间持有）。
     CalenorOverlayWindow *_overlayWindow;
     UIView *_overlayView;
-    UIVisualEffectView *_blurView;
+    UIView *_blurView;
     CALayer *_streakLayer;
     CAGradientLayer *_focusMaskLayer;
     UIImage *_streakImage;
@@ -652,6 +663,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
             [self layoutOverlayIfNeeded];
             if (wantOverlay) {
                 [self updateFocusMaskForView:_overlayView settings:settings];
+                [self updateBackdropBlurWithSettings:settings];
                 [self applyOverlayBlurAlpha:blurAlpha];
                 if (_overlayHidden) {
                     _overlayView.hidden = NO;
@@ -913,12 +925,24 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     overlay.hidden = YES;
 
-    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+    UIView *blur = nil;
+    if (NSClassFromString(@"CABackdropLayer")) {
+        MGBlurBackdropView *bv = [[MGBlurBackdropView alloc] initWithFrame:overlay.bounds];
+        bv.backgroundColor = UIColor.clearColor;
+        bv.opaque = NO;
+        bv.userInteractionEnabled = NO;
+        bv.alpha = 0.0;
+        bv.hidden = YES;
+        blur = bv;
+    } else {
+        UIVisualEffectView *ev = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        ev.userInteractionEnabled = NO;
+        ev.alpha = 0.0;
+        ev.hidden = YES;
+        blur = ev;
+    }
     blur.frame = overlay.bounds;
     blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    blur.userInteractionEnabled = NO;
-    blur.alpha = 0.0;
-    blur.hidden = YES;
     [overlay addSubview:blur];
 
     CALayer *streakLayer = nil; // R52：不再使用白色拖影层（避免白雾与假动态模糊）
@@ -1079,6 +1103,32 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
         _cachedMaskHi = (CGFloat)hi;
         _maskLocationsValid = YES;
     }
+}
+
+// R73：按强度更新纯高斯半径（5~22pt），无 tint、无白雾。
+- (void)updateBackdropBlurWithSettings:(MGSettings *)settings {
+    if (!_blurView) return;
+    Class backdropCls = NSClassFromString(@"CABackdropLayer");
+    if (!backdropCls || ![_blurView.layer isKindOfClass:backdropCls]) return;
+    @try {
+        static id gauss = nil;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            Class filterCls = NSClassFromString(@"CAFilter");
+            if (filterCls) gauss = [filterCls filterWithName:@"gaussianBlur"];
+        });
+        if (!gauss) return;
+        double inten = 0.45;
+        if (settings.masterEnabled) inten = fmax(0.0, fmin(1.0, settings.intensity));
+        if (settings.focusEnabled && settings.focusIntensity > 0.0) {
+            double fi = fmax(0.0, fmin(1.0, settings.focusIntensity));
+            if (fi > inten) inten = fi;
+        }
+        double radius = 5.0 + 17.0 * inten; // 5..22pt：低强度也明显是“模糊”而非雾
+        [gauss setValue:@(radius) forKey:@"inputRadius"];
+        _blurView.layer.filters = @[gauss];
+        _blurView.layer.opacity = 1.0f;
+    } @catch (__unused NSException *e) { }
 }
 
 - (void)applyOverlayBlurAlpha:(double)alpha {

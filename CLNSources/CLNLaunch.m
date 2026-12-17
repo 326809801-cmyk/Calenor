@@ -185,6 +185,9 @@
 /// 窗口级兜底 tap：直接挂在 UIWindow 上，不做区域限制；
 /// cancelsTouchesInView=NO / delaysTouchesBegan=NO，手势只做放行判定，不抢触控链。
 - (void)attachWindowLevelFallbackTap:(CLNLaunchWindow *)window {
+    // R73：用户明确要求只有点「启动游戏」胶囊按钮才触发进入游戏；任意点屏幕不再兜底启动。
+    (void)window;
+    return;
     if (![CLNConfig shared].fallbackTapOnWindow) { return; }
     self.windowTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(windowFallbackTapped:)];
     self.windowTap.cancelsTouchesInView = NO;

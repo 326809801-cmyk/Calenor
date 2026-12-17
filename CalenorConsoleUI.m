@@ -1199,10 +1199,7 @@ static char kCalenorAssistSectionKwKey;
             min:0.01 max:0.30 value:(float)mgSettings.focusFeather action:@selector(motionFocusFeatherChanged:)];
     focusRadiusSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
     focusFeatherSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
-    // P0 诊断入口：复用现有 3 秒视觉测试，不另造测试效果；仅 master 开且性能模式关时可用。
-    UIButton *visualTestButton = [self buttonRowIn:c4b y:330.0 title:@"测试拖影（3 秒）"
-                                       destructive:NO secondary:YES action:@selector(motionVisualTestTapped:)];
-    visualTestButton.enabled = mgSettings.masterEnabled && !cfg.perfMode;
+    // R73：按用户要求删除动态模糊下方「测试拖影」UI 入口。
 
     // r6：插件内直接查看日志（免翻沙盒）：浮层展示最近 24KB，支持刷新/清空
     [self sectionTitle:@"性能日志" in:sv y:&y width:w];

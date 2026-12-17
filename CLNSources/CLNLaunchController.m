@@ -396,7 +396,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _videoView = [[CLNVideoView alloc] initWithFrame:self.view.bounds];
     _videoView.anchorY = _cfg.videoAnchorY;
     _videoView.muted = _cfg.videoIsMuted;
-    _videoView.volume = _cfg.videoVolume;
+    _videoView.volume = 0.40; // R73：背景视频音量固定 40
     [self.view addSubview:_videoView];
 
     _backdropView = [[UIImageView alloc] initWithFrame:self.view.bounds];
@@ -504,7 +504,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     if (_cfg.clnFullscreenFallbackControl) {
         _fallbackControl = [[UIControl alloc] initWithFrame:self.view.bounds];
         _fallbackControl.backgroundColor = UIColor.clearColor;
-        _fallbackControl.userInteractionEnabled = YES;
+        _fallbackControl.userInteractionEnabled = NO; // R73：全屏兜底控件不接管触摸，仅胶囊按钮启动
         [_fallbackControl addTarget:self action:@selector(fallbackControlTapped) forControlEvents:UIControlEventTouchUpInside];
         [self.view addSubview:_fallbackControl];
     }
@@ -1172,9 +1172,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     if (_backdropView.image) { _videoView.backdropImage = _backdropView.image; }
     [_videoView play];
     [self armFallbackTap];
-    // R65：视频页一出现即可单次点击启动——第一下点“启动游戏”或屏幕任意非设置区域就立刻触发退场动画，
-    // 不再等 6 秒兜底武装（旧逻辑在第一下点击时可能被兜底忽略，表现为“还得再点一下屏幕”）。
-    _fallbackArmed = YES;
+    // R73：不再武装任意位置兜底点击——只有点「启动游戏」胶囊按钮才进入游戏。
+    _fallbackArmed = NO;
 
     [self stopLoadingBreath];
 
@@ -1610,7 +1609,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 }
 
 - (void)fallbackTapped {
-    // R64：媒体设置浮窗/文件选择器打开时，任何“任意点击放行”都必须让路，否则点设置/滑视频会被当成启动。
+    // R73：彻底关闭任意点屏幕启动（只有胶囊按钮 capsuleTapped 是唯一入口）。
+    return;
     if (_mediaPanel != nil || _pickerWindow != nil) { return; }
     if (_phase != CLNPhaseVideo || !_fallbackArmed) { return; }
     _exitReason = @"兜底";
@@ -1649,7 +1649,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     NSError *err = nil;
     AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithContentsOfURL:u error:&err];
     if (!pl) { CLNLog(@"自定义启动声音失败：%@", err.localizedDescription); return; }
-    pl.volume = MAX(0.0f, MIN(1.0f, (float)_cfg.videoVolume));
+    pl.volume = 0.40f; // R73：自定义启动声音同样固定 40，不可调
     pl.numberOfLoops = 0;
     if ([pl prepareToPlay]) { _customAudioPlayer = pl; [pl play]; }
 }
@@ -2111,6 +2111,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 
 // R64：窗口级兜底点击忽略区域——启动游戏右侧设置齿轮 + 已打开的媒体浮窗。
 - (BOOL)shouldIgnoreFallbackTapAtPoint:(CGPoint)point {
+    return YES; // R73：无任意点兜底
     if (_mediaPanel != nil || _pickerWindow != nil) return YES;
     if (_mediaSettingsButton && !_mediaSettingsButton.hidden) {
         CGRect hot = CGRectInset(_mediaSettingsButton.frame, -12.0, -12.0);

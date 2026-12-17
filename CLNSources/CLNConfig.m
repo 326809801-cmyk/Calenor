@@ -48,7 +48,7 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
 
         _videoAnchorY = 0.5;
         _videoIsMuted = NO;
-        _videoVolume = 0.55;   // 有声音，但不炸耳朵
+        _videoVolume = 0.40;   // R73：启动视频背景音量固定 40，全部一致、不可调
         _videoFallbackTapDelay = 6.0;
 #ifdef CLN_DISABLE_SYSTEM_GLASS
         _useSystemGlass = NO;   // 兜底版：只用自绘玻璃

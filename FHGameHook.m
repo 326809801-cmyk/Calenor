@@ -333,6 +333,9 @@ extern float gP3RadiusPos;   // 非静态全局（asm @PAGE 引用），实现�
 // F0 宽相搜索盒：宽（X/Z 半宽）+ 高（Y 半高）缓存，由 FHGetF0BoxW/H 刷新；仅 C 侧读取，不进 asm。
 static float gF0BoxW = 0.0f;
 static float gF0BoxH = 0.0f;
+// R73：宽相查询半宽/半高（由 W/H 映射后 + pad 余量，封顶 4 格，避免大参数候选爆炸/穿过）
+static volatile float gWideHalfX = 1.8f;
+static volatile float gWideHalfY = 1.6f;
 // 穿体扫掠：上一 tick 钩子位置快照（扫掠膨胀基准）；扫掠膨胀累计帧/防护生效计数。
 static float              gF0PrevHook[3]   = {0,0,0};
 static int                gF0PrevHookOk    = 0;
@@ -462,9 +465,9 @@ static void *FHFetchBoxLogic(void *level, void *hookActor, void *box, uint64_t r
     // 查询盒只由「碰撞箱增强」开关和宽/高控制。
     float queryHalfW = 0.0f, queryHalfH = 0.0f;
     if (gF0BoxOn) {
-        // R61：宽相候选查询盒封顶 6 格（R36 教训：32 格候选爆炸会拖死帧；窄相 pad 仍按 W/H 生效）。
-        queryHalfW = fminf(gF0BoxW, 6.0f);
-        queryHalfH = fminf(gF0BoxH, 6.0f);
+        // R73：宽相查询盒不再直接用 W/H（8 格会候选爆炸/判定异常），改用映射后的宽相半宽（≤4 格）。
+        queryHalfW = fmaxf(1.2f, fminf(gWideHalfX, 4.0f));
+        queryHalfH = fmaxf(1.2f, fminf(gWideHalfY, 4.0f));
     }
     if (lrHit && (queryHalfW > 0.0f || queryHalfH > 0.0f)) {
         long long seq = ++gBoxFitSeq;
@@ -1172,6 +1175,7 @@ static void FHPadRefresh(void) {
     if (!(R >= 0.0f)) R = 0.0f;
     if (R > FH_MAX_RANGE) R = FH_MAX_RANGE;
     float basePad = (R > 0.0f) ? (FH_PAD_BASE * (1.0f + R)) : FH_PAD_BASE;
+    if (basePad > 1.80f) basePad = 1.80f; // R73：判定半径再大也封顶 1.8 pad，防爆炸/穿体
     float padX = basePad, padY = basePad, padZ = basePad;
     if (FHEnabled() && FHF0BoxEnabled()) {
         float W = FHGetF0BoxW();
@@ -1180,9 +1184,20 @@ static void FHPadRefresh(void) {
         if (!(H > 0.0f)) H = FH_F0_H_DEFAULT;
         if (W > FH_MAX_RANGE) W = FH_MAX_RANGE;
         if (H > FH_MAX_RANGE) H = FH_MAX_RANGE;
-        // W/H 是“半宽/半高”语义（与 F0 宽相盒一致）：X/Z 用 W，Y 用 H；不小于判定半径的旧垫。
-        if (W > padX) { padX = W; padZ = W; }
-        if (H > padY) { padY = H; }
+        // R73：W/H 滑杆是“视觉增强档位”，不能直接当 8 格 pad——大 pad 会让候选盒膨胀过头、
+        // 线段起点落入盒内/候选爆炸，表现为鱼钩穿体而过。改为有界映射：
+        //   W 1..8 → padX/Z 0.30..1.80（默认 W=3 → 0.73）；H 1..8 → padY 0.30..1.50（默认 H=2 → 0.60）
+        // 宽相查询 = pad + 1.0 余量，封顶 4 格；宽度/高度越大仍可感知增强，但不会失真穿模。
+        float mappedW = 0.30f + 0.214f * (W - 1.0f);
+        if (mappedW < 0.30f) mappedW = 0.30f;
+        if (mappedW > 1.80f) mappedW = 1.80f;
+        float mappedH = 0.30f + 0.30f * (H - 1.0f);
+        if (mappedH < 0.30f) mappedH = 0.30f;
+        if (mappedH > 1.50f) mappedH = 1.50f;
+        if (mappedW > padX) { padX = mappedW; padZ = mappedW; }
+        if (mappedH > padY) { padY = mappedH; }
+        gWideHalfX = fminf(fmaxf(padX + 1.0f, 1.2f), 4.0f);
+        gWideHalfY = fminf(fmaxf(padY + 1.0f, 1.2f), 4.0f);
     }
     gPadNegXY = FHPackFloatPair(-padX, -padY);
     gPadPosXY = FHPackFloatPair( padX,  padY);
