@@ -229,9 +229,10 @@ CalenorGameCameraStatus CalenorGameCameraCopyFrame(CalenorWLCamera *camera,
             }
         }
         if (status == CalenorGameCameraReady && !stable) {
-            // R84：优先用最新一帧（f2），不再回退上一好帧造成「停一帧再追两帧」的前行微颤/跳动
+            // R90：恢复防撕裂基线——三次读取仍不稳定时回退上一帧好快照（重复一帧远好于撕裂跳变）；
+            // 没有上一好帧时才用 f1，绝不采用未通过一致性校验的最新脏帧。
             s_tearFrames++;
-            frame = f2;
+            frame = s_hasLastGood ? s_lastGoodFrame : f1;
             stable = YES;
         }
         if (status == CalenorGameCameraReady &&

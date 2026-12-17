@@ -1,9 +1,6 @@
 // Whole-line typesetting + two reusable 3D planes; only their transform/alpha change per frame.
 #import "CalenorWorldLyrics.h"
 #import "CalenorWLTextView.h"
-static simd_float3 sWLSmoothedEye;
-static uintptr_t sWLSmoothedWorld = 0, sWLSmoothedClient = 0;
-static BOOL sWLSmoothedValid = NO;
 #import "CalenorLyricManager.h"
 #import "CalenorConfig.h"
 #import "CalenorFontManager.h"
@@ -163,13 +160,8 @@ enum { CalenorWLSlotCount = 2 };
     }
     _blockHeight = clampSetting(cfg.worldLyricsBlockHeight, 0.35f, 2.20f, 0.60f); // R84：3D 极限大小 1.0→2.2
     float oldFollow = _follow;
-    // R84：一次性迁移旧版默认 wl_follow=0.35（R26 遗留）→ 0，避免世界锁定却走平滑路径产生前行微颤。
-    float followCfg = cfg.worldLyricsFollow;
-    if (![[NSUserDefaults standardUserDefaults] boolForKey:@"wl_follow_migrated_v84"]) {
-        followCfg = 0.0f;
-        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"wl_follow_migrated_v84"];
-    }
-    _follow = clampSetting(followCfg, 0, 1, 0.0f);
+    // R90：撤掉 R84 的 wl_follow 强制迁移，严格按用户配置值走（默认 0 = 世界锁定）。
+    _follow = clampSetting(cfg.worldLyricsFollow, 0, 1, 0.0f);
     if (oldFollow != _follow) {
         // 跟随档位切换：旧放置全部失效，下一帧按新档位重新生成快照。
         _placement[0].placed = _placement[1].placed = NO;
@@ -612,18 +604,8 @@ enum { CalenorWLSlotCount = 2 };
     }
     NSInteger fps = _performanceMode ? 30 : 60;
     if (_link.preferredFramesPerSecond != fps) _link.preferredFramesPerSecond = fps;
-    // R84：世界锁定只对「平移（eye）」做短窗口低通，旋转保持原始——消除前行时原始相机平移采样噪声造成的微颤；
-    // 世界/客户端切换或瞬移（>2 格）立即重置，不产生拖尾。
-    if (worldLocked) {
-        simd_float3 eye = camera.cameraToWorld.columns[3].xyz;
-        if (!sWLSmoothedValid || sWLSmoothedWorld != world || sWLSmoothedClient != client ||
-            simd_length(eye - sWLSmoothedEye) > 2.0f) {
-            sWLSmoothedEye = eye; sWLSmoothedWorld = world; sWLSmoothedClient = client; sWLSmoothedValid = YES;
-        } else {
-            sWLSmoothedEye += (eye - sWLSmoothedEye) * 0.55f;
-        }
-        camera.cameraToWorld.columns[3] = simd_make_float4(sWLSmoothedEye, 1.0f);
-    }
+    // R90：撤掉 R84 的 eye-only 低通；世界锁定（follow=0）严格用原始相机逐帧投影，
+    // 不对位置/旋转做任何平滑或预测，避免前行拖尾与转视角跟转。
     BOOL cameraChanged = !_hasCamera || memcmp(&_lastCamera, &camera, sizeof(camera)) != 0;
     _cameraChanged = cameraChanged;
     _lastCamera = camera;
@@ -637,13 +619,10 @@ enum { CalenorWLSlotCount = 2 };
     BOOL settling = (current && _settling[current.slot]) || (outgoing && _settling[outgoing.slot]);
     BOOL animating = hadPrevious || frame.appear < 1 || _manager.breathPeriod > .01;
     BOOL idle = !cameraChanged && !_renderDirty && !settling && !animating;
-    // 修复轮：静止稳态（相机/布局/淡入离场/呼吸都无变化）降到 5Hz 空轮询；一旦有活动恢复标称 30/60Hz。
+    // R90：恢复 R84 前基线——静止稳态直接降到 5Hz 空轮询；一旦有活动立即回标称 30/60Hz。
     if (idle) {
-        // R84：只有连续约 18 帧真正静止才降频，避免 60↔30 来回抖动加剧前移观感
-        _idleStableFrames++;
-        if (_idleStableFrames >= 18 && !_idleLowFps) { _idleLowFps = YES; _link.preferredFramesPerSecond = _performanceMode ? 15 : 30; }
+        if (!_idleLowFps) { _idleLowFps = YES; _link.preferredFramesPerSecond = 5; }
     } else {
-        _idleStableFrames = 0;
         if (_idleLowFps) { _idleLowFps = NO; _link.preferredFramesPerSecond = _performanceMode ? 30 : 60; }
     }
     if (idle) return;

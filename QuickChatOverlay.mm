@@ -83,6 +83,12 @@ static UIWindow *qc_keyWindow(void) {
         }
     }
 
+    // R90：优先挂到当前游戏 key window（容器空白处 hitTest 返回 nil，触摸继续落到游戏视图），
+    // 不再默认自建全屏 UIWindow，彻底避免抢 key window / 压住游戏触控。
+    if (hostWindow == nil) {
+        UIWindow *key = qc_keyWindow();
+        if (key && key.rootViewController && key.rootViewController.view != self.container) hostWindow = key;
+    }
     if (hostWindow != nil) {
             self.hostWindow = hostWindow;
             self.container.frame = hostWindow.bounds;

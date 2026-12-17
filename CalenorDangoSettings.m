@@ -937,7 +937,7 @@ static DgColor DgRgbColor(int c) {
     CGFloat iw = b.size.width - 28;
     NSString *title = DgI18nText(g.title);
     [_ui text:title x:x y:b.origin.y + 13 size:13 color:DgTextPrimary font:DgFontSemibold];
-    [_ui text:DgI18nText(g.sub) x:x + [_ui width:title size:13 font:DgFontSemibold] + 8 y:b.origin.y + 14.5 size:10 color:DgTextTertiary];
+    // R90：全插件注释小字清理——分组副标题不再绘制。
 
     if (g.toggle) {
         DgModule *m = g.owner;
@@ -981,7 +981,7 @@ static DgColor DgRgbColor(int c) {
     }
     CGFloat textW = b.size.width - ctlW - 14;
     [_ui text:[_ui trim:DgI18nText(r.label) maxW:textW size:12 font:DgFontMedium] x:b.origin.x y:b.origin.y + 8 size:12 color:DgTextPrimary font:DgFontMedium];
-    if (r.desc.length > 0) [_ui text:[_ui trim:DgI18nText(r.desc) maxW:textW size:9.5] x:b.origin.x y:b.origin.y + 24 size:9.5 color:DgTextTertiary];
+    // R90：设置行说明小字不再绘制（用户要求全插件清除注释小字）。
     CGFloat cy = b.origin.y + b.size.height / 2;
     CGFloat cx = DgRight(b) - ctlW;
 

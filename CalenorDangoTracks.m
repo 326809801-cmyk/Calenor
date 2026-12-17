@@ -804,22 +804,17 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
         CGFloat y = body.origin.y + (at - _listPos) * rowH;
         if (y > body.origin.y - rowH && y < CGRectGetMaxY(body)) {
             CGFloat press = DgSpringTick(&_selPress, 0.0f);
-            // R27 T1：选中块不再锚行顶/行底，而是围绕固定内容盒（封面 + 歌名槽 + 歌手小字槽）算高度，
-            // 再在行内垂直居中 → 上下留白相等；块顶不会高过封面顶，块底一定包住歌手小字槽，不越出本行。
+            // R90：列表行不再画歌手小字 → 选中块内容盒只包封面（36pt）+ 上下 2pt 内边距，
+            // 并按本行边界 DgIntersect 硬裁，按压放大也绝不越出本行。
             CGFloat b1kBlock = DgPhoneLayoutScale();
             CGFloat coverSizeBlock = 36.0f * b1kBlock / _ui.scale;
-            CGFloat artistSizeBlock = 13.0f * b1kBlock / _ui.scale;
-            CGFloat coverTopBlock = 3.0f; // 与行内封面顶偏移同口径（R26 调过的内部单位）
-            CGFloat contentTop = coverTopBlock;
-            CGFloat contentBottom = MAX(coverTopBlock + coverSizeBlock, 21.0f + artistSizeBlock);
             CGFloat pad = 2.0f / _ui.scale;
-            CGFloat blockH = (contentBottom - contentTop) + 2.0f * pad;
+            CGFloat blockH = coverSizeBlock + 2.0f * pad;
             CGFloat blockY = y + (rowH - blockH) / 2.0f;
             blockY = MAX(y + 1.0f / _ui.scale, MIN(y + rowH - blockH - 1.0f / _ui.scale, blockY));
             CGRect block = DgB(body.origin.x, blockY, body.size.width, blockH);
-            // P1-1：选中块统一走液态玻璃（磨砂 DgGlassSelection），不再用纯白实心 α0.16 亮块；
-            // 几何仍按内容盒（封面 + 歌名槽 + 歌手槽）算高并在行内垂直居中，上下留白相等不越界。
-            CGRect sel = DgScaled(block, 1.0f + press * 0.02f);
+            CGRect rowBound = DgB(body.origin.x, y + 1.0f / _ui.scale, body.size.width, rowH - 2.0f / _ui.scale);
+            CGRect sel = DgIntersect(DgScaled(block, 1.0f + press * 0.02f), rowBound);
             [ctx drawGlass:sel style:DgGlassSelection material:2];
         }
     }
@@ -853,17 +848,11 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
             CGFloat tx = CGRectGetMaxX(thumb) + (DgIsPhone() ? 16.0f : 12.0f); // R21 A6：手机端封面→歌名间距 12→16pt
             CGFloat durW = 44.0f;
             CGFloat avail = CGRectGetMaxX(row) - durW - 12.0f - tx;
-            // 【覆盖A11】歌名 17pt(px ink≈30)；源码 13pt（TracksPage.kt:541）
-            // R27 T2：歌名固定单行槽（顶 +6，超长由 DgCachedTrimTag 省略号，永不换行）；歌手小字固定单行槽
-            // （顶 +21，与歌名槽间距 15 内部单位 = 实测 14.5~15pt）。整串先按 avail 裁剪成一行省略号
-            // （见 DgDrawArtistLinks），命中盒高度固定、不再随字形/余量浮动；两行槽位与行高固定，
-            // 选中块按内容盒包住两行（T1），不再出现小字被挤出块底。
-            [_ui text:DgCachedTrimTag(t, 0, t.name, avail, 17.0f * b1k / _ui.scale, DgFontRegular, _ui.mt) x:tx y:row.origin.y + 6.0f size:17.0f * b1k / _ui.scale color:isCur ? DgRed : DgTextPrimary];
-            // 【覆盖A11】歌手字号 13pt；源码 11pt（TracksPage.kt:542）
-            DgDrawArtistLinks(self.screen, t, tx, row.origin.y + 21.0f, avail, 13.0f * b1k / _ui.scale, DgTextSecondary, clipArea, YES);
-            // 【覆盖B15】时长维持源码 11pt，权重源码 Regular → Medium（TracksPage.kt:543）；字号不覆盖
+            // R90：删掉列表行里的歌手名，只保留序号/播放图标 + 封面 + 歌名 + 时长；
+            // 歌名固定单行并垂直居中（与 36pt 封面中线对齐：3 + 18 = 21）。
+            [_ui text:DgCachedTrimTag(t, 0, t.name, avail, 17.0f * b1k / _ui.scale, DgFontRegular, _ui.mt) x:tx y:row.origin.y + 10.5f size:17.0f * b1k / _ui.scale color:isCur ? DgRed : DgTextPrimary];
             NSString *d = DgFmtTime(t.durationMs);
-            [_ui text:d x:CGRectGetMaxX(row) - 12.0f - [_ui width:d size:11.0f font:DgFontMedium] y:row.origin.y + 15.0f size:11.0f
+            [_ui text:d x:CGRectGetMaxX(row) - 12.0f - [_ui width:d size:11.0f font:DgFontMedium] y:row.origin.y + 14.5f size:11.0f
                 color:DgTextTertiary font:DgFontMedium];
             [_ui addHit:DgIntersect(row, clipArea) key:nil action:^{
                 self->_selPress.v -= 6.0f;

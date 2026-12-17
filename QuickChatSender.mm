@@ -202,13 +202,22 @@ static void qc_resolve_send_path(QCSendPath *out) {
     }
     out->globalCtxRT = (uintptr_t)(QCGlobalCtxVA + (uint64_t)slide);
 
+    // R90：先调用已校验序言的全局上下文访问器（触发懒初始化，返回全局对象指针），
+    // 再读 +0x38 活跃上下文；若返回 0 则仍回退到 BSS 静态地址读取。
+    uintptr_t activeBase = out->globalCtxRT;
+    {
+        uintptr_t accessorRT = (uintptr_t)(QCCtxAccessorVA + (uint64_t)slide);
+        typedef uint64_t (*QCCtxAccessorReal)(void);
+        uint64_t ret = ((QCCtxAccessorReal)accessorRT)();
+        if (ret >= 0x10000ULL && (ret & 7ULL) == 0) activeBase = (uintptr_t)ret;
+    }
     uint64_t active = 0;
-    if (!qc_read_u64(out->globalCtxRT + (uintptr_t)QCGlobalActiveOff, &active) || active == 0) {
+    if (!qc_read_u64(activeBase + (uintptr_t)QCGlobalActiveOff, &active) || active == 0) {
         out->failure = @"请先进入游戏世界再发言";
         return;
     }
     if (active < 0x10000ULL || (active & 7ULL) != 0) {
-        out->failure = @"游戏上下文无效";
+        out->failure = @"请先进入游戏世界再发言";
         return;
     }
     uintptr_t activeRT = (uintptr_t)active;
