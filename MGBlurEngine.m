@@ -107,6 +107,12 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     UIImage *_streakImage;
     BOOL _windowHidden;
     BOOL _maskApplied;
+    __weak UIView *_maskHostView;
+    double _smoothedBlurRadius;
+    double _lastAppliedBlurRadius;
+    double _lastAppliedMotionRadius;
+    double _lastMotionAngle;
+    double _smoothedTrial;
     BOOL _overlayHidden;
     BOOL _blurHidden;
     BOOL _streakHidden;
@@ -662,6 +668,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
             overlayReady = YES;
             [self layoutOverlayIfNeeded];
             if (wantOverlay) {
+                _lastMotionAngle = motionAngle;
                 [self updateFocusMaskForView:_overlayView settings:settings];
                 [self updateBackdropBlurWithSettings:settings];
                 [self applyOverlayBlurAlpha:blurAlpha];
@@ -1071,9 +1078,13 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     // R59：严格按“聚焦”开关语义：
     //   聚焦关闭 → 不加蒙版，整屏都是模糊（动态模糊全屏生效）；
     //   聚焦打开 → 才启用中心清晰区蒙版，「清晰区半径 / 边缘过渡 / 聚焦强度」滑杆此时可调。
+    UIView *maskHost = overlay;
+    if (_blurView && [NSStringFromClass(_blurView.layer.class) containsString:@"Backdrop"]) maskHost = _blurView;
     if (!settings.focusEnabled) {
-        if (_maskApplied || overlay.layer.mask != nil) {
+        if (_maskApplied || overlay.layer.mask != nil || _maskHostView.layer.mask != nil) {
             overlay.layer.mask = nil;
+            _maskHostView.layer.mask = nil;
+            _maskHostView = nil;
             _maskApplied = NO;
             _maskLocationsValid = NO;
         }
@@ -1093,8 +1104,13 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     if (hi < lo) lo = fmax(0.0, hi - 0.01);
     BOOL locationsChanged = !_maskLocationsValid ||
         fabs(lo - (double)_cachedMaskLo) > 1e-4 || fabs(hi - (double)_cachedMaskHi) > 1e-4;
-    if (!_maskApplied) {
-        overlay.layer.mask = _focusMaskLayer;
+    if (!_maskApplied || _maskHostView != maskHost) {
+        // R79：CABackdropLayer 不遵守祖先 mask，必须把径向蒙版直接挂在背景模糊层上；
+        // 否则聚焦打开 = 全屏铺满模糊（用户实机症状）。
+        overlay.layer.mask = nil;
+        _maskHostView.layer.mask = nil;
+        maskHost.layer.mask = _focusMaskLayer;
+        _maskHostView = maskHost;
         _maskApplied = YES;
     }
     if (locationsChanged) {
@@ -1111,11 +1127,16 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     Class backdropCls = NSClassFromString(@"CABackdropLayer");
     if (!backdropCls || ![_blurView.layer isKindOfClass:backdropCls]) return;
     @try {
-        static id gauss = nil;
+        static id gauss = nil, motion = nil;
+        static BOOL triedMotion = NO;
         static dispatch_once_t once;
         dispatch_once(&once, ^{
             Class filterCls = NSClassFromString(@"CAFilter");
-            if (filterCls) gauss = [filterCls filterWithName:@"gaussianBlur"];
+            if (filterCls) {
+                gauss = [filterCls filterWithName:@"gaussianBlur"];
+                motion = [filterCls filterWithName:@"motionBlur"];
+            }
+            triedMotion = YES;
         });
         if (!gauss) return;
         double inten = 0.45;
@@ -1124,9 +1145,32 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
             double fi = fmax(0.0, fmin(1.0, settings.focusIntensity));
             if (fi > inten) inten = fi;
         }
-        double radius = 5.0 + 17.0 * inten; // 5..22pt：低强度也明显是“模糊”而非雾
-        [gauss setValue:@(radius) forKey:@"inputRadius"];
-        _blurView.layer.filters = @[gauss];
+        // R79：半径低通滤波——拖强度/相机速度突变不再让模糊半径一帧跳变（“跳屏”根因之一）；
+        // 且只在半径实际变化 >0.12pt 时重写 filters，静止/微动时零 filter 重建开销。
+        double targetRadius = 5.0 + 17.0 * inten;
+        if (_smoothedBlurRadius <= 0.0) _smoothedBlurRadius = targetRadius;
+        _smoothedBlurRadius += (targetRadius - _smoothedBlurRadius) * 0.16;
+        double radius = _smoothedBlurRadius;
+        double motionTarget = 0.0;
+        if (settings.masterEnabled && _publishedIntensity > 0.02) {
+            motionTarget = 3.0 + 8.0 * fmin(1.0, _publishedIntensity); // 轻微方向拖影（3~11pt）
+        }
+        _smoothedTrial += (motionTarget - _smoothedTrial) * 0.14;
+        double motionRadius = _smoothedTrial;
+        double angle = _lastMotionAngle;
+        BOOL need = fabs(radius - _lastAppliedBlurRadius) > 0.12 || fabs(motionRadius - _lastAppliedMotionRadius) > 0.18 || (_lastAppliedBlurRadius <= 0.0);
+        if (need) {
+            [gauss setValue:@(radius) forKey:@"inputRadius"];
+            NSMutableArray *filters = [NSMutableArray arrayWithObject:gauss];
+            if (motion && motionRadius > 0.25) {
+                [motion setValue:@(motionRadius) forKey:@"inputRadius"];
+                [motion setValue:@(angle) forKey:@"inputAngle"];
+                [filters addObject:motion];
+            }
+            _blurView.layer.filters = filters;
+            _lastAppliedBlurRadius = radius;
+            _lastAppliedMotionRadius = motionRadius;
+        }
         _blurView.layer.opacity = 1.0f;
     } @catch (__unused NSException *e) { }
 }

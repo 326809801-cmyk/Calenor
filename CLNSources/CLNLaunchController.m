@@ -91,6 +91,8 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 - (void)updateCarouselSelectionVisual;
 - (void)destroyMediaPanelImmediately;
 - (void)animateMediaPanelIn;
+- (void)mediaDoneTapped;
+- (void)showMediaAppliedToast;
 @end
 
 static NSString *const kCLNMediaVideoPathKey = @"calenor_launch_custom_video";
@@ -163,6 +165,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     CALayer *_expandRing1;               // R71：铺开时的液态玻璃波前环（两道错开）
     CALayer *_expandRing2;
     BOOL _mediaPanelClosing;             // R74：弹窗收合动画中防重入
+    UILabel *_mediaToastLabel;           // R79：完成选择后 2.8s 提示
     UIView *_buttonSkin;                  // R57：启动胶囊悬浮液态表面（取样粉蓝染色+顶部羽化高光+底部内阴影+迎光描边）
     CAGradientLayer *_skinTintLayer;
     CAGradientLayer *_skinTopHiLayer;
@@ -1901,7 +1904,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _mediaStatusLabel = nil;
 
     NSArray<NSString *> *titles = @[@"选择本地视频", @"选择本地声音", @"恢复默认", @"完成"];
-    NSArray<NSString *> *sels = @[@"pickVideo:", @"pickAudio:", @"resetMedia:", @"closeMediaPanel"];
+    NSArray<NSString *> *sels = @[@"pickVideo:", @"pickAudio:", @"resetMedia:", @"mediaDoneTapped"];
     CGFloat bw = (W - 48.0 - 10.0) * 0.5;
     for (NSInteger i = 0; i < titles.count; i++) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -1929,6 +1932,51 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     CGFloat initX = MAX(0, MIN(2, [self storedVideoChoice] - 1)) * carW;
     sv.contentOffset = CGPointMake(initX, 0);
     [self animateMediaPanelIn];
+}
+
+// R79：点「完成」→ 收合弹窗 + 浮现小字「大退重新进入后生效」，寿命 2.8 秒后淡出。
+- (void)mediaDoneTapped {
+    [self closeMediaPanel];
+    [self showMediaAppliedToast];
+}
+
+- (void)showMediaAppliedToast {
+    [_mediaToastLabel removeFromSuperview];
+    _mediaToastLabel = nil;
+    NSString *text = @"大退重新进入后生效";
+    UIFont *font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    CGSize ts = [text sizeWithAttributes:@{ NSFontAttributeName: font }];
+    CGFloat w = ts.width + 34.0, h = 34.0;
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake((self.view.bounds.size.width - w) * 0.5,
+                                                            self.view.bounds.size.height * 0.72, w, h)];
+    lb.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    lb.text = text;
+    lb.font = font;
+    lb.textAlignment = NSTextAlignmentCenter;
+    lb.textColor = [UIColor colorWithWhite:1.0 alpha:0.96];
+    lb.backgroundColor = [UIColor colorWithRed:0.10 green:0.12 blue:0.20 alpha:0.62];
+    lb.layer.cornerRadius = h * 0.5;
+    lb.layer.cornerCurve = kCACornerCurveContinuous;
+    lb.layer.masksToBounds = YES;
+    lb.layer.borderWidth = 0.8;
+    lb.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+    lb.alpha = 0.0;
+    lb.transform = CGAffineTransformMakeScale(0.90, 0.90);
+    [self.view addSubview:lb];
+    _mediaToastLabel = lb;
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        lb.alpha = 1.0;
+        lb.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    __weak typeof(self) ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(ws) s2 = ws;
+        if (!s2 || s2->_mediaToastLabel != lb) return;
+        [UIView animateWithDuration:0.26 animations:^{ lb.alpha = 0.0; } completion:^(__unused BOOL done) {
+            [lb removeFromSuperview];
+            if (s2->_mediaToastLabel == lb) s2->_mediaToastLabel = nil;
+        }];
+    });
 }
 
 - (void)destroyMediaPanelImmediately {
@@ -2156,6 +2204,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [_haloLayer removeAnimationForKey:@"breathing"];
     [_expandRing1 removeFromSuperlayer]; _expandRing1 = nil;
     [_expandRing2 removeFromSuperlayer]; _expandRing2 = nil;
+    [_mediaToastLabel removeFromSuperview]; _mediaToastLabel = nil;
     _revealFrostView.hidden = YES;
     _revealFrostView.alpha = 0.0;
     [self stopLoadingBreath];
