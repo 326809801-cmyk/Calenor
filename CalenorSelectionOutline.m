@@ -855,6 +855,17 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                     if (q.x < minX) minX = q.x; if (q.x > maxX) maxX = q.x;
                     if (q.y < minY) minY = q.y; if (q.y > maxY) maxY = q.y;
                 }
+                // 选中框必须在准星下：真实选中的方块必然覆盖屏幕中心；若缓存的旧 HitResult
+                // 在转向后不再覆盖中心（例如 _pick 未覆盖旧值的帧），按过期处理、不出框。
+                // 调试固定坐标跳过此校验（它本来就不在地图准星上）。
+                if (allOk && !sDebugPosValid) {
+                    const CGFloat margin = 8.0f;
+                    CGFloat cx = viewport.width * 0.5f, cy = viewport.height * 0.5f;
+                    if (cx < minX - margin || cx > maxX + margin ||
+                        cy < minY - margin || cy > maxY + margin) {
+                        allOk = NO;
+                    }
+                }
                 if (allOk) {
                     diagCornerMinX = minX; diagCornerMinY = minY;
                     diagCornerMaxX = maxX; diagCornerMaxY = maxY;
