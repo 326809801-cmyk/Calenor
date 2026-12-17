@@ -129,29 +129,27 @@
             completion:(void (^)(UIImage *_Nullable))completion {
     self.url = url;
     self.startAt = seconds;
-    if (!url) {
-        if (completion) { completion(nil); }
-        return;
-    }
+    if (!url) { if (completion) { completion(nil); } return; }
 
     __weak typeof(self) weakSelf = self;
+    // R82：之前先把 4K 首帧 grabFrameAt 同步取完才建播放器，导致横条走完后音乐迟到。
+    // 现在立刻建播放器预载（后台同时取首帧做 poster/兜底），加载条结束即可出声。
+    dispatch_async(dispatch_get_main_queue(), ^{
+        typeof(self) self = weakSelf;
+        if (!self) return;
+        [self startPlaybackWithStage:1];
+    });
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         UIImage *image = [weakSelf grabFrameAt:seconds exact:YES] ?: [weakSelf grabFrameAt:seconds exact:NO];
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) self = weakSelf;
-            if (!self) { return; }
+            if (!self) { if (completion) { completion(nil); } return; }
             self.posterImage = image;
             if (image) {
                 self->_videoSize = image.size;
-                // 首帧作为模糊底兜底（第二 AVPlayerLayer 正常时覆盖在其上；异常时也不会黑边）。
                 self->_backdropImageView.image = image;
                 [self setNeedsLayout];
             }
-            // R39：直接用普通 AVPlayerItem 循环（不再走 AVPlayerLooper 方案一），
-            // 少一层 looper/KVO 竞态；本地文件失败时静默退到首帧静态图。
-            [self startPlaybackWithStage:1];
-            // 无论首帧有没有取到都要回调：上一版在 !image 时直接 return，
-            // 结果播放器建好了却没人调 play，整屏是黑的
             if (completion) { completion(image); }
         });
     });
@@ -181,17 +179,21 @@
     [self ensureAmbientSession];
     if (self.item) {
         [_player play];
-        // 音量从 0 慢慢推上来，避免一进视频页"砰"一下。
-        // AVPlayer.volume 不是 UIView 可动画属性，用定时器分 16 步推，成本可以忽略。
-        if (!self.muted && self.volume > 0) { [self fadeVolumeTo:self.volume duration:1.6]; }
+        // R82：不再用 1.6s 长淡入（用户感知为“横条走完音乐延迟出来”）。40% 音量直接起播，
+        // 仅 0.18s 极短软起音避免爆音。
+        if (!self.muted && self.volume > 0) {
+            _player.volume = self.volume * 0.6f;
+            [self fadeVolumeTo:self.volume duration:0.18];
+        }
     }
     if (self.stage < 2) { [self scheduleWatchdog]; }
 }
 
 - (void)fadeVolumeTo:(CGFloat)target duration:(NSTimeInterval)duration {
     [self.volumeTimer invalidate];
-    _player.volume = 0;
-    const NSInteger steps = 16;
+    CGFloat startVol = _player.volume;
+    if (startVol <= 0.001f || startVol > target) startVol = 0.0f;
+    const NSInteger steps = 6;
     __block NSInteger step = 0;
     __weak typeof(self) weakSelf = self;
     self.volumeTimer = [NSTimer scheduledTimerWithTimeInterval:duration / (NSTimeInterval)steps
@@ -200,7 +202,8 @@
         typeof(self) self = weakSelf;
         if (!self) { [timer invalidate]; return; }
         step += 1;
-        self->_player.volume = (CGFloat)target * (CGFloat)step / (CGFloat)steps;
+        CGFloat frac = (CGFloat)step / (CGFloat)steps;
+        self->_player.volume = startVol + (target - startVol) * frac;
         if (step >= (NSInteger)steps) { [timer invalidate]; }
     }];
 }
