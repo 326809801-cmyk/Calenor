@@ -73,7 +73,7 @@ static const CGFloat CLNShadowPadding = 24;
         [_contentView addSubview:_effectView];
 
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
-        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.025 : 0.10];
+        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.045 : 0.10];
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
         [_contentView addSubview:_tintView];
@@ -83,7 +83,7 @@ static const CGFloat CLNShadowPadding = 24;
         _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _overlayView.userInteractionEnabled = NO;
         // 系统玻璃自带高光，叠加的收一半
-        _overlayView.alpha = _usesSystemGlass ? 0.28 : 1.0;
+        _overlayView.alpha = _usesSystemGlass ? 0.55 : 1.0; // R64：恢复液态字标高光/边缘层次，避免看起来像普通实心字
         [_contentView addSubview:_overlayView];
 
         // 一道从左扫到右的斜向高光

@@ -37,6 +37,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 搭建失败时把原因直接显示在屏幕上（没有文件管理器时，这是唯一能看到的报错）
 - (void)failWithMessage:(NSString *)message;
 
+/// R64：兜底点击判定（设置齿轮/媒体浮窗/文件选择器内的点击不得触发启动游戏）
+- (BOOL)shouldIgnoreFallbackTapAtPoint:(CGPoint)point;
+
 @end
 
 NS_ASSUME_NONNULL_END

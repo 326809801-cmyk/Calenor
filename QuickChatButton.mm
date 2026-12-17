@@ -10,6 +10,8 @@
 
 @implementation QuickChatButton {
     UIPanGestureRecognizer *_pan;
+    BOOL _didDrag;          // R64：本次触摸发生过拖动 → 抬手不发送
+    BOOL _suppressTap;      // 拖动结束后极短窗口内屏蔽误触发送
 }
 
 #pragma mark - 生命周期
@@ -45,10 +47,13 @@
     self.contentEdgeInsets     = UIEdgeInsetsMake(0, 14, 0, 14);
     [self setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
 
-    // 拖拽仅在编辑态开启；常态不允许直接拖。
+    // R64：做成真正的悬浮窗按钮——常态就能直接按住拖动到任意位置（无需长按/完成设置），
+    // 点按仍直接发送；拖动松手即持久化位置。长按编辑仍保留作为可选入口。
     _pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-    _pan.enabled = NO;
+    _pan.enabled = YES;
     _pan.maximumNumberOfTouches = 1;
+    _pan.cancelsTouchesInView = YES;
+    _pan.delaysTouchesBegan = NO;
     [self addGestureRecognizer:_pan];
 
     [self addTarget:self action:@selector(handleTap)
@@ -100,7 +105,7 @@
 
 - (void)exitEditModeToCenter:(CGPoint)center {
     _qcState = QCButtonStatePlaced;
-    _pan.enabled = NO;
+    _pan.enabled = YES; // R64：常态也允许直接拖动
     [UIView animateWithDuration:0.15 animations:^{
         self.alpha = QCAlphaNormal;
         self.transform = CGAffineTransformIdentity;
@@ -122,8 +127,17 @@
 #pragma mark - 手势/事件
 
 - (void)handlePan:(UIPanGestureRecognizer *)g {
-    if (_qcState != QCButtonStateEditing) return;
+    // R64：常态/编辑态都可拖；拖动时放大提亮，松手回位并持久化。
+    if (_qcState != QCButtonStatePlaced && _qcState != QCButtonStateEditing) return;
     switch (g.state) {
+        case UIGestureRecognizerStateBegan: {
+            _didDrag = YES;
+            [UIView animateWithDuration:0.12 animations:^{
+                self.alpha = QCAlphaEditing;
+                self.transform = CGAffineTransformMakeScale(QCScaleEditing, QCScaleEditing);
+            }];
+            break;
+        }
         case UIGestureRecognizerStateChanged: {
             CGPoint t = [g translationInView:self.superview];
             [g setTranslation:CGPointZero inView:self.superview];
@@ -134,7 +148,16 @@
         }
         case UIGestureRecognizerStateEnded:
         case UIGestureRecognizerStateCancelled: {
+            [UIView animateWithDuration:0.15 animations:^{
+                self.alpha = (_qcState == QCButtonStateEditing) ? QCAlphaEditing : QCAlphaNormal;
+                self.transform = (_qcState == QCButtonStateEditing)
+                    ? CGAffineTransformMakeScale(QCScaleEditing, QCScaleEditing) : CGAffineTransformIdentity;
+            }];
             if (self.onDrop) self.onDrop(self, self.center);
+            _suppressTap = YES;
+            __weak typeof(self) ws = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ ws->_suppressTap = NO; ws->_didDrag = NO; });
             break;
         }
         default: break;
@@ -142,8 +165,8 @@
 }
 
 - (void)handleTap {
-    // 编辑态点按不发送（避免定位过程中误发）。
-    if (_qcState != QCButtonStatePlaced) return;
+    // 编辑态/刚拖动完不发送（避免定位过程中误发）；常态点按直接发送。
+    if (_qcState != QCButtonStatePlaced || _didDrag || _suppressTap) return;
 
     [UIView animateWithDuration:QCDurPress animations:^{
         self.transform = CGAffineTransformMakeScale(QCScalePressed, QCScalePressed);

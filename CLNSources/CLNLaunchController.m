@@ -66,7 +66,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 #pragma clang diagnostic pop
 }
 
-@interface CLNLaunchController () <UIDocumentPickerDelegate>
+@interface CLNLaunchController () <UIDocumentPickerDelegate, UIScrollViewDelegate>
 @property (nonatomic, readwrite) BOOL isFinished;
 - (void)buildButtonSkin;
 - (void)layoutButtonSkin;
@@ -82,6 +82,12 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 - (void)resetMedia:(UIButton *)sender;
 - (void)presentMediaPickerAudio:(BOOL)audio;
 - (void)hidePickerWindow;
+- (void)restoreGameKeyWindowExcluding:(UIWindow *)excluded;
+- (void)mediaPageChanged:(UIPageControl *)pc;
+- (void)carouselDidSettle;
+- (void)selectBuiltinChoice:(NSInteger)choice announce:(BOOL)announce;
+- (void)loadThumbForChoice:(NSInteger)choice imageView:(UIImageView *)iv;
+- (void)applyCarouselSelection;
 @end
 
 static NSString *const kCLNMediaVideoPathKey = @"calenor_launch_custom_video";
@@ -149,6 +155,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     UIView *_flashView;                   // 阶段 3 全屏 flash
     UIView *_assemblyLine;                // 阶段 1 字标组装：1px 细线（R56 已废弃，不再创建/显示）
     UIView *_barHaloView;                 // R56：加载条外层柔光泛光
+    UIVisualEffectView *_revealFrostView; // R64：点击启动游戏后铺开全屏的可见毛玻璃层
+    UIView *_revealFrostTint;
     UIView *_buttonSkin;                  // R57：启动胶囊悬浮液态表面（取样粉蓝染色+顶部羽化高光+底部内阴影+迎光描边）
     CAGradientLayer *_skinTintLayer;
     CAGradientLayer *_skinTopHiLayer;
@@ -164,6 +172,11 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     NSString *_customAudioPath;
     NSArray<UIButton *> *_mediaBuiltinButtons;
     UIWindow *_pickerWindow; // R61：文档选择器专用 key window（启动窗本身 canBecomeKey=NO）
+    UIScrollView *_mediaScrollView;
+    UIPageControl *_mediaPageControl;
+    UIView *_mediaCard;
+    NSMutableDictionary<NSNumber *, UIImage *> *_mediaThumbCache;
+    CGFloat _mediaPageW;
     BOOL _pickingAudio;
     CALayer *_assemblyMask;               // 阶段 1 字标组装：上推露出 mask
     UIView *_dustHost;                    // R40：加载段漂浮微光粒子容器
@@ -339,7 +352,10 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     if (self.view.window == nil && self.view.superview == nil) { return; }
     _phaseClockStarted = YES;
 
-    NSTimeInterval min = MAX(_cfg.loadMinDuration, 0.0);
+    // R64：之前 min 取 loadMinDuration=1.0s，且没有真实进度上报 → 加载页 1 秒就进视频页，
+    // 横条 4 秒动画被腰斩，看起来“一下就跳进来/时长没变长”。现在最短停留=阶段 1 总时长，
+    // 让整条从左到右的填充完整播完（clnStage1Duration 4.6s → 横条动画约 3.98s，比旧 3.6s 配置长 1s）。
+    NSTimeInterval min = MAX(_cfg.loadMinDuration, _cfg.clnStage1Duration);
     NSTimeInterval max = MAX(_cfg.clnStage1Duration, min);
     NSTimeInterval hard = max + MAX(_cfg.clnPhaseHardTimeoutExtra, 0.0);
     NSInteger token = _teardownToken;
@@ -506,6 +522,21 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _mediaGearIcon.userInteractionEnabled = NO;
     [_mediaSettingsButton addSubview:_mediaGearIcon];
     [self.view addSubview:_mediaSettingsButton];
+
+    // R64：点击启动游戏时全屏铺开的“可见毛玻璃”——R57 改成 Clear 后胶囊全透，铺开像没动画；
+    // 这里用系统薄材质模糊 + 暖白粉纱，在胶囊铺开时同步淡入/放大，让毛玻璃铺散肉眼可见。
+    _revealFrostView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight]];
+    _revealFrostView.frame = self.view.bounds;
+    _revealFrostView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _revealFrostView.userInteractionEnabled = NO;
+    _revealFrostView.hidden = YES;
+    _revealFrostView.alpha = 0.0;
+    _revealFrostTint = [[UIView alloc] initWithFrame:_revealFrostView.contentView.bounds];
+    _revealFrostTint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _revealFrostTint.userInteractionEnabled = NO;
+    _revealFrostTint.backgroundColor = [UIColor colorWithRed:1.0 green:0.93 blue:0.97 alpha:0.26];
+    [_revealFrostView.contentView addSubview:_revealFrostTint];
+    [self.view insertSubview:_revealFrostView belowSubview:_capsule];
 
     // R32：兜底 tap 已上移到窗口级（见 CLNLaunchPresenter），控制器视图不再挂手势。
 
@@ -852,6 +883,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.bar;
             _capsule.cornerRadius = frames.barRadius;
+            _revealFrostView.hidden = YES;
+            _revealFrostView.alpha = 0.0;
+            _revealFrostView.transform = CGAffineTransformIdentity;
             _buttonSkin.hidden = YES;
             _mediaSettingsButton.hidden = YES;
             _barHaloView.hidden = NO;
@@ -882,6 +916,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
             _headView.hidden = YES;
             _wordmarkSmall.alpha = 1;
             _barHaloView.hidden = YES;
+            _revealFrostView.hidden = YES;
+            _revealFrostView.alpha = 0.0;
+            _revealFrostView.transform = CGAffineTransformIdentity;
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.capsule;
             _capsule.cornerRadius = frames.capsuleRadius;
@@ -1558,6 +1595,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 }
 
 - (void)fallbackTapped {
+    // R64：媒体设置浮窗/文件选择器打开时，任何“任意点击放行”都必须让路，否则点设置/滑视频会被当成启动。
+    if (_mediaPanel != nil || _pickerWindow != nil) { return; }
     if (_phase != CLNPhaseVideo || !_fallbackArmed) { return; }
     _exitReason = @"兜底";
     [self refreshDiag];
@@ -1610,6 +1649,14 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [self showMediaPanel];
 }
 
+- (NSInteger)storedVideoChoice {
+    NSInteger choice = 1;
+    id stored = [NSUserDefaults.standardUserDefaults objectForKey:kCLNMediaVideoChoiceKey];
+    if (stored != nil) choice = [stored integerValue];
+    if (choice < 0 || choice > 3) choice = 1;
+    return choice;
+}
+
 - (void)refreshMediaStatus {
     if (!_mediaStatusLabel) return;
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
@@ -1619,25 +1666,103 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     NSString *ap = [ud stringForKey:kCLNMediaAudioPathKey];
     if (vp.length && ![[NSFileManager defaultManager] fileExistsAtPath:vp]) vn = nil;
     if (ap.length && ![[NSFileManager defaultManager] fileExistsAtPath:ap]) an = nil;
-    NSInteger choice = 1;
-    id stored = [ud objectForKey:kCLNMediaVideoChoiceKey];
-    if (stored != nil) choice = [stored integerValue];
-    if (choice < 0 || choice > 3) choice = 1;
+    NSInteger choice = [self storedVideoChoice];
     NSString *vLine;
     if (vn.length) vLine = [NSString stringWithFormat:@"启动视频：%@（自定义原画质直读）", vn];
-    else if (choice >= 1 && choice <= 3) vLine = [NSString stringWithFormat:@"启动视频：内置高清视频 %ld（2892×2160·60fps 原画质）", (long)choice];
+    else if (choice >= 1 && choice <= 3) vLine = [NSString stringWithFormat:@"启动视频：内置高清 %ld（2892×2160·60fps 原画质）", (long)choice];
     else vLine = @"启动视频：内置默认视频";
     NSString *aLine = an.length ? [NSString stringWithFormat:@"启动声音：%@", an] : @"启动声音：视频原声";
     _mediaStatusLabel.text = [NSString stringWithFormat:@"%@\n%@", vLine, aLine];
-    // 更新三枚内置高清视频按钮的选中态
-    for (UIButton *b in _mediaBuiltinButtons) {
-        BOOL on = (!vn.length && b.tag == choice);
-        b.backgroundColor = on ? [UIColor colorWithRed:0.64 green:0.74 blue:1.0 alpha:0.34]
-                               : [UIColor colorWithWhite:1.0 alpha:0.12];
-        b.layer.borderColor = (on ? [UIColor colorWithWhite:1.0 alpha:0.85]
-                                  : [UIColor colorWithWhite:1.0 alpha:0.24]).CGColor;
-        b.layer.borderWidth = on ? 1.0 : 0.7;
+    if (_mediaPageControl && !vn.length) {
+        _mediaPageControl.currentPage = MAX(0, MIN(2, choice - 1));
     }
+}
+
+- (void)applyCarouselSelection {
+    if (!_mediaScrollView || _mediaPageW <= 0) return;
+    NSInteger page = (NSInteger)llround(_mediaScrollView.contentOffset.x / _mediaPageW);
+    page = MAX(0, MIN(2, page));
+    if (_mediaPageControl) _mediaPageControl.currentPage = page;
+    [self selectBuiltinChoice:page + 1 announce:YES];
+}
+
+- (void)selectBuiltinChoice:(NSInteger)choice announce:(BOOL)announce {
+    if (choice < 1 || choice > 3) choice = 1;
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSString *old = [ud stringForKey:kCLNMediaVideoPathKey];
+    BOOL hadCustom = old.length > 0;
+    if (old.length) [[NSFileManager defaultManager] removeItemAtPath:old error:NULL];
+    [ud removeObjectForKey:kCLNMediaVideoPathKey];
+    [ud removeObjectForKey:kCLNMediaVideoNameKey];
+    [ud setInteger:choice forKey:kCLNMediaVideoChoiceKey];
+    [ud synchronize];
+    [self refreshMediaStatus];
+    if (announce) {
+        if (_mediaStatusLabel) {
+            _mediaStatusLabel.text = [_mediaStatusLabel.text stringByAppendingString:
+                [NSString stringWithFormat:@"\n✓ 已选高清 %ld%@（下次启动生效）", (long)choice, hadCustom ? @"，已取消自定义视频" : @""]];
+        }
+    }
+}
+
+- (void)mediaPageChanged:(UIPageControl *)pc {
+    if (!_mediaScrollView || _mediaPageW <= 0) return;
+    CGPoint off = CGPointMake(pc.currentPage * _mediaPageW, 0);
+    [_mediaScrollView setContentOffset:off animated:YES];
+    [self selectBuiltinChoice:pc.currentPage + 1 announce:YES];
+}
+
+- (void)carouselDidSettle {
+    [self applyCarouselSelection];
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView != _mediaScrollView || _mediaPageW <= 0) return;
+    NSInteger page = (NSInteger)llround(scrollView.contentOffset.x / _mediaPageW);
+    page = MAX(0, MIN(2, page));
+    if (_mediaPageControl && _mediaPageControl.currentPage != page) _mediaPageControl.currentPage = page;
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView == _mediaScrollView) [self carouselDidSettle];
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (scrollView == _mediaScrollView && !decelerate) [self carouselDidSettle];
+}
+
+// R64：用 AVAssetImageGenerator 取内置视频首帧（1s 处）做轮播预览图；后台解码，完成回主线程。
+- (void)loadThumbForChoice:(NSInteger)choice imageView:(UIImageView *)iv {
+    if (!iv || choice < 1 || choice > 3) return;
+    NSNumber *key = @(choice);
+    if (!_mediaThumbCache) _mediaThumbCache = [NSMutableDictionary dictionary];
+    UIImage *cached = _mediaThumbCache[key];
+    if (cached) { iv.image = cached; return; }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            NSURL *url = CLNVideoFileURL([NSString stringWithFormat:@"launch_%02ld", (long)choice], @"mp4");
+            if (!url) return;
+            AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
+            AVAssetImageGenerator *gen = [[AVAssetImageGenerator alloc] initWithAsset:asset];
+            gen.appliesPreferredTrackTransform = YES;
+            gen.maximumSize = CGSizeMake(900.0, 900.0);
+            gen.requestedTimeToleranceBefore = CMTimeMakeWithSeconds(0.5, 600);
+            gen.requestedTimeToleranceAfter = CMTimeMakeWithSeconds(0.5, 600);
+            CMTime t = CMTimeMakeWithSeconds(1.0, 600);
+            [gen generateCGImageAsynchronouslyForTime:t completionHandler:^(CGImageRef image, CMTime actualTime, NSError *error) {
+                (void)actualTime; (void)error;
+                if (!image) return;
+                UIImage *ui = [UIImage imageWithCGImage:image];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) self2 = weakSelf;
+                    if (!self2 || !self2->_mediaPanel) return;
+                    self2->_mediaThumbCache[key] = ui;
+                    iv.image = ui;
+                });
+            }];
+        }
+    });
 }
 
 - (void)showMediaPanel {
@@ -1647,114 +1772,158 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     panel.backgroundColor = UIColor.clearColor;
     panel.userInteractionEnabled = YES;
 
+    // 悬浮窗：轻遮罩（不压黑整屏）+ 液态玻璃浮卡
     UIControl *dim = [[UIControl alloc] initWithFrame:panel.bounds];
     dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.32];
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.12];
     [dim addTarget:self action:@selector(closeMediaPanel) forControlEvents:UIControlEventTouchUpInside];
     [panel addSubview:dim];
 
-    CGFloat W = MIN(420.0, CGRectGetWidth(panel.bounds) - 48.0);
-    CGFloat H = 368.0;
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((CGRectGetWidth(panel.bounds) - W) * 0.5,
-                                                          (CGRectGetHeight(panel.bounds) - H) * 0.5, W, H)];
+    CGFloat W = MIN(560.0, CGRectGetWidth(panel.bounds) - 48.0);
+    CGFloat H = 436.0;
+    CGRect cardRect = CGRectMake((CGRectGetWidth(panel.bounds) - W) * 0.5,
+                                 (CGRectGetHeight(panel.bounds) - H) * 0.5 + 6.0, W, H);
+    CLNGlassView *card = [[CLNGlassView alloc] initWithFrame:cardRect];
+    card.tintAlpha = 0.0;
+    card.userInteractionEnabled = YES;
+    card.cornerRadius = 28.0;
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
-    card.layer.cornerRadius = 26.0;
-    card.layer.cornerCurve = kCACornerCurveContinuous;
-    card.layer.masksToBounds = YES;
-    UIVisualEffect *glass = CLNMakeSystemGlassEffectInteractive(YES, YES);
-    UIVisualEffectView *fx = [[UIVisualEffectView alloc] initWithEffect:glass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
-    fx.frame = card.bounds;
-    fx.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    fx.userInteractionEnabled = NO;
-    [card addSubview:fx];
-    UIView *scrim = [[UIView alloc] initWithFrame:card.bounds];
-    scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    scrim.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.20];
-    scrim.userInteractionEnabled = NO;
-    [card addSubview:scrim];
-    card.layer.borderWidth = 0.8;
-    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.32].CGColor;
+    _mediaCard = card;
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(22, 20, W - 120, 26)];
+    // 玻璃上叠一层很薄的冷调纱保证白字可读，不变成黑底/毛玻璃块
+    UIView *veil = [[UIView alloc] initWithFrame:card.bounds];
+    veil.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    veil.userInteractionEnabled = NO;
+    veil.backgroundColor = [UIColor colorWithRed:0.10 green:0.12 blue:0.22 alpha:0.18];
+    veil.layer.cornerRadius = 28.0;
+    veil.layer.cornerCurve = kCACornerCurveContinuous;
+    veil.layer.masksToBounds = YES;
+    [card addSubview:veil];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(24, 18, W - 120, 26)];
     title.text = @"启动画面与声音";
     title.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
-    title.textColor = [UIColor colorWithWhite:1.0 alpha:0.96];
+    title.textColor = [UIColor colorWithWhite:1.0 alpha:0.97];
     [card addSubview:title];
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(22, 48, W - 44, 18)];
-    sub.text = @"高清原文件直读不压缩；自适应铺满整屏，不留黑边。";
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(24, 45, W - 48, 17)];
+    sub.text = @"左右滑动选视频看效果 · 原文件直读不压缩 · 自适应铺满无黑边";
     sub.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
-    sub.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+    sub.textColor = [UIColor colorWithWhite:1.0 alpha:0.74];
     [card addSubview:sub];
 
-    _mediaStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(22, 72, W - 44, 42)];
+    // 横向分页轮播：每页一张真实首帧 + 参数
+    CGFloat carX = 20.0, carY = 68.0, carW = W - 40.0, carH = 186.0;
+    UIScrollView *sv = [[UIScrollView alloc] initWithFrame:CGRectMake(carX, carY, carW, carH)];
+    sv.pagingEnabled = YES;
+    sv.showsHorizontalScrollIndicator = NO;
+    sv.showsVerticalScrollIndicator = NO;
+    sv.alwaysBounceHorizontal = YES;
+    sv.decelerationRate = UIScrollViewDecelerationRateFast;
+    sv.clipsToBounds = YES;
+    sv.layer.cornerRadius = 16.0;
+    sv.layer.cornerCurve = kCACornerCurveContinuous;
+    sv.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.16];
+    sv.delegate = self;
+    _mediaScrollView = sv;
+    _mediaPageW = carW;
+    _mediaThumbCache = [NSMutableDictionary dictionary];
+
+    NSArray<NSString *> *meta = @[
+        @"高清 1 · 2892×2160 · 60fps · 9.7s",
+        @"高清 2 · 2828×2160 · 60fps · 12.2s",
+        @"高清 3 · 2892×2160 · 60fps · 9.3s"
+    ];
+    for (NSInteger i = 0; i < 3; i++) {
+        UIView *page = [[UIView alloc] initWithFrame:CGRectMake(i * carW, 0, carW, carH)];
+        page.backgroundColor = UIColor.clearColor;
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, carW, carH)];
+        iv.contentMode = UIViewContentModeScaleAspectFill;
+        iv.clipsToBounds = YES;
+        iv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+        iv.layer.cornerRadius = 16.0;
+        iv.layer.cornerCurve = kCACornerCurveContinuous;
+        [page addSubview:iv];
+        // 底部渐变条 + 文案
+        CAGradientLayer *shade = [CAGradientLayer layer];
+        shade.frame = CGRectMake(0, carH - 54.0, carW, 54.0);
+        shade.colors = @[(id)[UIColor clearColor].CGColor,
+                         (id)[UIColor colorWithWhite:0.0 alpha:0.52].CGColor];
+        shade.locations = @[@0.0, @1.0];
+        [page.layer addSublayer:shade];
+        UILabel *cap = [[UILabel alloc] initWithFrame:CGRectMake(14, carH - 32.0, carW - 28.0, 22)];
+        cap.text = meta[i];
+        cap.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightMedium];
+        cap.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+        [page addSubview:cap];
+        UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, carW - 28, 18)];
+        tip.text = @"左右滑动选择";
+        tip.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+        tip.textColor = [UIColor colorWithWhite:1.0 alpha:0.78];
+        [page addSubview:tip];
+        [sv addSubview:page];
+        [self loadThumbForChoice:i + 1 imageView:iv];
+    }
+    sv.contentSize = CGSizeMake(carW * 3.0, carH);
+    [card addSubview:sv];
+
+    UIPageControl *pc = [[UIPageControl alloc] initWithFrame:CGRectMake(carX, carY + carH + 2.0, carW, 20.0)];
+    pc.numberOfPages = 3;
+    pc.currentPageIndicatorTintColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+    pc.pageIndicatorTintColor = [UIColor colorWithWhite:1.0 alpha:0.32];
+    pc.currentPage = [self storedVideoChoice] - 1;
+    pc.accessibilityIdentifier = @"calenor.launch.videoPageControl";
+    [pc addTarget:self action:@selector(mediaPageChanged:) forControlEvents:UIControlEventValueChanged];
+    _mediaPageControl = pc;
+    [card addSubview:pc];
+
+    _mediaStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(24, 282, W - 48, 34)];
     _mediaStatusLabel.numberOfLines = 2;
-    _mediaStatusLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    _mediaStatusLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
     _mediaStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
     [card addSubview:_mediaStatusLabel];
 
-    UILabel *builtinTitle = [[UILabel alloc] initWithFrame:CGRectMake(22, 120, W - 44, 16)];
-    builtinTitle.text = @"内置高清启动视频（可点选，原画质）";
-    builtinTitle.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
-    builtinTitle.textColor = [UIColor colorWithWhite:1.0 alpha:0.68];
-    [card addSubview:builtinTitle];
-
-    NSMutableArray<UIButton *> *builtinBtns = [NSMutableArray array];
-    CGFloat bw = (W - 44.0 - 16.0) / 3.0;
-    for (NSInteger i = 1; i <= 3; i++) {
-        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-        b.tag = i;
-        b.frame = CGRectMake(22 + (i - 1) * (bw + 8.0), 140, bw, 36);
-        b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-        b.layer.cornerRadius = 11.0;
-        b.layer.cornerCurve = kCACornerCurveContinuous;
-        [b setTitle:[NSString stringWithFormat:@"高清 %ld", (long)i] forState:UIControlStateNormal];
-        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.95] forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
-        [b addTarget:self action:@selector(pickBuiltinVideo:) forControlEvents:UIControlEventTouchUpInside];
-        [card addSubview:b];
-        [builtinBtns addObject:b];
-    }
-    _mediaBuiltinButtons = builtinBtns;
-
-    NSArray<NSString *> *titles = @[@"从文件选择启动视频（原文件复制）", @"从文件选择启动声音（音频）", @"恢复默认（高清 1 + 原声）"];
-    NSArray<NSString *> *sels = @[@"pickVideo:", @"pickAudio:", @"resetMedia:"];
+    NSArray<NSString *> *titles = @[@"选择本地视频", @"选择本地声音", @"恢复默认", @"完成"];
+    NSArray<NSString *> *sels = @[@"pickVideo:", @"pickAudio:", @"resetMedia:", @"closeMediaPanel"];
+    CGFloat bw = (W - 48.0 - 10.0) * 0.5;
     for (NSInteger i = 0; i < titles.count; i++) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-        b.frame = CGRectMake(20, 188 + i * 50, W - 40, 42);
+        NSInteger row = i / 2, col = i % 2;
+        b.frame = CGRectMake(24 + col * (bw + 10.0), 326.0 + row * 48.0, bw, 40.0);
         b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-        b.layer.cornerRadius = 13.0;
+        b.layer.cornerRadius = 12.0;
         b.layer.cornerCurve = kCACornerCurveContinuous;
-        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(i == 2 ? 0.10 : 0.16)];
-        b.layer.borderWidth = 0.7;
-        b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        BOOL primary = (i == 3);
+        b.backgroundColor = primary ? [UIColor colorWithRed:0.66 green:0.76 blue:1.0 alpha:0.40]
+                                    : [UIColor colorWithWhite:1.0 alpha:(i == 2 ? 0.10 : 0.15)];
+        b.layer.borderWidth = primary ? 1.0 : 0.7;
+        b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:(primary ? 0.70 : 0.26)].CGColor;
         [b setTitle:titles[i] forState:UIControlStateNormal];
-        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.95] forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
+        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.96] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:(primary ? UIFontWeightSemibold : UIFontWeightMedium)];
         [b addTarget:self action:NSSelectorFromString(sels[i]) forControlEvents:UIControlEventTouchUpInside];
         [card addSubview:b];
     }
-    UIButton *done = [UIButton buttonWithType:UIButtonTypeCustom];
-    done.frame = CGRectMake(W - 88, 20, 66, 32);
-    done.layer.cornerRadius = 10.0;
-    done.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
-    [done setTitle:@"完成" forState:UIControlStateNormal];
-    [done setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    done.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-    [done addTarget:self action:@selector(closeMediaPanel) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:done];
 
     [panel addSubview:card];
     [self.view addSubview:panel];
     _mediaPanel = panel;
     [self refreshMediaStatus];
+    // 初始页对齐当前选择
+    CGFloat initX = MAX(0, MIN(2, [self storedVideoChoice] - 1)) * carW;
+    sv.contentOffset = CGPointMake(initX, 0);
 }
 
 - (void)closeMediaPanel {
     if (!_mediaPanel) return;
-    [_mediaPanel removeFromSuperview];
-    _mediaPanel = nil;
+    _mediaScrollView.delegate = nil;
+    _mediaScrollView = nil;
+    _mediaPageControl = nil;
+    _mediaCard = nil;
+    _mediaThumbCache = nil;
     _mediaStatusLabel = nil;
     _mediaBuiltinButtons = nil;
+    [_mediaPanel removeFromSuperview];
+    _mediaPanel = nil;
 }
 
 - (void)pickVideo:(__unused UIButton *)sender {
@@ -1765,11 +1934,25 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [self presentMediaPickerAudio:YES];
 }
 
+- (void)restoreGameKeyWindowExcluding:(UIWindow *)excluded {
+    // R64：选择器临时窗/启动窗都不是游戏主窗；拆掉后必须把 key 还给游戏窗，否则会触控失灵/进不去。
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (!w || w == excluded || w.hidden || !w.rootViewController) continue;
+        NSString *cn = NSStringFromClass(w.class);
+        if ([cn isEqualToString:@"CLNLaunchWindow"] || [cn isEqualToString:@"FloatingBallWindow"] ||
+            [cn containsString:@"Calenor"]) continue;
+        [w makeKeyWindow];
+        break;
+    }
+}
+
 - (void)hidePickerWindow {
     if (!_pickerWindow) return;
-    _pickerWindow.hidden = YES;
-    _pickerWindow.rootViewController = nil;
+    UIWindow *pw = _pickerWindow;
     _pickerWindow = nil;
+    pw.hidden = YES;
+    pw.rootViewController = nil;
+    [self restoreGameKeyWindowExcluding:pw];
 }
 
 - (void)presentMediaPickerAudio:(BOOL)audio {
@@ -1874,15 +2057,11 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 - (void)pickBuiltinVideo:(UIButton *)sender {
     NSInteger choice = sender.tag;
     if (choice < 1 || choice > 3) choice = 1;
-    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-    NSString *old = [ud stringForKey:kCLNMediaVideoPathKey];
-    if (old.length) [[NSFileManager defaultManager] removeItemAtPath:old error:NULL];
-    [ud removeObjectForKey:kCLNMediaVideoPathKey];
-    [ud removeObjectForKey:kCLNMediaVideoNameKey];
-    [ud setInteger:choice forKey:kCLNMediaVideoChoiceKey];
-    [ud synchronize];
-    [self refreshMediaStatus];
-    if (_mediaStatusLabel) _mediaStatusLabel.text = [_mediaStatusLabel.text stringByAppendingString:@"\n✓ 已切换，下次启动生效"];
+    if (_mediaScrollView && _mediaPageW > 0) {
+        [_mediaScrollView setContentOffset:CGPointMake((choice - 1) * _mediaPageW, 0) animated:YES];
+    }
+    if (_mediaPageControl) _mediaPageControl.currentPage = choice - 1;
+    [self selectBuiltinChoice:choice announce:YES];
 }
 
 - (void)resetMedia:(__unused UIButton *)sender {
@@ -1898,6 +2077,10 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [ud setInteger:1 forKey:kCLNMediaVideoChoiceKey];
     [ud synchronize];
     [self refreshMediaStatus];
+    if (_mediaScrollView && _mediaPageW > 0) {
+        [_mediaScrollView setContentOffset:CGPointZero animated:YES];
+    }
+    if (_mediaPageControl) _mediaPageControl.currentPage = 0;
 }
 
 /// 拆窗口前的清理：停播放器、断兜底手势/动画/挂起闭包；不触发 onFinish。
@@ -1912,6 +2095,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     for (CALayer *d in _dustLayers) { [d removeAllAnimations]; [d removeFromSuperlayer]; }
     [_dustLayers removeAllObjects];
     [_haloLayer removeAnimationForKey:@"breathing"];
+    _revealFrostView.hidden = YES;
+    _revealFrostView.alpha = 0.0;
     [self stopLoadingBreath];
     [_videoView stop];
     [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"calenor_launch_active"];
@@ -1928,6 +2113,16 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         CLNSetFloatingBallHidden(NO);
     }
     [self refreshDiag];
+}
+
+// R64：窗口级兜底点击忽略区域——启动游戏右侧设置齿轮 + 已打开的媒体浮窗。
+- (BOOL)shouldIgnoreFallbackTapAtPoint:(CGPoint)point {
+    if (_mediaPanel != nil || _pickerWindow != nil) return YES;
+    if (_mediaSettingsButton && !_mediaSettingsButton.hidden) {
+        CGRect hot = CGRectInset(_mediaSettingsButton.frame, -12.0, -12.0);
+        if (CGRectContainsPoint(hot, point)) return YES;
+    }
+    return NO;
 }
 
 - (void)capsuleTapped {
@@ -1983,7 +2178,12 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [_capsule beginMorph];
     [_capsule adoptFullBounds:full keepingVisual:visual visualRadius:visualRadius];
     _capsule.glassStrength = 1;
-    _capsule.tintAlpha = 0.0; // R57：最透，不压黑罩
+    _capsule.tintAlpha = 0.22; // R64：铺开阶段给奶白薄染色，Clear 玻璃也能看出“毛玻璃铺散”
+    // R64：同步铺开可见毛玻璃层（从按钮位置放大 + 淡入），让“玻璃铺满屏幕”的动画真正看得见
+    _revealFrostView.hidden = NO;
+    _revealFrostView.alpha = 0.0;
+    _revealFrostView.transform = CGAffineTransformMakeScale(0.82, 0.82);
+    _revealFrostView.center = CGPointMake(CGRectGetMidX(_capsule.frame), CGRectGetMidY(_capsule.frame));
 
     // 铺开：时长走配置（0.8~1.2s），先快后慢；UIView 暴露曲线中 CurveEaseOut 最接近 easeOutQuint
     [UIView animateWithDuration:_cfg.revealExpandDuration delay:_cfg.transitionOverlap
@@ -1992,6 +2192,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         if (!self) { return; }
         self->_capsule.transform = CGAffineTransformIdentity;
         self->_capsule.cornerRadius = 32;
+        self->_revealFrostView.alpha = 1.0;
+        self->_revealFrostView.transform = CGAffineTransformIdentity;
+        self->_revealFrostView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感（R57 更有动感）
         self->_videoView.transform = CGAffineTransformMakeScale(1.075, 1.075);
     } completion:^(BOOL finished) {
@@ -2222,6 +2425,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         if (!self) { return; }
         self->_videoView.alpha = 0;
         self->_backdropView.alpha = 0;
+        self->_revealFrostView.alpha = 0;
         self->_midBlurView.alpha = 0;
         self->_focusView.alpha = 0;
         self->_wordmarkSmall.alpha = 0;

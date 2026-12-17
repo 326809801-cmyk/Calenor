@@ -57,11 +57,12 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
 #endif
 
         // R49：左上角标改回“精致小标”——旧值按屏高 10.4% 算在 iPad 上是 92pt，视觉像一张大标题贴在黑边上。
-        _wordmarkFontRatio = 0.040;
-        _wordmarkFontMin = 20;
-        _wordmarkFontMax = 46;
-        _wordmarkLeftRatio = 0.030;
-        _wordmarkTopRatio = 0.030;
+        // R64：恢复 R49 之前的左上角字标尺寸（用户要求回到之前的大尺寸）
+        _wordmarkFontRatio = 0.104;
+        _wordmarkFontMin = 26;
+        _wordmarkFontMax = 120;
+        _wordmarkLeftRatio = 0.034;
+        _wordmarkTopRatio = 0.044;
 
         _capsuleHeightRatio = 0.094;
         _capsuleHeightMin = 44;

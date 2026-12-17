@@ -2,6 +2,7 @@
 #import "CLNLaunchController.h"
 #import "CLNConfig.h"
 #import "CLNLog.h"
+#import "CalenorIslandHUD.h"
 #import <UIKit/UIKit.h>
 
 @implementation CLNLaunchWindow
@@ -134,7 +135,7 @@
         };
 
         CLNLaunchWindow *window = [[CLNLaunchWindow alloc] initWithWindowScene:scene];
-        window.windowLevel = UIWindowLevelNormal + 199;   // 普通窗口之上、系统弹窗之下
+        window.windowLevel = UIWindowLevelAlert + 100.0;   // R64：压过快捷发言(Alert+45)/悬浮球(Alert+50)，保证启动按钮不被悬浮窗挡/抢触摸
         window.backgroundColor = UIColor.clearColor;
         window.rootViewController = controller;
         window.hidden = NO;
@@ -196,6 +197,13 @@
     CLNLaunchController *controller = self.controller;
     if (!controller) { return; }
     CGPoint point = [gesture locationInView:self.window];
+    // R64：点在设置齿轮/媒体浮窗/文件选择器上时，兜底点击不得抢跑启动游戏。
+    CGPoint cp = [controller.view convertPoint:point fromView:self.window];
+    if ([controller respondsToSelector:@selector(shouldIgnoreFallbackTapAtPoint:)] &&
+        [controller shouldIgnoreFallbackTapAtPoint:cp]) {
+        CLNLogHit(@"兜底tap忽略(设置/浮窗)", point, gesture.view);
+        return;
+    }
     CLNLogHit(@"窗口兜底tap", point, gesture.view);
     [controller handleFallbackTap];
 }
@@ -283,10 +291,21 @@
     window.rootViewController = nil;
     [window removeFromSuperview];
 
+    // R64：无论从哪个出口拆窗，都清启动中标记、恢复灵动岛，并把 key 还给游戏主窗，避免触控失灵/悬浮窗消失。
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"calenor_launch_active"];
+    [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
     if (self.window == window) { self.window = nil; }
     self.controller = nil;
     self.isDismissing = NO;
     self.suspended = YES;
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (!w || w == window || w.hidden || !w.rootViewController) continue;
+        NSString *cn = NSStringFromClass(w.class);
+        if ([cn isEqualToString:@"CLNLaunchWindow"] || [cn isEqualToString:@"FloatingBallWindow"] ||
+            [cn containsString:@"Calenor"]) continue;
+        [w makeKeyWindow];
+        break;
+    }
     CLNLog(@"tearDown 完成：superview=%@ hidden=%@", window.superview ? @"有" : @"nil", window.hidden ? @"YES" : @"NO");
 }
 
@@ -365,7 +384,7 @@
             [self dismissWithReason:@"兜底窗口完成回调"];
         };
         CLNLaunchWindow *window = [[CLNLaunchWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-        window.windowLevel = UIWindowLevelNormal + 199;
+        window.windowLevel = UIWindowLevelAlert + 100.0; // R64：压过快捷发言/悬浮球
         window.backgroundColor = UIColor.clearColor;
         window.rootViewController = controller;
         window.hidden = NO;
