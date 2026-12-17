@@ -102,9 +102,9 @@
 
         _rimGradientLayer = [CAGradientLayer layer];
         _rimGradientLayer.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.68 : 0.86].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.08].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.26 : 0.40].CGColor
+            (id)[UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.54 : 0.86].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.18 : 0.40].CGColor
         ];
         _rimGradientLayer.locations = @[@0, @0.52, @1];
         _rimGradientLayer.startPoint = CGPointMake(0.5, 0);
@@ -121,8 +121,8 @@
             // iOS 26 系统玻璃自己铺满全屏；不盖厚白纱，保持清透
             _fallbackVeil.hidden = YES;
             _effectView.alpha = 1.0;
-            _sheenLayer.opacity = 0.25f;
-            _glintLayer.opacity = 0.25f;
+            _sheenLayer.opacity = 0.12f;
+            _glintLayer.opacity = 0.12f;
         } else {
             // 低版本：全屏铺开改用静态玻璃纱，关闭全屏实时模糊，避免高开销
             _fallbackVeil.hidden = NO;
@@ -133,8 +133,9 @@
     } else {
         _fallbackVeil.hidden = YES;
         _effectView.alpha = _usesSystemGlass ? 1.0 : (0.55 + 0.35 * MAX(0.0, MIN(1.0, _glassStrength > 0 ? _glassStrength : 1.0)));
-        _sheenLayer.opacity = _usesSystemGlass ? 0.55f : 0.95f;
-        _glintLayer.opacity = _usesSystemGlass ? 0.55f : 0.95f;
+        // R60：原生 UIGlassEffect 本身已有折射/高光，自绘 overlays 再压低，避免“贴图感”，保持高纯度通透。
+        _sheenLayer.opacity = _usesSystemGlass ? 0.26f : 0.95f;
+        _glintLayer.opacity = _usesSystemGlass ? 0.26f : 0.95f;
     }
     _tintView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:_tintAlpha];
 }

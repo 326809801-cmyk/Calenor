@@ -544,9 +544,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _skinTintLayer.startPoint = CGPointMake(0.92, 0.0);
     _skinTintLayer.endPoint = CGPointMake(0.08, 1.0);
     _skinTintLayer.colors = @[
-        (id)[UIColor colorWithRed:1.0 green:0.90 blue:0.95 alpha:0.20].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.025].CGColor,
-        (id)[UIColor colorWithRed:0.64 green:0.74 blue:1.0 alpha:0.22].CGColor
+        (id)[UIColor colorWithRed:1.0 green:0.90 blue:0.95 alpha:0.085].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.012].CGColor,
+        (id)[UIColor colorWithRed:0.64 green:0.74 blue:1.0 alpha:0.095].CGColor
     ];
     _skinTintLayer.locations = @[@0.0, @0.48, @1.0];
     [_buttonSkin.layer addSublayer:_skinTintLayer];
@@ -555,8 +555,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _skinTopHiLayer.startPoint = CGPointMake(0.86, 0.0);
     _skinTopHiLayer.endPoint = CGPointMake(0.14, 1.0);
     _skinTopHiLayer.colors = @[
-        (id)[UIColor colorWithRed:1.0 green:0.94 blue:0.97 alpha:0.66].CGColor,
-        (id)[UIColor colorWithRed:1.0 green:0.92 blue:0.96 alpha:0.10].CGColor,
+        (id)[UIColor colorWithRed:1.0 green:0.94 blue:0.97 alpha:0.46].CGColor,
+        (id)[UIColor colorWithRed:1.0 green:0.92 blue:0.96 alpha:0.06].CGColor,
         (id)[UIColor clearColor].CGColor
     ];
     _skinTopHiLayer.locations = @[@0.0, @0.26, @0.64];
@@ -568,7 +568,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _skinBottomShadeLayer.colors = @[
         (id)[UIColor clearColor].CGColor,
         (id)[UIColor clearColor].CGColor,
-        (id)[UIColor colorWithRed:0.23 green:0.27 blue:0.58 alpha:0.34].CGColor
+        (id)[UIColor colorWithRed:0.23 green:0.27 blue:0.58 alpha:0.22].CGColor
     ];
     _skinBottomShadeLayer.locations = @[@0.0, @0.68, @1.0];
     [_buttonSkin.layer addSublayer:_skinBottomShadeLayer];
@@ -581,9 +581,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _skinRimGradient.startPoint = CGPointMake(1.0, 0.0);
     _skinRimGradient.endPoint = CGPointMake(0.0, 1.0);
     _skinRimGradient.colors = @[
-        (id)[UIColor colorWithRed:1.0 green:0.95 blue:0.98 alpha:0.82].CGColor,
-        (id)[UIColor colorWithRed:1.0 green:0.94 blue:0.98 alpha:0.20].CGColor,
-        (id)[UIColor colorWithRed:0.62 green:0.74 blue:1.0 alpha:0.28].CGColor
+        (id)[UIColor colorWithRed:1.0 green:0.95 blue:0.98 alpha:0.72].CGColor,
+        (id)[UIColor colorWithRed:1.0 green:0.94 blue:0.98 alpha:0.14].CGColor,
+        (id)[UIColor colorWithRed:0.62 green:0.74 blue:1.0 alpha:0.22].CGColor
     ];
     _skinRimGradient.locations = @[@0.0, @0.48, @1.0];
     _skinRimGradient.mask = _skinRimShape;
@@ -1667,7 +1667,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [card addSubview:fx];
     UIView *scrim = [[UIView alloc] initWithFrame:card.bounds];
     scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    scrim.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.34];
+    scrim.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.20];
     scrim.userInteractionEnabled = NO;
     [card addSubview:scrim];
     card.layer.borderWidth = 0.8;

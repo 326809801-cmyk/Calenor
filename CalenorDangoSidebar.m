@@ -808,7 +808,7 @@ static DgGlassStyle DgSidebarMenuGlass(void) {
     // R32 C1：构建指纹 8pt 低 alpha 页脚小字（账号行底部），截图即可确认设备实际加载的 dylib。
     CGFloat fpSize = [self dgPt:8.0f];
     CGFloat fpCy = ub.origin.y + ubH - 5.0f;
-    [ui text:@"R59·REVIEW" x:ub.origin.x + 6.0f cy:fpCy size:fpSize
+    [ui text:@"R60·REVIEW" x:ub.origin.x + 6.0f cy:fpCy size:fpSize
         color:DgColorA(DgTextSecondary, 0.5) font:DgFontRegular];
 }
 

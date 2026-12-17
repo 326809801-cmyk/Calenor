@@ -51,7 +51,8 @@ static const CGFloat CLNShadowPadding = 24;
         _text = [text copy];
         _font = font;
 
-        UIVisualEffect *systemGlass = CLNMakeSystemGlassEffect(YES);
+        // R60：启动页字标/玻璃标统一走最透 Clear + interactive 原生液态玻璃。
+        UIVisualEffect *systemGlass = CLNMakeSystemGlassEffectInteractive(YES, YES);
         _usesSystemGlass = systemGlass != nil;
         UIVisualEffect *effect = systemGlass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
 
@@ -65,14 +66,14 @@ static const CGFloat CLNShadowPadding = 24;
 
         _effectView = [[UIVisualEffectView alloc] initWithEffect:effect];
         // 低版本的自绘玻璃把模糊调淡：字里看到的是清楚的背景，通透感来自高光边而不是白底
-        _effectView.alpha = _usesSystemGlass ? 1.0 : 0.5;
+        _effectView.alpha = _usesSystemGlass ? 1.0 : 0.42;
         _effectView.frame = _contentView.bounds;
         _effectView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _effectView.userInteractionEnabled = NO;
         [_contentView addSubview:_effectView];
 
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
-        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.025 : 0.10];
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
         [_contentView addSubview:_tintView];
@@ -82,7 +83,7 @@ static const CGFloat CLNShadowPadding = 24;
         _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _overlayView.userInteractionEnabled = NO;
         // 系统玻璃自带高光，叠加的收一半
-        _overlayView.alpha = _usesSystemGlass ? 0.5 : 1.0;
+        _overlayView.alpha = _usesSystemGlass ? 0.28 : 1.0;
         [_contentView addSubview:_overlayView];
 
         // 一道从左扫到右的斜向高光
