@@ -1218,7 +1218,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
     [_tune mouseUp];
     [_eq mouseUp];
     _volDragging = NO;
-    [DgPlayer.shared persistVolume]; // 音量拖动中只调增益，抬手统一落盘，避免逐帧 UserDefaults 写盘抢占
+    [DgPlayer.shared persistVolume]; // R68：抬手强制应用最终音量并落盘
     if (!_seeking) return;
     _seeking = NO;
     int64_t dur = DgPlayer.shared.shownDurationMs;

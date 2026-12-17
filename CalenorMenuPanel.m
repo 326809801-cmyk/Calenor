@@ -167,6 +167,7 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         if ([[CalenorConfig shared] menuSnowOn]) [[CalenorVisualFXCenter shared] setMenuSnowRunning:YES];
         CFTimeInterval yxKeyT0 = CACurrentMediaTime();
         [p.window makeKeyAndVisible];  // 模态菜单需要可靠 UIControl；关闭后把 key 还给游戏
+        CalenorMenuPanelSetDangoSuspended(p.window, NO);
         // makeKey 后窗口 bounds 可能才完成旋转/分屏提交；再做一次最终钳制，杜绝负原点上屏。
         CGRect visibleBounds = CalenorScreenBounds(p.window);
         p.lastWindowGeometry = visibleBounds;
@@ -187,6 +188,19 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
             [CalenorPerfLog markSlow:"MenuPanel.show.page" from:yxPageT0];
         });
     });
+}
+
+
+// R68：面板窗隐藏/显示时同步暂停/恢复挂在窗上的 Dango 音乐视图，避免关面板后 displayLink/心跳继续跑。
+static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
+    if (!win) return;
+    SEL sel = NSSelectorFromString(suspended ? @"suspendForPanelHidden" : @"resumeForPanelShown");
+    for (UIView *v in win.subviews) {
+        if ([NSStringFromClass(v.class) containsString:@"Dango"] && [v respondsToSelector:sel]) {
+            if (suspended) [v performSelector:sel];
+            else [v performSelector:sel];
+        }
+    }
 }
 
 + (BOOL)isShowing {
@@ -221,6 +235,7 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         [[CalenorFPSHUDManager shared] endEditing];
         [[CalenorCPSHUDManager shared] endEditing];
         [p.window setHidden:YES];
+        CalenorMenuPanelSetDangoSuspended(p.window, YES);
         CalenorPerfPanelVisible(CalenorPerfAreaMenuShow, NO);
         CalenorPerfAreaRecord(CalenorPerfAreaMenuShow, "menuDismiss", (CACurrentMediaTime() - yxDismissT0) * 1000.0);
         CalenorPerfScopeExit(CalenorPerfModulePanel, "menuPanel.dismiss");

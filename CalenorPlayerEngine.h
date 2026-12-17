@@ -54,6 +54,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) CGFloat musicVolume;
 // 拖动滑杆期间的实时增益（不写 UserDefaults，避免每 tick 主线程同步落盘抢占）；抬手后调 persistMusicVolume 落盘
 - (void)applyMusicVolumeLive:(CGFloat)v;
+// R68：拖动音量时限频（约 40Hz），force=YES 强制落地最终值；避免逐 tick 写 AVPlayer.volume 触发音频管线抖动
+- (void)applyMusicVolumeLiveThrottled:(CGFloat)v force:(BOOL)force;
 - (void)persistMusicVolume;
 - (void)reloadAudioEffects; // [新增-AUDIO] 声音预设/空间声学配置热更新
 

@@ -456,7 +456,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R67·REVIEW";
+        fpLabel.text = @"R68·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -3804,6 +3804,7 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     // R44：返回键必须在所有内容（尤其右侧滚动区）添加完之后再置顶；
     // 之前在前半段 bringSubviewToFront，随后创建的 right 滚动区盖住右上角返回键 → 点不到/点不动。
     if (settingsBack) [_content bringSubviewToFront:settingsBack];
+    CalenorPerfAreaRecord(CalenorPerfAreaMusicTab, "buildSettings", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 // 顶部当前播放 chip（示例图3 顶栏）；tag 0x8802 容器 / 0x8803 标题 / 0x8804 封面
@@ -3835,8 +3836,6 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     [chip addSubview:t];
     [_content addSubview:chip];
     if (s.coverURL.length) CalenorWbLoadImage(cov, s.coverURL);
-
-    CalenorPerfAreaRecord(CalenorPerfAreaMusicTab, "buildSettings", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
 - (void)hudCatTapped:(UIButton *)b {
@@ -4655,10 +4654,13 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     }];
 }
 - (void)pbVolumeChanged:(UISlider *)slider {
-    // 拖动中只调实时增益，不写盘；避免每 ValueChanged tick 主线程同步 UserDefaults 落盘造成逐帧跳帧
-    [[CalenorPlayerEngine shared] applyMusicVolumeLive:slider.value];
+    // R68：拖动中限频写增益（约 40Hz），不写盘；避免逐 tick 压 AVPlayer 音频管线造成滑块卡顿
+    [[CalenorPlayerEngine shared] applyMusicVolumeLiveThrottled:slider.value force:NO];
 }
-- (void)pbVolumeEnded:(UISlider *)slider { [[CalenorPlayerEngine shared] persistMusicVolume]; }
+- (void)pbVolumeEnded:(UISlider *)slider {
+    [[CalenorPlayerEngine shared] applyMusicVolumeLiveThrottled:slider.value force:YES];
+    [[CalenorPlayerEngine shared] persistMusicVolume];
+}
 - (void)pbQueueTapped {
     if (_usesDangoLayout) [self dismissMorePanel];
     [self showTab:CalenorWbTabQueue];

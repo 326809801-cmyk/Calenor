@@ -724,8 +724,20 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
 - (int64_t)skipNotice { return self.skipNoticeAt; }
 - (CGFloat)volume { return [CalenorPlayerEngine shared].musicVolume; }
 - (void)setVolume:(CGFloat)v { [CalenorPlayerEngine shared].musicVolume = MIN(1, MAX(0, v)); } // 离散提交（设置页等）：实时落盘
-- (void)setVolumeLive:(CGFloat)v { [[CalenorPlayerEngine shared] applyMusicVolumeLive:MIN(1, MAX(0, v))]; } // 拖动中：只调增益，不写盘
-- (void)persistVolume { [[CalenorPlayerEngine shared] persistMusicVolume]; }
+static CGFloat gDgPendingVol = -1.0;
+- (void)setVolumeLive:(CGFloat)v {
+    v = MIN(1, MAX(0, v));
+    gDgPendingVol = v;
+    [[CalenorPlayerEngine shared] applyMusicVolumeLiveThrottled:v force:NO];
+}
+- (void)persistVolume {
+    // 抬手强制应用最终值再落盘，避免限频丢掉最后一小段音量
+    if (gDgPendingVol >= 0.0) {
+        [[CalenorPlayerEngine shared] applyMusicVolumeLiveThrottled:gDgPendingVol force:YES];
+        gDgPendingVol = -1.0;
+    }
+    [[CalenorPlayerEngine shared] persistMusicVolume];
+}
 
 - (void)playQueue:(NSArray<DgTrack *> *)tracks startIndex:(NSInteger)index radio:(BOOL)radio { // MusicPlayer.kt:153
     if (!tracks.count) return;

@@ -723,12 +723,21 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
     return (CGFloat)pow(value, 1.35) * 0.72;
 }
 
+static CFTimeInterval gLastLiveVolTs = 0.0;
+- (void)applyMusicVolumeLiveThrottled:(CGFloat)v force:(BOOL)force {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!force && now - gLastLiveVolTs < 0.025) return; // 约 40Hz 上限：拖动跟手且不逐 tick 压音频管线
+    gLastLiveVolTs = now;
+    [self applyMusicVolumeLive:v];
+}
+
 - (void)applyMusicVolumeLive:(CGFloat)v {
     v = MAX(0.0, MIN(1.0, v));
+    if (fabs(self.musicVol - v) < 0.003) return; // R68：相同音量不重复写 AVPlayer.volume（避免音频管线抖动）
     self.musicVol = v;
     CGFloat gain = CalenorBalancedMusicGain(v);
-    self.player.volume = gain;
-    self.localPlayer.volume = gain;
+    if (fabs(self.player.volume - gain) > 0.002) self.player.volume = gain;
+    if (fabs(self.localPlayer.volume - gain) > 0.002) self.localPlayer.volume = gain;
 }
 - (void)persistMusicVolume {
     [[NSUserDefaults standardUserDefaults] setFloat:(float)self.musicVol forKey:@"yx_music_vol"];

@@ -648,6 +648,43 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     [self recordGlassRefresh];
 }
 
+// R68：Apple 液态玻璃准则——玻璃只用于导航层（主面板/侧栏/底栏/导航胶囊），
+// 内容层（设置行/卡片/列表项）不叠实时 UIGlassEffect，也不做「玻璃上再叠玻璃」；
+// 改为静态磨砂填充+细描边+顶高光+阴影：零实时模糊层、滚动不重建合成树。
+// 想恢复全内容液态玻璃可把 ui_glass_content 设 YES（默认 NO，性能优先）。
+- (void)applyStaticContentGlassToPanel:(UIView *)panel material:(CalenorThemeMaterial)material {
+    if (!panel) return;
+    objc_setAssociatedObject(panel, &kCalenorPanelMaterialTagKey, @(material), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    panel.layer.cornerCurve = kCACornerCurveContinuous;
+    UIVisualEffectView *oldFx = CalenorPanelEffectView(panel);
+    if (oldFx) [oldFx removeFromSuperview];
+    [CalenorDirectSubview(panel, kCalenorTagGlassVeil) removeFromSuperview];
+    UIView *oldHi = CalenorDirectSubview(panel, kCalenorTagGlassTopHi);
+    if (!oldHi) {
+        oldHi = [[UIView alloc] initWithFrame:CGRectZero];
+        oldHi.tag = kCalenorTagGlassTopHi;
+        oldHi.userInteractionEnabled = NO;
+        oldHi.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        [panel addSubview:oldHi];
+    }
+    CGFloat alpha = (self.glassTier == CalenorGlassTierClear) ? 0.30 : 0.38;
+    if (self.customBackgroundActive) alpha = 0.14;
+    panel.backgroundColor = [UIColor colorWithRed:0.957 green:0.965 blue:0.980 alpha:alpha];
+    oldHi.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+    panel.layer.borderWidth = kCalenorSettingsBlockBorderWidth;
+    panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:kCalenorBorderAlphaBlock].CGColor;
+    CFAbsoluteTime nowApply = CFAbsoluteTimeGetCurrent();
+    objc_setAssociatedObject(panel, &kCalenorGlassSignatureKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassRetryLevelKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassRetryNextAtKey, @0.0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassGiveupKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassFailCountKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassLastApplyKey, @(nowApply), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self recordGlassRefresh];
+    [self refreshChromeForPanel:panel];
+}
+
 - (void)applyGlassToPanel:(UIView *)panel material:(CalenorThemeMaterial)material {
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGlassApply);
     CFAbsoluteTime glassT0 = CACurrentMediaTime();
@@ -656,6 +693,17 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     const double glassH = panel ? panel.bounds.size.height : 0.0;
     if (!panel) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply); return; }
     [self registerGlassPanel:panel];
+    // R68：内容层设置块/卡片默认走静态磨砂，不再每块挂一个实时 UIGlassEffect（滚动/切页卡顿主因）。
+    if (material == CalenorThemeMaterialSettingsBlock && self.glassEnabled &&
+        ![[CalenorConfig shared] boolForKey:@"ui_glass_content" default:NO]) {
+        [self applyStaticContentGlassToPanel:panel material:material];
+        CalenorPerfGlassRecord(CalenorGlassPhaseOffPath, glassMat, CalenorGlassOff,
+            (CACurrentMediaTime() - glassT0) * 1000.0, glassW, glassH);
+        CalenorPerfGlassSurface(glassMat, CalenorGlassOff, glassW * glassH,
+            (int)(panel.layer.sublayers.count + 1));
+        CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
+        return;
+    }
     NSNumber *prevMaterial = objc_getAssociatedObject(panel, &kCalenorPanelMaterialTagKey);
     if (!prevMaterial || prevMaterial.integerValue != (NSInteger)material) {
         objc_setAssociatedObject(panel, &kCalenorPanelMaterialTagKey, @(material), OBJC_ASSOCIATION_RETAIN_NONATOMIC);

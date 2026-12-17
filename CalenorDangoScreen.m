@@ -1311,6 +1311,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
 @property (nonatomic) CGFloat settledAlpha;
 @property (nonatomic) NSTimer *hbTimer;
 @property (nonatomic) BOOL hbGlass, hbPlaying;
+@property (nonatomic) BOOL panelSuspended; // R68：面板窗口隐藏时停机（零后台重绘）
 @property (nonatomic) NSUInteger hbConfigVersion;
 @property (nonatomic) NSTimeInterval hbTime;
 @property (nonatomic) CGRect hbFrame;
@@ -1541,7 +1542,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     }
 }
 - (void)frameTick {
-    if (self.hidden) { self.link.paused = YES; return; }
+    if (self.hidden || self.panelSuspended) { self.link.paused = YES; return; }
     if (self.expStaticShell) { self.link.paused = YES; return; } // 静态壳：帧循环空转也立即停住
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagFrameDone); // R32 PanelPerf3：单帧 tick 完成耗时（仅采样窗口内）
     CalenorPerfSubsysBegin(CalenorPerfSubsysSampler); // DeepDiag：采样自身计入 sampler 子系统
@@ -2319,7 +2320,19 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     }
     return out;
 }
-- (void)wake { if (!self.hidden && self.link.paused) self.link.paused = NO; }
+- (void)wake { if (!self.hidden && !self.panelSuspended && self.link.paused) self.link.paused = NO; }
+
+// R68：关闭面板后零后台开销——暂停帧循环与心跳；下次打开立即恢复。
+- (void)suspendForPanelHidden {
+    self.panelSuspended = YES;
+    self.link.paused = YES;
+    [self.inputField resignFirstResponder];
+}
+- (void)resumeForPanelShown {
+    if (!self.panelSuspended) return;
+    self.panelSuspended = NO;
+    if (!self.hidden) { self.lastFrameTime = 0; [self wake]; }
+}
 // R25 需求2：转场前停机。顺序很重要——先停 displayLink（否则下一帧还会 syncGlass / syncTextLabels），
 // 再隐藏（隐藏本身也会 pause link），最后把两个玻璃宿主清空，避免残留的 UIVisualEffectView
 // 在窗口上继续参与合成造成「卡一下」。
@@ -2354,7 +2367,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
 // -35 B16：2Hz 心跳——外部状态（玻璃开关/播放进度/卡片 frame/页）变化时唤醒停帧的 link
 - (void)heartbeat {
     if (self.expStaticShell) return; // 静态壳：心跳/唤醒/玻璃快照全部不跑
-    if (self.hidden) return;
+    if (self.hidden || self.panelSuspended) return;
     CalenorConfig *config = [CalenorConfig shared];
     self.diagCachedEnabled = [config boolForKey:@"dango_show_diagnostics" default:NO]; // -43 R20：2Hz 刷新诊断开关缓存，避免 frameTick 每帧读配置
     NSUInteger configVersion = config.configVersion;
