@@ -27,6 +27,39 @@ typedef struct {
     CGFloat wordmarkSmallFontSize;
 } CLNFrames;
 
+// R49：启动页展示期间隐藏插件悬浮球（右上角头像），保持启动画面干净；退场/失败时恢复。
+// 用运行时查找避免 CLN 源文件直接依赖 Calenor.m 里的私有类声明。
+static id CLNFloatingBallInstance(void) {
+    Class cls = NSClassFromString(@"FloatingBallWindow");
+    if (!cls || ![cls respondsToSelector:NSSelectorFromString(@"shared")]) return nil;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    id ball = [cls performSelector:NSSelectorFromString(@"shared")];
+#pragma clang diagnostic pop
+    return ball;
+}
+
+static BOOL CLNFloatingBallIsVisible(void) {
+    id ball = CLNFloatingBallInstance();
+    if (!ball || ![ball respondsToSelector:NSSelectorFromString(@"isHidden")]) return NO;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    BOOL hidden = [(UIWindow *)ball isHidden];
+#pragma clang diagnostic pop
+    return !hidden;
+}
+
+static void CLNSetFloatingBallHidden(BOOL hidden) {
+    id ball = CLNFloatingBallInstance();
+    if (!ball) return;
+    SEL sel = NSSelectorFromString(hidden ? @"hide" : @"show");
+    if (![ball respondsToSelector:sel]) return;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    [ball performSelector:sel];
+#pragma clang diagnostic pop
+}
+
 @interface CLNLaunchController ()
 @property (nonatomic, readwrite) BOOL isFinished;
 @end
@@ -94,6 +127,8 @@ typedef struct {
     NSMutableArray<CALayer *> *_dustLayers;
     BOOL _loadingAtmosphereStarted;
     CAGradientLayer *_exitBloomLayer;     // R41：启动瞬间从按钮扩散的柔光
+    BOOL _floatingBallHiddenByLaunch;     // R49：启动页隐藏悬浮球标记，退场时只恢复自己隐藏过的
+    BOOL _floatingBallWasVisible;         // R49：隐藏前它是否可见（尊重用户 fb_hidden=YES，不误恢复）
 }
 
 #pragma mark - 生命周期
@@ -130,6 +165,11 @@ typedef struct {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    if (!_floatingBallHiddenByLaunch) {
+        if (CLNFloatingBallIsVisible()) { _floatingBallWasVisible = YES; }
+        CLNSetFloatingBallHidden(YES);
+        _floatingBallHiddenByLaunch = YES;
+    }
     [self beginPhaseClock];
 }
 
@@ -152,6 +192,21 @@ typedef struct {
 
     [self startLoadingBreath];
     [self startLoadingAtmosphere];
+
+    // R49：悬浮球在启动页后的 0.5s 才会被启动器 show，单次 viewWillAppear 隐藏会被它重新盖上来；
+    // 启动页存续期间补几次幂等隐藏（退场后 token 作废，不会误隐藏回到游戏后的球）。
+    NSInteger hideToken = _teardownToken;
+    __weak typeof(self) hideWeak = self;
+    for (NSNumber *d in @[@0.6, @1.4, @2.6]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong typeof(hideWeak) self2 = hideWeak;
+            if (!self2 || hideToken != self2->_teardownToken || self2->_phase == CLNPhaseFinished) { return; }
+            if (CLNFloatingBallIsVisible()) { self2->_floatingBallWasVisible = YES; }
+            if (!self2->_floatingBallHiddenByLaunch) { self2->_floatingBallHiddenByLaunch = YES; }
+            CLNSetFloatingBallHidden(YES);
+        });
+    }
 }
 
 /// 阶段 1 字标组装：0.60s 先铺一条 1px 细线（宽 0→字标宽，easeOutQuint 420ms），
@@ -868,6 +923,9 @@ typedef struct {
     [self refreshDiag];
     [self startDropProbe];
 
+    // R49：把加载页的失焦底图交给视频层做全屏模糊底兜底；随后淡出外层 backdrop，
+    // 视频页由 CLNVideoView 内部“同播放器全屏模糊底 + 居中清晰前景”接管，4:3 屏不再出现黑边。
+    if (_backdropView.image) { _videoView.backdropImage = _backdropView.image; }
     [_videoView play];
     [self armFallbackTap];
 
@@ -1334,6 +1392,13 @@ typedef struct {
     [_haloLayer removeAnimationForKey:@"breathing"];
     [self stopLoadingBreath];
     [_videoView stop];
+    if (_floatingBallHiddenByLaunch) {
+        _floatingBallHiddenByLaunch = NO;
+        if (_floatingBallWasVisible) {
+            _floatingBallWasVisible = NO;
+            CLNSetFloatingBallHidden(NO);
+        }
+    }
     [self refreshDiag];
 }
 

@@ -18,6 +18,11 @@
 @implementation CLNVideoView {
     AVQueuePlayer *_player;
     AVPlayerLayer *_playerLayer;
+    AVPlayerLayer *_backdropLayer;        // R49：同播放器第二层，AspectFill 铺满全屏做模糊底
+    UIImageView *_backdropImageView;      // 首帧/占位兜底（双保险：第二层不渲染也不黑边）
+    UIVisualEffectView *_backdropBlurView;
+    UIView *_backdropDimView;
+    BOOL _backdropObserved;
     CGSize _videoSize;
 }
 
@@ -32,6 +37,37 @@
         _player.automaticallyWaitsToMinimizeStalling = NO;
         _player.actionAtItemEnd = AVPlayerActionAtItemEndNone;
 
+        // R49：全屏模糊底（16:9 视频在 4:3 iPad 上 aspect-fit 后上下留边 → 用同帧画面放大铺满 + 高斯模糊填底，
+        // 不再露出黑边；前景仍是完整居中、不裁切的清晰画面）。
+        _backdropImageView = [[UIImageView alloc] initWithFrame:self.bounds];
+        _backdropImageView.contentMode = UIViewContentModeScaleAspectFill;
+        _backdropImageView.clipsToBounds = YES;
+        _backdropImageView.userInteractionEnabled = NO;
+        _backdropImageView.backgroundColor = UIColor.blackColor;
+        [self addSubview:_backdropImageView];
+
+        _backdropLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
+        _backdropLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+        _backdropLayer.frame = self.bounds;
+        _backdropLayer.opacity = 0.0; // 首帧就绪前先露 poste r/兜底模糊底，避免第二层短暂黑帧盖住底图
+        [self.layer addSublayer:_backdropLayer];
+        [_backdropLayer addObserver:self forKeyPath:@"readyForDisplay" options:NSKeyValueObservingOptionNew context:NULL];
+        _backdropObserved = YES;
+
+        UIBlurEffect *be = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+        _backdropBlurView = [[UIVisualEffectView alloc] initWithEffect:be];
+        _backdropBlurView.frame = self.bounds;
+        _backdropBlurView.userInteractionEnabled = NO;
+        _backdropBlurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:_backdropBlurView];
+
+        _backdropDimView = [[UIView alloc] initWithFrame:self.bounds];
+        _backdropDimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.16];
+        _backdropDimView.userInteractionEnabled = NO;
+        _backdropDimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:_backdropDimView];
+
+        // 前景清晰画面（AspectFit 居中，与底图保持同一播放器时间轴）。
         _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
         // 图层自己的 frame 已经是正确比例，这里直接填满，不再拉伸
         _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
@@ -52,11 +88,17 @@
 - (void)dealloc {
     [_volumeTimer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    if (_backdropObserved) { @try { [_backdropLayer removeObserver:self forKeyPath:@"readyForDisplay"]; } @catch (__unused NSException *e) {} _backdropObserved = NO; }
     if (_observed && _item) { [_item removeObserver:self forKeyPath:@"status"]; }
     // 兜底：dealloc 前再停一次并清空管线，防止解码线程挂在残留 item 上
     [_player pause];
     [_player replaceCurrentItemWithPlayerItem:nil];
     [_player removeAllItems];
+}
+
+- (void)setBackdropImage:(UIImage *)backdropImage {
+    _backdropImage = backdropImage;
+    if (backdropImage) _backdropImageView.image = backdropImage;
 }
 
 - (void)setMuted:(BOOL)muted {
@@ -102,6 +144,8 @@
             self.posterImage = image;
             if (image) {
                 self->_videoSize = image.size;
+                // 首帧作为模糊底兜底（第二 AVPlayerLayer 正常时覆盖在其上；异常时也不会黑边）。
+                self->_backdropImageView.image = image;
                 [self setNeedsLayout];
             }
             // R39：直接用普通 AVPlayerItem 循环（不再走 AVPlayerLooper 方案一），
@@ -265,10 +309,12 @@
         self.posterView.contentMode = UIViewContentModeScaleAspectFit;
         self.posterView.userInteractionEnabled = NO;
         self.posterView.backgroundColor = UIColor.clearColor;
-        [self insertSubview:self.posterView atIndex:0];
+        // R49：静态兜底图必须在模糊底之上，否则会被背景层盖住。
+        [self addSubview:self.posterView];
     }
     self.posterView.frame = self.bounds;
     self.posterView.image = self.posterImage;
+    if (self.posterImage) self->_backdropImageView.image = self.posterImage;
 
     CABasicAnimation *zoom = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
     zoom.fromValue = @1.0;
@@ -292,6 +338,13 @@
                       ofObject:(id)object
                         change:(NSDictionary *)change
                        context:(void *)context {
+    if (object == _backdropLayer && [keyPath isEqualToString:@"readyForDisplay"]) {
+        BOOL ready = [change[NSKeyValueChangeNewKey] boolValue];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_backdropLayer.opacity = ready ? 1.0 : 0.0;
+        });
+        return;
+    }
     if (![keyPath isEqualToString:@"status"]) {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
         return;
@@ -328,6 +381,10 @@
     [super layoutSubviews];
     CGRect bounds = self.bounds;
     CGSize size = _videoSize;
+    _backdropImageView.frame = bounds;
+    _backdropLayer.frame = bounds;
+    _backdropBlurView.frame = bounds;
+    _backdropDimView.frame = bounds;
     if (size.width <= 0 || size.height <= 0) {
         _playerLayer.frame = bounds;
         self.posterView.frame = bounds;

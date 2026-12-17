@@ -56,11 +56,12 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _useSystemGlass = YES;
 #endif
 
-        _wordmarkFontRatio = 0.104;
-        _wordmarkFontMin = 26;
-        _wordmarkFontMax = 120;
-        _wordmarkLeftRatio = 0.034;
-        _wordmarkTopRatio = 0.044;
+        // R49：左上角标改回“精致小标”——旧值按屏高 10.4% 算在 iPad 上是 92pt，视觉像一张大标题贴在黑边上。
+        _wordmarkFontRatio = 0.040;
+        _wordmarkFontMin = 20;
+        _wordmarkFontMax = 46;
+        _wordmarkLeftRatio = 0.030;
+        _wordmarkTopRatio = 0.030;
 
         _capsuleHeightRatio = 0.094;
         _capsuleHeightMin = 44;
@@ -69,8 +70,8 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _capsuleCornerRatio = 0.50;
         _capsuleLeftRatio = 0.042;
         _capsuleBottomRatio = 0.044;
-        _capsuleTitleSize = 13;
-        _capsuleTitleTracking = 2.4;
+        _capsuleTitleSize = 15;
+        _capsuleTitleTracking = 2.2;
         _capsuleHaloEnabled = YES;
 
         _welcomeCenterXRatio = 0.50;
