@@ -1713,7 +1713,7 @@ static void panelAppendGaps(NSMutableString *out, const struct CalenorPanelEvent
             [out appendString:@"  最慢面板事件 Top12：\n"];
             for (int i = 0; i < gAreaTopCount; i++) {
                 struct CalenorAreaTop *e = &gAreaTop[i];
-                [out appendFormat:@"    %d. %8.2fms  %-15s %s\n", i + 1, e->ms, CalenorAreaName(e->area), e->label);
+                [out appendFormat:@"    %d. %8.2fms  %-15s %s\n", i + 1, e->ms, CalenorAreaName(e->area), e->label];
             }
         }
     }
