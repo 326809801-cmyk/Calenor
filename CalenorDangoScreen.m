@@ -2326,12 +2326,21 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
 - (void)suspendForPanelHidden {
     self.panelSuspended = YES;
     self.link.paused = YES;
+    [self.hbTimer invalidate];
+    self.hbTimer = nil;
     [self.inputField resignFirstResponder];
 }
 - (void)resumeForPanelShown {
     if (!self.panelSuspended) return;
     self.panelSuspended = NO;
-    if (!self.hidden) { self.lastFrameTime = 0; [self wake]; }
+    if (!self.hidden) {
+        if (!self.hbTimer) {
+            self.hbTimer = [NSTimer timerWithTimeInterval:0.5 target:self selector:@selector(heartbeat) userInfo:nil repeats:YES];
+            [[NSRunLoop mainRunLoop] addTimer:self.hbTimer forMode:NSRunLoopCommonModes];
+        }
+        self.lastFrameTime = 0;
+        [self wake];
+    }
 }
 // R25 需求2：转场前停机。顺序很重要——先停 displayLink（否则下一帧还会 syncGlass / syncTextLabels），
 // 再隐藏（隐藏本身也会 pause link），最后把两个玻璃宿主清空，避免残留的 UIVisualEffectView

@@ -79,7 +79,6 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 - (void)refreshMediaStatus;
 - (void)pickVideo:(UIButton *)sender;
 - (void)pickAudio:(UIButton *)sender;
-- (void)pickBuiltinVideo:(UIButton *)sender;
 - (void)resetMedia:(UIButton *)sender;
 - (void)presentMediaPickerAudio:(BOOL)audio;
 - (void)hidePickerWindow;
@@ -174,7 +173,6 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     AVAudioPlayer *_customAudioPlayer;
     NSString *_customVideoPath;
     NSString *_customAudioPath;
-    NSArray<UIButton *> *_mediaBuiltinButtons;
     UIWindow *_pickerWindow; // R61：文档选择器专用 key window（启动窗本身 canBecomeKey=NO）
     UIScrollView *_mediaScrollView;
     UIPageControl *_mediaPageControl;
@@ -1925,7 +1923,6 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _mediaCard = nil;
     _mediaThumbCache = nil;
     _mediaStatusLabel = nil;
-    _mediaBuiltinButtons = nil;
     [_mediaPanel removeFromSuperview];
     _mediaPanel = nil;
 }
@@ -2056,16 +2053,6 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     (void)controller;
     _pickingAudio = NO;
     [self hidePickerWindow];
-}
-
-- (void)pickBuiltinVideo:(UIButton *)sender {
-    NSInteger choice = sender.tag;
-    if (choice < 1 || choice > 3) choice = 1;
-    if (_mediaScrollView && _mediaPageW > 0) {
-        [_mediaScrollView setContentOffset:CGPointMake((choice - 1) * _mediaPageW, 0) animated:YES];
-    }
-    if (_mediaPageControl) _mediaPageControl.currentPage = choice - 1;
-    [self selectBuiltinChoice:choice announce:YES];
 }
 
 - (void)resetMedia:(__unused UIButton *)sender {
