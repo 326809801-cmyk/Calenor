@@ -69,6 +69,7 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
 @property (nonatomic, strong) CalenorSnowView *snowView;
 // R27 追加1：面板背后背景轻模糊的静态承载层（静态 UIImageView，非 UIVisualEffectView，零每帧模糊开销）
 @property (nonatomic, strong) UIImageView *backdropBlurView;
+@property (nonatomic, assign) BOOL backdropStaticPanel; // R52：背景模糊开启时面板本体用静态材质（不再实时模糊/不糊面板后面）
 @property (nonatomic, strong) UIView *musicResizeHandle; // R10：iPad 横屏音乐窗右下角缩放手柄
 @property (nonatomic, strong) UIView *musicFloatingBackContainer; // R10：左下角悬浮返回键容器
 @property (nonatomic, strong) UIButton *musicFloatingBackButton;
@@ -92,7 +93,12 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
 @property (nonatomic, assign) NSUInteger backgroundLoadGeneration;
 @property (nonatomic, copy) NSString *backgroundImageSignature;
 @property (nonatomic, copy) NSString *backgroundLoadingSignature;
+- (void)updateBackdropBlurMask;
+- (void)applyBackdropStaticPanel;
 @end
+
+static const NSInteger kCalenorPanelBgTag   = 0x6199;
+static const NSInteger kCalenorPanelBgScrim = 0x619A;
 
 @implementation CalenorMenuPanel
 
@@ -300,6 +306,10 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
     }
     iv.layer.opacity = 1.0; // 最终态一次写死
     [CATransaction commit];
+    // R52：只模糊“面板以外”的留白区域；面板内部挖空，面板本体改静态材质（不再实时模糊，
+    // 也不再把面板后面的画面糊掉）——既符合观感，又省掉整屏实时模糊/原生玻璃的双重 GPU 开销。
+    [self updateBackdropBlurMask];
+    [self applyBackdropStaticPanel];
 
     // [P8] 淡入只用一次 0.2s CABasicAnimation，播完就是最终态（presentation 之外 layer.opacity 已是 1）
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
@@ -319,10 +329,64 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
     [CATransaction begin];
     [CATransaction setDisableActions:YES]; // [P8]
     [iv.layer removeAllAnimations];
+    iv.layer.mask = nil;
     [iv removeFromSuperview];
     iv.image = nil;
     [CATransaction commit];
     _backdropBlurView = nil;
+    if (_backdropStaticPanel) {
+        _backdropStaticPanel = NO;
+        if (_card) [[CalenorTheme shared] applyGlassToPanel:_card]; // 关掉背景模糊后恢复面板玻璃
+    }
+}
+
+// R52：背景模糊只保留“卡片矩形之外”的可见区域（even-odd 挖空卡片）；卡片拖动/缩放/旋转后同步更新。
+- (void)updateBackdropBlurMask {
+    UIImageView *iv = _backdropBlurView;
+    if (!iv || !iv.superview || !_card) return;
+    UIView *container = iv.superview;
+    CGRect cardRect = [_card convertRect:_card.bounds toView:container];
+    CAShapeLayer *mask = (CAShapeLayer *)iv.layer.mask;
+    if (![mask isKindOfClass:[CAShapeLayer class]]) {
+        mask = [CAShapeLayer layer];
+        iv.layer.mask = mask;
+    }
+    UIBezierPath *path = [UIBezierPath bezierPathWithRect:iv.bounds];
+    if (!CGRectIsEmpty(cardRect)) {
+        UIBezierPath *hole = [UIBezierPath bezierPathWithRoundedRect:cardRect
+                                                       cornerRadius:_card.layer.cornerRadius];
+        [path appendPath:hole];
+        path.usesEvenOddFillRule = YES;
+    }
+    mask.frame = iv.bounds;
+    mask.fillRule = kCAFillRuleEvenOdd;
+    mask.path = path.CGPath;
+}
+
+// R52：背景模糊开启时面板本体改用静态材质——自定义背景时清掉玻璃只显示原图（更亮、不模糊）；
+// 普通背景用静态 frost 填充；关闭时恢复玻璃。省掉面板实时模糊，帧率不再砍半。
+- (void)applyBackdropStaticPanel {
+    if (!_card) return;
+    CalenorTheme *theme = [CalenorTheme shared];
+    _backdropStaticPanel = YES;
+    if (theme.customBackgroundActive) {
+        UIVisualEffectView *fx = (UIVisualEffectView *)[_card viewWithTag:0x6101];
+        if (fx) { fx.effect = nil; [fx removeFromSuperview]; }
+        _card.backgroundColor = UIColor.clearColor;
+        UIView *bg = [_card viewWithTag:kCalenorPanelBgTag];
+        if (bg) {
+            bg.hidden = NO;
+            UIView *scrim = [bg viewWithTag:kCalenorPanelBgScrim];
+            if (scrim) {
+                CGFloat raw = [[CalenorConfig shared] floatForKey:@"panel_bg_scrim" default:0.42];
+                raw = MAX(0.0, MIN(0.85, raw));
+                // R52：用户反馈自定义背景偏暗——有效遮罩按 0.55 折算并封顶 0.46（80% 滑杆≈44% 遮罩）。
+                scrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:MIN(0.46, raw * 0.55)];
+            }
+        }
+    } else {
+        [theme applyVeilToPanel:_card material:CalenorThemeMaterialStandard];
+    }
 }
 
 - (void)ensureWindow {
@@ -553,6 +617,7 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
     [[CalenorTheme shared] refreshChromeForPanel:_card]; // 材质层/高光/阴影路径随 frame 刷新
     // r14：frame/圆角变化后重挂一次自定义背景（尺寸与圆角跟随，避免切换音乐模式后图被裁错位置）
     [self applyBackgroundVisual];
+    [self updateBackdropBlurMask]; // R52：卡片位置/尺寸变化后同步挖空区域
     [self stampVisuals]; // r16：同步视觉指纹，避免下次 show 因尺寸变化再白重挂一遍
     [[CalenorConsoleUI shared] relayoutForCard:_card contentTop:[self currentTitleBarHeight]];
     [self applyTitleBarMode];
@@ -800,9 +865,6 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
 // r14 根因修复：旧版自定义背景图用 tag 0x6103，与 CalenorTheme 的「顶部1pt高光」tag 完全相同。
 // 关毛玻璃时 Theme 执行 [panel viewWithTag:0x6103 removeFromSuperview]，命中的正是背景图 →
 // 背景被顺手删掉，表现为“调完就消失 / 一会儿有一会儿没 / 黑胶有控制台没”。改用独立 tag。
-static const NSInteger kCalenorPanelBgTag   = 0x6199;
-static const NSInteger kCalenorPanelBgScrim = 0x619A;
-
 - (void)applyBackgroundVisual {
     if (!_card) return;
     NSString *bgPath = [[[CalenorConfig shared] configDir] stringByAppendingPathComponent:@"panel_bg.jpg"];
@@ -876,6 +938,8 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         // 遮罩深度可调（panel_bg_scrim，0~0.85，默认 0.42）：越大字越清楚
         CGFloat scrimA = [[CalenorConfig shared] floatForKey:@"panel_bg_scrim" default:0.42];
         scrimA = MAX(0.0, MIN(0.85, scrimA));
+        // R52：有效遮罩折算 0.55 并封顶 0.46，避免 80% 设置把自定义背景压得几乎全黑。
+        scrimA = MIN(0.46, scrimA * 0.55);
         UIView *scrim = [bgImg viewWithTag:kCalenorPanelBgScrim];
         scrim.backgroundColor = [UIColor colorWithWhite:0 alpha:scrimA];
         scrim.frame = bgImg.bounds;

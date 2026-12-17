@@ -297,6 +297,9 @@ typedef NS_ENUM(NSInteger, DgGrab) { // [MAP] MusicScreen.kt:324 enum Grab
 }
 // -35 A25：HUD「音乐面板设置」行入口；路由前置校验+优雅降级（宿主/目标 nil 或承载失败→不跳转、回退 HUD、记日志）
 - (void)openPanelSettings {
+    // R52：Dango 翻译版 SettingsPage 的歌词/音乐控件没有接到真实歌词/面板实现（点了不生效）。
+    // 统一改走已验证可用的 HUD 设置（CalenorLyricSettingsView + 灵动岛行），不再打开那套死控件。
+    if (self.onOpenHudSettings) { self.onOpenHudSettings(); return; }
     DgScreenState *s = [DgScreenState shared];
     if (!s || !self.settings || !self.ui || !self.hostView || !self.hostView.window) {
         NSLog(@"[Calenor][A25] panel-settings route precheck failed (state=%d settings=%d ui=%d host=%d window=%d page=%ld); degrade to HUD",

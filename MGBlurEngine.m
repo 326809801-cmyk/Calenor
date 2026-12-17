@@ -51,9 +51,9 @@ static const double kMinAngularSpeed = 0.05;
 static const double kAttackRate = 26.0;
 static const double kReleaseRate = 9.0;
 // 合成上限：背景模糊最高 0.55 / 聚焦最高 0.60；拖影纹理最高 0.48。均非实色蒙版，不压白。
-static const double kMotionMaxBlurAlpha = 0.55;
-static const double kFocusMaxBlurAlpha = 0.60;
-static const double kMotionMaxStreakAlpha = 0.48;
+static const double kMotionMaxBlurAlpha = 0.92;   // R52：真模糊（深色系高斯），不再用低 alpha 叠加出“白雾”
+static const double kFocusMaxBlurAlpha = 0.90;
+static const double kMotionMaxStreakAlpha = 0.0;  // R52：白色拖影层已移除（它才是白雾/假动态模糊的来源）
 // 低于该 alpha 认为完全静止，overlay/窗口直接隐藏。
 static const double kOverlayEpsilon = 0.008;
 // 静止多久后把 display link 降到 kIdleFPS（仍保留相机采样用于检测转动起手）。
@@ -618,10 +618,10 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
         focusBlurAlpha = fi * kFocusMaxBlurAlpha;
     }
     double blurAlpha = motionBlurAlpha > focusBlurAlpha ? motionBlurAlpha : focusBlurAlpha;
-    double streakAlpha = _publishedIntensity * kMotionMaxStreakAlpha;
-    if (streakAlpha > kMotionMaxStreakAlpha) streakAlpha = kMotionMaxStreakAlpha;
     if (!isfinite(motionAngle)) motionAngle = 0.0;
-    BOOL wantOverlay = active && (blurAlpha >= kOverlayEpsilon || streakAlpha >= kOverlayEpsilon);
+    (void)motionAngle;
+    (void)kMotionMaxStreakAlpha;
+    BOOL wantOverlay = active && (blurAlpha >= kOverlayEpsilon);
 
     BOOL overlayShown = NO;
     BOOL overlayReady = NO;
@@ -632,7 +632,6 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
             if (wantOverlay) {
                 [self updateFocusMaskForView:_overlayView settings:settings];
                 [self applyOverlayBlurAlpha:blurAlpha];
-                [self applyOverlayStreaksAlpha:streakAlpha angle:motionAngle];
                 if (_overlayHidden) {
                     _overlayView.hidden = NO;
                     _overlayHidden = NO;
@@ -884,8 +883,6 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     rootView.userInteractionEnabled = NO;
     rootView.frame = window.bounds;
 
-    [self ensureStreakImageIfNeeded];
-
     UIView *overlay = [[UIView alloc] initWithFrame:rootView.bounds];
     overlay.userInteractionEnabled = NO;
     overlay.backgroundColor = UIColor.clearColor;
@@ -894,7 +891,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     overlay.hidden = YES;
 
-    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular]];
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
     blur.frame = overlay.bounds;
     blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     blur.userInteractionEnabled = NO;
@@ -902,18 +899,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     blur.hidden = YES;
     [overlay addSubview:blur];
 
-    CALayer *streakLayer = [CALayer layer];
-    streakLayer.contents = (__bridge id)_streakImage.CGImage;
-    streakLayer.contentsGravity = kCAGravityResize;
-    streakLayer.magnificationFilter = kCAFilterLinear;
-    streakLayer.minificationFilter = kCAFilterLinear;
-    streakLayer.opacity = 0.0f;
-    streakLayer.hidden = YES;
-    streakLayer.actions = @{
-        @"opacity": [NSNull null], @"transform": [NSNull null], @"hidden": [NSNull null],
-        @"bounds": [NSNull null], @"position": [NSNull null], @"contents": [NSNull null]
-    };
-    [overlay.layer addSublayer:streakLayer];
+    CALayer *streakLayer = nil; // R52：不再使用白色拖影层（避免白雾与假动态模糊）
 
     CAGradientLayer *mask = [CAGradientLayer layer];
     mask.type = kCAGradientLayerRadial;
@@ -1036,18 +1022,16 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 // 蒙版层为覆盖全屏的正方形（边长=对角线），梯度半径恒为对角线一半，保证圆形清晰区。
 - (void)updateFocusMaskForView:(UIView *)overlay settings:(MGSettings *)settings {
     if (!_focusMaskLayer || !overlay) return;
-    if (!settings.focusEnabled) {
-        if (_maskApplied) {
-            overlay.layer.mask = nil;
-            _maskApplied = NO;
-        }
-        return;
-    }
     CGFloat w = _layoutSize.width, h = _layoutSize.height;
     CGFloat diag = hypot(w, h);
     if (!isfinite(diag) || diag < 1.0) diag = 1.0;
-    double radius = fmax(0.01, fmin(0.60, settings.focusRadius));
-    double feather = fmax(0.01, fmin(0.30, settings.focusFeather));
+    // R52：聚焦清晰区始终生效——开启“聚焦”用用户半径/过渡；未开启也给一个温和中心清晰区（38%/16%），
+    // 避免整屏 HUD/画面一起糊成一层白雾；中心透明=保持清晰，外围不透明=显示模糊。
+    double radius = 0.38, feather = 0.16;
+    if (settings.focusEnabled) {
+        radius = fmax(0.01, fmin(0.60, settings.focusRadius));
+        feather = fmax(0.01, fmin(0.30, settings.focusFeather));
+    }
     // 清晰半径(px) = radius * 半屏高(h/2)；蒙版梯度半径(px) = diag/2 → 归一位置 = radius*h/diag。
     double rN = radius * (double)h / (double)diag;
     double fN = feather * (double)h / (double)diag;

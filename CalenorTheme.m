@@ -515,7 +515,9 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
 - (BOOL)useNativeLiquidGlassForMaterial:(CalenorThemeMaterial)material {
     if (!self.liquidGlassEnabled) return NO;
     if (material == CalenorThemeMaterialSettingsBlock) return NO;
-    return [[CalenorConfig shared] boolForKey:kCalenorGlassNativeKey default:YES];
+    // R52：用户实测 UIGlassEffect 实时折射会把帧率砍半；默认回到同成本 UIBlurEffect + 静态液态高光，
+    // 需要原生折射时才显式 ui_glass_native=YES（或后续只给启动页/字标等静态小面积用原生）。
+    return [[CalenorConfig shared] boolForKey:kCalenorGlassNativeKey default:NO];
 }
 
 - (UIVisualEffect *)backgroundGlassEffectForMaterial:(CalenorThemeMaterial)material {
