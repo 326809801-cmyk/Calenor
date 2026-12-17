@@ -20,11 +20,11 @@
 // 真正执行安装（幂等；FHGameHookInstall 内部会自检是否已装）
 static void FHBootInstall(void) {
     FHLoadSettings();
-    FHLogReset(@"=== Calenor-FH v6-R31-FH-QC（R30 UI + 鱼钩 + 快捷发言 三合一；F0 宽相盒放大 + sret 透传 + BlockSource 类守卫）===\n"
-               @"判定正主=窄相垫 d9–d12（.5844–.586C 装载 / .5AD8·.5AE0·.5AF0·.5AF8 唯一四处消费）\n"
-               @"窄相垫：候选实体 vtable+0x158 thunk，仅返回地址==.5914（判定站点）才改写 d9–d12，其余纯尾调用原函数\n"
-               @"鱼钩：F0 宽相盒 ±1.0 按 (1+R) 放大（R 上限 10.0）；hook 透传 x8(sret)；类守卫只认 BlockSource\n"
-               @"R=0 = 一字不写 = 与原版逐位一致；不写实体字段、不碰 __TEXT\n");
+    FHLogReset(@"=== Calenor-FH v6-R47-FH-QC（真实位置/速度追踪吸附 + 碰撞箱增强有效化）===\n"
+               @"碰撞箱：F0 BlockSource+0xF0 宽相查询盒 + 窄相 d9–d12 分轴垫（W→X/Z、H→Y，两处 thunk 同值；仅本地寄存器，不写实体字段）\n"
+               @"追踪吸附：真实位置 P=*(hook+0x288) 的 P+0 与速度 P+0x18；每 tick ≤1.5 格、停 0.35 格、8 格内、写后读回/回滚/熔断\n"
+               @"纠正旧锚点：+0x6F4/6F8/6FC 是调参字段不是位置；+0x71C 是计时器不是飞行态；FishingHook 谓词槽在 +0x2E0 不是 +0xD60\n"
+               @"类身份守卫：FishingHook vtable/typeinfo + BlockSource vtable 双重校验；锚点不符一律跳过不写，不碰 __TEXT\n");
     FHLog(@"Documents 日志已就绪：%@", FHLogPath() ?: @"(取不到 Documents)");
     FHGameHookInstall();
 }

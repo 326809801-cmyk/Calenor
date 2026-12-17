@@ -17,7 +17,33 @@ static NSString *const kUA = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac 
 @property (nonatomic, strong) dispatch_queue_t workQueue;
 // R32：漫游上下文解析（pid 优先「喜欢的音乐」；seed 取每日推荐首曲，兜底歌单首曲），privateRoam 与 RoamQueue 共用。
 - (void)resolveRoamContext:(void (^)(long long pid, long long seed, NSArray *dailySongs, NSError *error))completion;
+// R47：漫游上下文短缓存（同账号 180s 内复用 pid/seed/每日推荐，避免每次切模式/探测都重复两次请求）。
+@property (nonatomic, assign) long long roamCacheUid;
+@property (nonatomic, assign) long long roamCachePid;
+@property (nonatomic, assign) long long roamCacheSeed;
+@property (nonatomic, copy, nullable) NSArray *roamCacheDaily;
+@property (nonatomic, assign) CFAbsoluteTime roamCacheAt;
 @end
+
+// R47：把 /playmode/intelligence/list 的多种响应结构拍平成 songInfo 数组。
+// 兼容 data 为数组 / data.list / 顶层 list；条目可能包一层 {songInfo:{...}}。仅保留字典元素。
+static NSArray *CalenorRoamFlattenIntelligence(id result) {
+    id d = [result isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)result)[@"data"] : nil;
+    id list = [d isKindOfClass:[NSArray class]] ? d
+             : ([d isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)d)[@"list"] : nil);
+    if (![list isKindOfClass:[NSArray class]] && [result isKindOfClass:[NSDictionary class]]) {
+        list = ((NSDictionary *)result)[@"list"];
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    if ([list isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)list) {
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            id si = ((NSDictionary *)item)[@"songInfo"];
+            [out addObject:[si isKindOfClass:[NSDictionary class]] ? si : item];
+        }
+    }
+    return [out copy];
+}
 
 // 闪退加固（R10 审计头号假设路径）：服务端数组可能混入 NSNull/非字典元素，
 // 消费端直接 pl[@"key"] 会触发 unrecognized selector 崩溃。只保留字典元素；合法数据行为不变。
@@ -217,11 +243,19 @@ static NSString *sRoamProbePath = nil;
 
 - (void)postWeapi:(NSString *)path params:(NSDictionary *)params needLogin:(BOOL)needLogin
        completion:(CalenorNemApiCompletion)completion {
-    [self postWeapi:path params:params needLogin:needLogin retried:NO completion:completion];
+    [self postWeapi:path params:params needLogin:needLogin dedupeBypass:NO retried:NO completion:completion];
+}
+
+// R47：漫游链路专用入口 —— 绕过全局「同参数在飞」去重（dedupeBypass:YES）。
+// 原因：切模式时旧会话请求可能仍在飞，新会话用同一 pid/seed 参数重发会被误判 InFlight 而失败；
+// 漫游的重复请求已由 launch 代际/同模式合并 + RoamQueue pending/retryScheduled + 上下文缓存控制。
+- (void)postWeapi:(NSString *)path params:(NSDictionary *)params needLogin:(BOOL)needLogin
+     dedupeBypass:(BOOL)bypass completion:(CalenorNemApiCompletion)completion {
+    [self postWeapi:path params:params needLogin:needLogin dedupeBypass:bypass retried:NO completion:completion];
 }
 
 - (void)postWeapi:(NSString *)path params:(NSDictionary *)params needLogin:(BOOL)needLogin
-          retried:(BOOL)retried completion:(CalenorNemApiCompletion)completion {
+     dedupeBypass:(BOOL)bypass retried:(BOOL)retried completion:(CalenorNemApiCompletion)completion {
     if (![[self class] cryptoSelfTestPassed]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             completion(nil, CalenorXErr(CalenorNemApiErrorCryptoUnavailable, @"签名模块自检未通过"));
@@ -247,23 +281,26 @@ static NSString *sRoamProbePath = nil;
     }
     NSMutableDictionary *p = [NSMutableDictionary dictionaryWithDictionary:params];
     if (p[@"csrf_token"] == nil) p[@"csrf_token"] = csrf;
-    NSString *dedupKey = [NSString stringWithFormat:@"%@|%@", path, [@(p.hash) stringValue]];
-    __block BOOL dup = NO;
-    dispatch_sync(self.workQueue, ^{
-        if ([self.inflight containsObject:dedupKey]) dup = YES; // 已在飞：丢弃本次（去抖）
-        else [self.inflight addObject:dedupKey];
-    });
-    if (dup) {
-        // R27 J3：这里原来是 `if (dup) return;` —— 在飞去重丢弃重复请求时**永不回调 completion**。
-        // 后果：调用方的互斥锁（CalenorDangoData.m 的 adding / liking）永久停在 YES，
-        // 之后每一次收藏/点赞都在入口处被 `if (self.adding) { completion(NO); return; }` 挡住，
-        // 表现就是「收藏歌单也收藏不了，说收藏失败」且不会自愈（必须重启插件）。
-        // 修法：丢弃重复请求时必须回调一个明确的错误，让调用方能释放锁。
-        CalenorNemFailNote(path, 0, -3, nil); // 取证：在飞去重丢弃
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(nil, CalenorXErr(CalenorNemApiErrorInFlight, @"同一请求正在处理中"));
+    NSString *dedupKey = nil;
+    if (!bypass) {
+        dedupKey = [NSString stringWithFormat:@"%@|%@", path, [@(p.hash) stringValue]];
+        __block BOOL dup = NO;
+        dispatch_sync(self.workQueue, ^{
+            if ([self.inflight containsObject:dedupKey]) dup = YES; // 已在飞：丢弃本次（去抖）
+            else [self.inflight addObject:dedupKey];
         });
-        return;
+        if (dup) {
+            // R27 J3：这里原来是 `if (dup) return;` —— 在飞去重丢弃重复请求时**永不回调 completion**。
+            // 后果：调用方的互斥锁（CalenorDangoData.m 的 adding / liking）永久停在 YES，
+            // 之后每一次收藏/点赞都在入口处被 `if (self.adding) { completion(NO); return; }` 挡住，
+            // 表现就是「收藏歌单也收藏不了，说收藏失败」且不会自愈（必须重启插件）。
+            // 修法：丢弃重复请求时必须回调一个明确的错误，让调用方能释放锁。
+            CalenorNemFailNote(path, 0, -3, nil); // 取证：在飞去重丢弃
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(nil, CalenorXErr(CalenorNemApiErrorInFlight, @"同一请求正在处理中"));
+            });
+            return;
+        }
     }
 
     NSDictionary *enc = [CalenorNemCrypto weapiEncrypt:p];
@@ -295,7 +332,7 @@ static NSString *sRoamProbePath = nil;
             if (!retried) { // 指数退避重试一次（0.5s），仍失败才报错
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                                dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                    [self postWeapi:path params:p needLogin:needLogin retried:YES completion:completion];
+                    [self postWeapi:path params:p needLogin:needLogin dedupeBypass:bypass retried:YES completion:completion];
                 });
                 return;
             }
@@ -507,7 +544,7 @@ static NSString *sRoamProbePath = nil;
     if (uid <= 0) { completion(nil, CalenorXErr(CalenorNemApiErrorNotLoggedIn, @"请先登录网易云账号")); return; }
     [self postWeapi:@"/user/playlist"
              params:@{@"uid": @(uid), @"limit": @30, @"offset": @0, @"includeVideo": @YES}
-          needLogin:YES completion:^(id result, NSError *error) {
+          needLogin:YES dedupeBypass:YES completion:^(id result, NSError *error) {
         if (error) { completion(nil, error); return; }
         completion(CalenorNemDictArray([result isKindOfClass:[NSDictionary class]] ? result[@"playlist"] : nil), nil);
     }];
@@ -685,12 +722,24 @@ static NSString *sRoamProbePath = nil;
 // R32：漫游上下文解析（privateRoam / RoamQueue 共用）。
 // ① /user/playlist 取 owned 歌单做 playlistId（优先「我喜欢的音乐」）
 // ② /v3/discovery/recommend/songs 取每日推荐首曲做种子（取不到→用①歌单首曲兜底）
+// R47：同账号 180s 内复用上次结果（pid/seed/每日推荐），切模式、探测不再重复打①②；
+// 登录态/账号变化即失效；失败不缓存。回调统一回主线程。
 - (void)resolveRoamContext:(void (^)(long long pid, long long seed, NSArray *dailySongs, NSError *error))completion {
+    long long uid = [CalenorMusicAuth shared].accountId;
+    if (uid > 0 && self.roamCacheUid == uid && self.roamCachePid > 0 &&
+        CFAbsoluteTimeGetCurrent() - self.roamCacheAt < 180.0 &&
+        (self.roamCacheSeed > 0 || self.roamCacheDaily.count > 0)) {
+        long long cpid = self.roamCachePid;
+        long long cseed = self.roamCacheSeed;
+        NSArray *cdaily = self.roamCacheDaily ?: @[];
+        completion(cpid, cseed, cdaily, nil);
+        return;
+    }
     CalenorNemApi *api = self;
     [self postWeapi:@"/user/playlist"
-             params:@{@"uid": @([CalenorMusicAuth shared].accountId), @"limit": @50,
+             params:@{@"uid": @(uid), @"limit": @50,
                       @"offset": @0, @"includeVideo": @NO}
-          needLogin:YES completion:^(id pl, NSError *ple) {
+          needLogin:YES dedupeBypass:YES completion:^(id pl, NSError *ple) {
         if (ple) { CalenorNemTraceStep(@"roam/① user/playlist 失败", ple.localizedDescription); completion(0, 0, @[], ple); return; }
         NSArray *pls = [pl isKindOfClass:[NSDictionary class]] ? CalenorNemDictArray(pl[@"playlist"]) : @[];
         long long pid = 0;
@@ -703,11 +752,10 @@ static NSString *sRoamProbePath = nil;
             }
         }
         if (pid <= 0) {
-            long long myUid = [CalenorMusicAuth shared].accountId;
             for (NSDictionary *one in pls) {
                 if (![one[@"id"] respondsToSelector:@selector(longLongValue)]) continue;
                 id own = one[@"userId"];
-                if (![own respondsToSelector:@selector(longLongValue)] || [own longLongValue] == myUid) {
+                if (![own respondsToSelector:@selector(longLongValue)] || [own longLongValue] == uid) {
                     pid = [one[@"id"] longLongValue];
                     break;
                 }
@@ -716,24 +764,34 @@ static NSString *sRoamProbePath = nil;
         if (pid <= 0) {
             CalenorNemTraceStep(@"roam/① 无可用歌单",
                                 [NSString stringWithFormat:@"uid=%lld playlists=%lu",
-                                 [CalenorMusicAuth shared].accountId, (unsigned long)pls.count]);
+                                 uid, (unsigned long)pls.count]);
             completion(0, 0, @[], CalenorXErr(CalenorNemApiErrorProtocol, @"漫游需要歌单信息（账号下没有可用歌单）"));
             return;
         }
-        [api postWeapi:@"/v3/discovery/recommend/songs" params:@{} needLogin:YES completion:^(id result, NSError *error) {
+        [api postWeapi:@"/v3/discovery/recommend/songs" params:@{} needLogin:YES dedupeBypass:YES completion:^(id result, NSError *error) {
             id data = [result isKindOfClass:[NSDictionary class]] ? result[@"data"] : nil;
             NSArray *songs = [data isKindOfClass:[NSDictionary class]] ? CalenorNemDictArray(data[@"dailySongs"]) : @[];
             id first = songs.count ? songs.firstObject : nil;
-            __block long long seed = ([first isKindOfClass:[NSDictionary class]] && [first[@"id"] respondsToSelector:@selector(longLongValue)])
+            long long seed = ([first isKindOfClass:[NSDictionary class]] && [first[@"id"] respondsToSelector:@selector(longLongValue)])
                             ? [first[@"id"] longLongValue] : 0;
-            if (seed > 0) { completion(pid, seed, songs, nil); return; }
+            if (seed > 0) {
+                api.roamCacheUid = uid; api.roamCachePid = pid; api.roamCacheSeed = seed;
+                api.roamCacheDaily = songs; api.roamCacheAt = CFAbsoluteTimeGetCurrent();
+                completion(pid, seed, songs, nil);
+                return;
+            }
             CalenorNemTraceStep(@"roam/② 每日推荐无种子→歌单首曲", error.localizedDescription);
             [api playlistDetail:pid completion:^(id pl2, NSError *e4) {
                 NSArray *tr = [pl2 isKindOfClass:[NSDictionary class]] ? CalenorNemDictArray(pl2[@"tracks"]) : @[];
                 id f2 = tr.count ? tr.firstObject : nil;
-                seed = ([f2 isKindOfClass:[NSDictionary class]] && [f2[@"id"] respondsToSelector:@selector(longLongValue)])
+                long long seed2 = ([f2 isKindOfClass:[NSDictionary class]] && [f2[@"id"] respondsToSelector:@selector(longLongValue)])
                      ? [f2[@"id"] longLongValue] : 0;
-                if (seed > 0) { completion(pid, seed, songs, nil); return; }
+                if (seed2 > 0) {
+                    api.roamCacheUid = uid; api.roamCachePid = pid; api.roamCacheSeed = seed2;
+                    api.roamCacheDaily = songs; api.roamCacheAt = CFAbsoluteTimeGetCurrent();
+                    completion(pid, seed2, songs, nil);
+                    return;
+                }
                 CalenorNemTraceStep(@"roam/② 歌单首曲也无", e4.localizedDescription);
                 completion(pid, 0, songs, CalenorXErr(CalenorNemApiErrorProtocol, @"漫游暂无可播曲目：稍后重试或换模式"));
             }];
@@ -757,7 +815,7 @@ static NSString *sRoamProbePath = nil;
     queueFallback = ^{
         if (daily.count > 0) { completion(daily, nil); return; }
         if (pid <= 0) { completion(nil, CalenorXErr(CalenorNemApiErrorProtocol, @"漫游需要歌单信息（请先登录并确保账号有歌单）")); return; }
-        [api playlistAllTracks:pid completion:^(id tracks, NSError *e3) {
+        [api playlistAllTracks:pid referenceTotal:100 completion:^(id tracks, NSError *e3) {
             NSArray *arr = [tracks isKindOfClass:[NSArray class]] ? tracks : @[];
             if (arr.count == 0) {
                 CalenorNemTraceStep(@"roam/兜底 歌单也为空", e3.localizedDescription);
@@ -769,25 +827,14 @@ static NSString *sRoamProbePath = nil;
     };
 
     askIntelligence = ^(long long seedId) {
-        CalenorNemTraceStep(@"roam/③ intelligence/list", [NSString stringWithFormat:@"seed=%lld pid=%lld", seedId, pid]);
         [api postWeapi:@"/playmode/intelligence/list"
                 params:@{@"songId": @(seedId), @"type": @"fromPlayOne",
                          @"playlistId": @(pid), @"startMusicId": @(seedId), @"count": @100}
-             needLogin:YES completion:^(id r2, NSError *e2) {
+             needLogin:YES dedupeBypass:YES completion:^(id r2, NSError *e2) {
             if (e2) { CalenorNemTraceStep(@"roam/③ 失败→兜底", e2.localizedDescription); queueFallback(); return; }
-            id d2 = [r2 isKindOfClass:[NSDictionary class]] ? r2[@"data"] : nil;
-            id list = [d2 isKindOfClass:[NSArray class]] ? d2
-                     : ([d2 isKindOfClass:[NSDictionary class]] ? d2[@"list"] : nil);
-            NSMutableArray *out = [NSMutableArray array];
-            if ([list isKindOfClass:[NSArray class]]) {
-                for (id item in (NSArray *)list) {
-                    if (![item isKindOfClass:[NSDictionary class]]) continue;
-                    id si = item[@"songInfo"]; // 漫游条目可能包一层 {songInfo: {...}}，拍平成 song 结构
-                    [out addObject:[si isKindOfClass:[NSDictionary class]] ? si : item];
-                }
-            }
+            NSArray *out = CalenorRoamFlattenIntelligence(r2);
             if (out.count == 0) { CalenorNemTraceStep(@"roam/③ 空列表→兜底", nil); queueFallback(); return; }
-            completion([out copy], nil);
+            completion(out, nil);
         }];
     };
 
@@ -799,68 +846,101 @@ static NSString *sRoamProbePath = nil;
     }];
 }
 
-// R32 持续供曲批次：智能漫游列表（count=100），客户端按 exclude 过滤；失败/空走每日推荐→歌单前 100 首兜底。
+// R47 持续供曲批次：智能漫游列表（count=100），songId=游标（当前/队尾曲目）、startMusicId=起始种子。
+// 客户端按 exclude 过滤且批内去重；主接口失败/空/过滤后无新曲时，按 已缓存每日推荐 → 每日推荐 → 歌单前 100 首 兜底。
+// 仅异常/兜底路径写 TraceStep（正常批次零落盘）。
 - (void)roamBatchWithSeedPlaylistId:(long long)pid seedSongId:(long long)seed
                      excludeSongIds:(nullable NSSet<NSNumber *> *)exclude
                          completion:(CalenorNemApiCompletion)completion {
+    [self roamBatchWithPlaylistId:pid cursorSongId:seed startSongId:seed fallbackSongs:nil
+                   excludeSongIds:exclude completion:completion];
+}
+
+- (void)roamBatchWithPlaylistId:(long long)pid
+                   cursorSongId:(long long)cursor
+                    startSongId:(long long)start
+                  fallbackSongs:(nullable NSArray *)fallbackSongs
+                 excludeSongIds:(nullable NSSet<NSNumber *> *)exclude
+                     completion:(CalenorNemApiCompletion)completion {
     CalenorNemApi *api = self;
     NSSet<NSNumber *> *ex = exclude ?: [NSSet set];
+    NSArray *cachedDaily = CalenorNemDictArray(fallbackSongs);
 
-    // 客户端去重过滤（接口无 exclude 参数）
-    void (^emitFiltered)(NSArray *) = ^(NSArray *raw) {
+    // 过滤：排除已播/已在队列，批内按 id 去重（接口无 exclude 参数）。
+    NSArray *(^freshOnly)(NSArray *) = ^NSArray *(NSArray *raw) {
         NSMutableArray *out = [NSMutableArray array];
+        NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
         for (id item in raw) {
             if (![item isKindOfClass:[NSDictionary class]]) continue;
             id sid = item[@"id"];
             if (![sid respondsToSelector:@selector(longLongValue)]) continue;
-            if ([ex containsObject:@([sid longLongValue])]) continue;
+            NSNumber *key = @([sid longLongValue]);
+            if ([ex containsObject:key] || [seen containsObject:key]) continue;
+            [seen addObject:key];
             [out addObject:item];
         }
-        completion([out copy], nil);
+        return [out copy];
     };
-    void (^fallbackPlaylist)(void) = ^{
-        if (pid <= 0) { completion(nil, CalenorXErr(CalenorNemApiErrorProtocol, @"漫游需要歌单信息（请先登录并确保账号有歌单）")); return; }
-        [api playlistAllTracks:pid completion:^(id all, NSError *e3) {
+
+    __block void (^fallbackPlaylist)(void) = nil;
+    __block void (^useDaily)(NSArray *) = nil;
+    __block void (^fallbackDaily)(void) = nil;
+
+    fallbackPlaylist = ^{
+        if (pid <= 0) {
+            completion(nil, CalenorXErr(CalenorNemApiErrorProtocol, @"漫游需要歌单信息（请先登录并确保账号有歌单）"));
+            return;
+        }
+        // 只需 100 首新曲：按已排除数量推导翻页上限，避免把几千首歌单整份翻完（API 优化）。
+        NSInteger want = MAX((NSInteger)100, MIN((NSInteger)3000, (NSInteger)ex.count + 100));
+        [api playlistAllTracks:pid referenceTotal:want completion:^(id all, NSError *e3) {
             NSArray *arr = [all isKindOfClass:[NSArray class]] ? all : @[];
             if (arr.count == 0) {
                 CalenorNemTraceStep(@"roam/batch 歌单兜底也为空", e3.localizedDescription);
                 completion(nil, CalenorXErr(CalenorNemApiErrorProtocol, @"漫游暂无可播曲目：稍后重试或换模式"));
                 return;
             }
-            emitFiltered(arr.count > 100 ? [arr subarrayWithRange:NSMakeRange(0, 100)] : arr);
+            NSArray *fresh = freshOnly(arr);
+            if (fresh.count > 100) fresh = [fresh subarrayWithRange:NSMakeRange(0, 100)];
+            completion(fresh, nil);
         }];
     };
-    void (^fallbackDaily)(void) = ^{
-        [api postWeapi:@"/v3/discovery/recommend/songs" params:@{} needLogin:YES completion:^(id r, NSError *e) {
+    useDaily = ^(NSArray *songs) {
+        if (songs.count > 0) {
+            NSArray *fresh = freshOnly(songs);
+            if (fresh.count > 0) { completion(fresh, nil); return; }
+        }
+        fallbackPlaylist();
+    };
+    fallbackDaily = ^{
+        // R47：RoamQueue 已通过 resolveRoamContext 取回每日推荐，直接复用，省一次网络请求。
+        if (cachedDaily.count > 0) { useDaily(cachedDaily); return; }
+        [api postWeapi:@"/v3/discovery/recommend/songs" params:@{} needLogin:YES dedupeBypass:YES completion:^(id r, NSError *e) {
             if (e) { CalenorNemTraceStep(@"roam/batch 每日推荐失败", e.localizedDescription); fallbackPlaylist(); return; }
             id data = [r isKindOfClass:[NSDictionary class]] ? r[@"data"] : nil;
             NSArray *songs = [data isKindOfClass:[NSDictionary class]] ? CalenorNemDictArray(data[@"dailySongs"]) : @[];
-            if (songs.count > 0) { emitFiltered(songs); return; }
-            CalenorNemTraceStep(@"roam/batch 每日推荐为空", nil);
-            fallbackPlaylist();
+            if (songs.count == 0) {
+                CalenorNemTraceStep(@"roam/batch 每日推荐为空", nil);
+                fallbackPlaylist();
+                return;
+            }
+            useDaily(songs);
         }];
     };
 
-    if (seed > 0 && pid > 0) {
-        CalenorNemTraceStep(@"roam/batch intelligence/list", [NSString stringWithFormat:@"seed=%lld pid=%lld", seed, pid]);
+    long long songIdParam = cursor > 0 ? cursor : start;
+    long long startParam = start > 0 ? start : songIdParam;
+    if (songIdParam > 0 && pid > 0) {
         [api postWeapi:@"/playmode/intelligence/list"
-                params:@{@"songId": @(seed), @"type": @"fromPlayOne",
-                         @"playlistId": @(pid), @"startMusicId": @(seed), @"count": @100}
-             needLogin:YES completion:^(id r2, NSError *e2) {
-            if (e2) { CalenorNemTraceStep(@"roam/batch 失败→每日推荐", e2.localizedDescription); fallbackDaily(); return; }
-            id d2 = [r2 isKindOfClass:[NSDictionary class]] ? r2[@"data"] : nil;
-            id list = [d2 isKindOfClass:[NSArray class]] ? d2
-                     : ([d2 isKindOfClass:[NSDictionary class]] ? d2[@"list"] : nil);
-            NSMutableArray *out = [NSMutableArray array];
-            if ([list isKindOfClass:[NSArray class]]) {
-                for (id item in (NSArray *)list) {
-                    if (![item isKindOfClass:[NSDictionary class]]) continue;
-                    id si = item[@"songInfo"];
-                    [out addObject:[si isKindOfClass:[NSDictionary class]] ? si : item];
-                }
-            }
-            if (out.count == 0) { CalenorNemTraceStep(@"roam/batch 空列表→每日推荐", nil); fallbackDaily(); return; }
-            emitFiltered(out);
+                params:@{@"songId": @(songIdParam), @"type": @"fromPlayOne",
+                         @"playlistId": @(pid), @"startMusicId": @(startParam), @"count": @100}
+             needLogin:YES dedupeBypass:YES completion:^(id r2, NSError *e2) {
+            if (e2) { CalenorNemTraceStep(@"roam/batch 失败→兜底", e2.localizedDescription); fallbackDaily(); return; }
+            NSArray *out = CalenorRoamFlattenIntelligence(r2);
+            if (out.count == 0) { CalenorNemTraceStep(@"roam/batch 空列表→兜底", nil); fallbackDaily(); return; }
+            NSArray *fresh = freshOnly(out);
+            if (fresh.count == 0) { CalenorNemTraceStep(@"roam/batch 去重后无新曲→兜底", nil); fallbackDaily(); return; }
+            completion(fresh, nil);
         }];
     } else {
         fallbackDaily();
@@ -911,8 +991,7 @@ static NSString *sRoamProbePath = nil;
 #pragma mark - CalenorRoamQueue（私人漫游持续供曲队列）
 
 static const NSInteger kRoamPrefetchThreshold = 3;  // 剩余 ≤3 首后台预取下一批
-static const NSInteger kRoamFirstBatchSize = 10;      // 首批进队列的曲目数
-static const NSInteger kRoamMaxRetry = 2;             // 单批失败/为空重试次数
+static const NSInteger kRoamMaxRetry = 2;           // 单批失败/为空重试次数
 static const NSTimeInterval kRoamRetryBackoff[] = {0.4, 0.8};
 
 @interface CalenorRoamQueue ()
@@ -923,12 +1002,17 @@ static const NSTimeInterval kRoamRetryBackoff[] = {0.4, 0.8};
 @property (nonatomic, copy, readwrite, nullable) NSString *statusText;
 @property (nonatomic, copy, nullable) NSString *mode;
 @property (nonatomic, assign) long long pid;
-@property (nonatomic, assign) long long seed;
+@property (nonatomic, assign) long long originSeed;    // startMusicId：首次解析出的种子，整段漫游保持不变
+@property (nonatomic, assign) long long cursorSeed;    // songId：当前/已入队最后一首，续批滚动
+@property (nonatomic, assign) NSUInteger sessionToken; // 会话代际：stop/restart 后旧回调与重试定时器全部作废
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *playedIds;  // 已播/已在队列的去重集合
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *queuedIds;
-@property (nonatomic, assign) BOOL pending;       // 一批请求在飞
-@property (nonatomic, assign) BOOL starved;        // 队尾断供，等追加后再 next
+@property (nonatomic, assign) BOOL pending;            // 一批请求在飞
+@property (nonatomic, assign) BOOL retryScheduled;     // 失败退避重试已排期（避免重复排期/重复请求）
+@property (nonatomic, assign) BOOL starved;            // 队尾断供，等追加后再 next
 @property (nonatomic, assign) NSInteger retry;
+@property (nonatomic, assign) BOOL observerRegistered;
+@property (nonatomic, copy) NSArray *dailySongs;       // resolveRoamContext 带回的每日推荐，失败兜底直接复用
 @property (nonatomic, copy, nullable) void (^startCompletion)(BOOL ok);
 @end
 
@@ -941,6 +1025,7 @@ static const NSTimeInterval kRoamRetryBackoff[] = {0.4, 0.8};
         s = [[CalenorRoamQueue alloc] init];
         s.playedIds = [NSMutableSet set];
         s.queuedIds = [NSMutableSet set];
+        s.dailySongs = @[];
     });
     return s;
 }
@@ -948,214 +1033,265 @@ static const NSTimeInterval kRoamRetryBackoff[] = {0.4, 0.8};
 - (void)startWithMode:(NSString *)mode { [self startWithMode:mode completion:nil]; }
 
 - (void)startWithMode:(NSString *)mode completion:(void (^)(BOOL))done {
-    [self stop]; // 清旧会话，避免串台
+    [self stop]; // 清旧会话、递增 token，旧回调/定时器全部作废，避免切模式串台或重置重播
     if (mode.length == 0) { if (done) done(NO); return; }
     self.mode = mode;
     self.startCompletion = done;
     self.active = YES;
-
+    self.retry = 0;
+    NSUInteger token = self.sessionToken; // stop 已递增，此即本次会话令牌
     __weak typeof(self) wself = self;
-    // ① 解析 pid/seed（复用 privateRoam 的上下文逻辑）
+    // ① 解析 pid/seed（复用 privateRoam 的上下文逻辑；R47 带 180s 短缓存，切模式不重复请求）
     [[CalenorNemApi shared] resolveRoamContext:^(long long pid, long long seed, NSArray *dailySongs, NSError *err) {
         __strong typeof(wself) s = wself;
-        if (!s) return;
+        if (!s || !s.active || s.sessionToken != token) return; // 过期/已停/已切模式：丢弃
         if (err || pid <= 0) {
             CalenorNemTraceStep(@"roam/启动 上下文解析失败", err.localizedDescription);
             [s stop];
             return;
         }
         s.pid = pid;
-        s.seed = seed;
-        (void)dailySongs; // 批次接口内部自带每日推荐兜底
-        [s fetchInitialBatch];
+        s.originSeed = seed;
+        s.cursorSeed = seed;
+        s.dailySongs = dailySongs ?: @[];
+        [s fetchInitialBatchWithToken:token];
     }];
 }
 
 - (void)stop {
+    self.sessionToken++; // 作废所有在飞请求与退避重试
     self.active = NO;
     self.pending = NO;
+    self.retryScheduled = NO;
     self.starved = NO;
     self.retry = 0;
     CalenorPlayerEngine *eng = [CalenorPlayerEngine shared];
     eng.queueStarvedHandler = nil;
     eng.loopQueue = YES; // 退出持续漫游，回到默认列表循环
+    if (self.observerRegistered) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                        name:CalenorPlaybackStoreDidChangeNotification object:nil];
+        self.observerRegistered = NO;
+    }
     [self.playedIds removeAllObjects];
     [self.queuedIds removeAllObjects];
     self.pid = 0;
-    self.seed = 0;
+    self.originSeed = 0;
+    self.cursorSeed = 0;
     self.mode = nil;
+    self.dailySongs = @[];
     self.fedCount = 0;
     self.batchCount = 0;
     self.dupSkippedCount = 0;
     self.statusText = nil;
-    [[NSNotificationCenter defaultCenter] removeObserver:self name:CalenorPlaybackStoreDidChangeNotification object:nil];
     void (^done)(BOOL) = self.startCompletion;
     self.startCompletion = nil;
-    if (done) done(NO); // 未完成即停：回调 NO，避免外部互斥锁挂起
+    if (done) done(NO); // 未完成即停：回调 NO，避免外部等待挂起
 }
 
 #pragma mark - 批次取歌
 
-// 首批：playQueue 整体入队（索引归 0）；首批余下曲目只追加，不动当前曲。
-- (void)fetchInitialBatch {
-    if (!self.active) return;
+// 首批：整批（最多 100 首）一次进引擎队列（对齐 R26「一次起播整份漫游列表」）；
+// 后续批只追加、不重置索引、不重播。首批即失败时按退避重试，仍失败才停链。
+- (void)fetchInitialBatchWithToken:(NSUInteger)token {
+    if (!self.active || self.sessionToken != token) return;
     self.pending = YES;
-    self.retry = 0;
     NSSet<NSNumber *> *exclude = [self.playedIds setByAddingObjectsFromSet:self.queuedIds];
     __weak typeof(self) wself = self;
-    [[CalenorNemApi shared] roamBatchWithSeedPlaylistId:self.pid seedSongId:self.seed
-                                         excludeSongIds:exclude
-                                             completion:^(NSArray *tracks, NSError *err) {
+    [[CalenorNemApi shared] roamBatchWithPlaylistId:self.pid
+                                       cursorSongId:self.cursorSeed
+                                        startSongId:self.originSeed
+                                      fallbackSongs:self.dailySongs
+                                     excludeSongIds:exclude
+                                         completion:^(NSArray *tracks, NSError *err) {
         __strong typeof(wself) s = wself;
-        if (!s) return;
+        if (!s || s.sessionToken != token || !s.active) return;
         s.pending = NO;
-        if (!s.active) return;
-        if (err || tracks.count == 0) { [s handleBatchFailure:err initial:YES]; return; }
-        NSArray *fresh = [s dedupeTracks:tracks];
-        if (fresh.count == 0) { [s handleBatchFailure:err initial:YES]; return; }
-
-        NSArray *first = fresh.count > kRoamFirstBatchSize
-            ? [fresh subarrayWithRange:NSMakeRange(0, kRoamFirstBatchSize)] : fresh;
+        NSArray *fresh = [s freshTracksFrom:tracks];
+        if (err || fresh.count == 0) {
+            [s handleBatchFailure:err initial:YES token:token];
+            return;
+        }
+        [s markQueued:fresh];
         CalenorPlayerEngine *eng = [CalenorPlayerEngine shared];
         eng.loopQueue = NO;
         eng.queueStarvedHandler = ^{ [wself onStarved]; };
-        [eng playQueue:first startIndex:0
-            queueTitle:[NSString stringWithFormat:@"私人漫游·%@", s.mode ?: @"默认模式"]];
+        [eng playRoamQueue:fresh startIndex:0
+                queueTitle:[NSString stringWithFormat:@"私人漫游·%@", s.mode ?: @"默认模式"]];
         [s registerStoreObserver];
-
-        if (fresh.count > first.count) {
-            NSArray *tail = [fresh subarrayWithRange:NSMakeRange(first.count, fresh.count - first.count)];
-            [s appendTracksToQueue:tail];
-        } else {
-            s.fedCount += (NSInteger)first.count;
-        }
-        s.batchCount++;
-        [s refreshSeedFromBatch:fresh];
+        s.fedCount = (NSInteger)fresh.count;
+        s.batchCount = 1;
+        s.retry = 0;
+        s.starved = NO;
+        [s updateCursorFromBatch:fresh];
         [s finishStart:YES];
     }];
 }
 
 // 续批：只追加；若此前队尾断供，追加成功后由供曲方再调一次 next。
-- (void)fetchNextBatch {
-    if (!self.active || self.pending) return;
+- (void)fetchNextBatchWithToken:(NSUInteger)token {
+    if (!self.active || self.pending || self.retryScheduled || self.sessionToken != token) return;
     self.pending = YES;
-    self.retry = 0;
     NSSet<NSNumber *> *exclude = [self.playedIds setByAddingObjectsFromSet:self.queuedIds];
     __weak typeof(self) wself = self;
-    [[CalenorNemApi shared] roamBatchWithSeedPlaylistId:self.pid seedSongId:self.seed
-                                         excludeSongIds:exclude
-                                             completion:^(NSArray *tracks, NSError *err) {
+    [[CalenorNemApi shared] roamBatchWithPlaylistId:self.pid
+                                       cursorSongId:self.cursorSeed
+                                        startSongId:self.originSeed
+                                      fallbackSongs:self.dailySongs
+                                     excludeSongIds:exclude
+                                         completion:^(NSArray *tracks, NSError *err) {
         __strong typeof(wself) s = wself;
-        if (!s) return;
+        if (!s || s.sessionToken != token || !s.active) return;
         s.pending = NO;
-        if (!s.active) return;
-        if (err || tracks.count == 0) { [s handleBatchFailure:err initial:NO]; return; }
-        NSArray *fresh = [s dedupeTracks:tracks];
-        if (fresh.count == 0) { [s handleBatchFailure:err initial:NO]; return; }
-        [s appendTracksToQueue:fresh];
+        NSArray *fresh = [s freshTracksFrom:tracks];
+        if (err || fresh.count == 0) {
+            [s handleBatchFailure:err initial:NO token:token];
+            return;
+        }
+        [s markQueued:fresh];
+        CalenorPlayerEngine *eng = [CalenorPlayerEngine shared];
+        NSInteger oldCount = eng.queueCount;
+        if (![eng appendTracks:fresh]) {
+            [s handleBatchFailure:nil initial:NO token:token];
+            return;
+        }
+        s.fedCount += (NSInteger)fresh.count;
         s.batchCount++;
+        s.retry = 0;
+        s.statusText = [NSString stringWithFormat:@"持续供曲中 · 已供 %ld 首", (long)s.fedCount];
+        [s updateCursorFromBatch:fresh];
         if (s.starved) {
             s.starved = NO;
-            [[CalenorPlayerEngine shared] next];
+            // 仅当引擎仍停在旧队尾时才自动推进；用户已手动切歌则不抢焦点。
+            if (oldCount > 0 && eng.currentIndex >= oldCount - 1) [eng next];
         }
     }];
 }
 
-- (void)handleBatchFailure:(NSError *)err initial:(BOOL)initial {
+- (void)handleBatchFailure:(NSError *)err initial:(BOOL)initial token:(NSUInteger)token {
+    if (!self.active || self.sessionToken != token) return;
     if (self.retry < kRoamMaxRetry) {
         self.retry++;
-        NSTimeInterval delay = kRoamRetryBackoff[self.retry - 1];
+        NSInteger idx = MIN(self.retry - 1, (NSInteger)(sizeof(kRoamRetryBackoff) / sizeof(kRoamRetryBackoff[0])) - 1);
+        NSTimeInterval delay = kRoamRetryBackoff[MAX(0, idx)];
+        self.retryScheduled = YES;
         __weak typeof(self) wself = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             __strong typeof(wself) s = wself;
-            if (!s || !s.active) return;
-            // 用队列内另一首作新 seed 再试，避免同一失效种子反复空回
-            [s rotateSeedFromQueue];
-            if (initial) [s fetchInitialBatch]; else [s fetchNextBatch];
+            if (!s || !s.active || s.sessionToken != token) return;
+            s.retryScheduled = NO;
+            // 续批失败换当前播放曲作游标再试；首批失败保留起始种子，靠接口兜底链换源。
+            if (!initial) [s rotateCursorToCurrentTrack];
+            if (initial) [s fetchInitialBatchWithToken:token];
+            else [s fetchNextBatchWithToken:token];
         });
         return;
     }
     CalenorNemTraceStep(initial ? @"roam/首批 供曲枯竭" : @"roam/续批 取歌失败跳过", err.localizedDescription);
+    self.retry = 0;
     if (initial) {
-        // 首批即空：停止供曲链路；现有队列（若有）继续播放，不断链。
+        // 首批即空：停止供曲链路；旧队列（若有）保持原样继续播放，不断链、不清空。
         [self stop];
     }
-    // 续批失败：跳过该批，保留活动态，等下一次曲目变更触发预取；不整链断掉。
+    // 续批失败：保留活动态与 starved 标记；下次切歌预取或用户点下一首/播放时重新触发续批，不整链断掉。
 }
 
 - (void)onStarved {
     if (!self.active) return;
     self.starved = YES;
-    [self fetchNextBatch];
+    if (self.pending || self.retryScheduled) return;
+    self.retry = 0;
+    [self fetchNextBatchWithToken:self.sessionToken];
 }
 
 // 曲目变更驱动：剩余 ≤3 首预取；不做每帧轮询。
 - (void)supplyIfNeeded {
-    if (!self.active || self.pending) return;
+    if (!self.active || self.pending || self.retryScheduled) return;
     CalenorPlayerEngine *eng = [CalenorPlayerEngine shared];
+    if (eng.queueCount <= 0 || eng.currentIndex < 0) return;
     NSInteger remaining = eng.queueCount - eng.currentIndex - 1;
-    if (remaining <= kRoamPrefetchThreshold) [self fetchNextBatch];
+    if (remaining <= kRoamPrefetchThreshold) {
+        self.retry = 0;
+        [self fetchNextBatchWithToken:self.sessionToken];
+    }
 }
 
-#pragma mark - 去重 / 种子 / 状态
+#pragma mark - 去重 / 游标 / 状态
 
-// 返回未播且未在队列的新曲目；同步登记 queuedIds 并统计去重跳过数。
-- (NSArray<NSDictionary *> *)dedupeTracks:(NSArray *)tracks {
+// 只过滤不登记：返回未播且未入队的新曲目；批内按 id 去重；统计去重跳过数。
+// 真正的登记由 markQueued: 在确认入队后执行，避免「首批已登记尾批 → 追加时全被当重复丢弃」。
+- (NSArray<NSDictionary *> *)freshTracksFrom:(NSArray *)tracks {
     NSMutableArray<NSDictionary *> *fresh = [NSMutableArray array];
+    if (![tracks isKindOfClass:[NSArray class]]) return fresh;
+    NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
     for (id item in tracks) {
         if (![item isKindOfClass:[NSDictionary class]]) continue;
         id sid = item[@"id"];
         if (![sid respondsToSelector:@selector(longLongValue)]) continue;
         NSNumber *key = @([sid longLongValue]);
-        if ([self.playedIds containsObject:key] || [self.queuedIds containsObject:key]) {
+        if ([self.playedIds containsObject:key] || [self.queuedIds containsObject:key] || [seen containsObject:key]) {
             self.dupSkippedCount++;
             continue;
         }
-        [self.queuedIds addObject:key];
+        [seen addObject:key];
         [fresh addObject:item];
     }
     return [fresh copy];
 }
 
-- (void)appendTracksToQueue:(NSArray<NSDictionary *> *)tracks {
-    NSArray *fresh = [self dedupeTracks:tracks];
-    if (fresh.count == 0) return;
-    if ([[CalenorPlayerEngine shared] appendTracks:fresh]) {
-        self.fedCount += (NSInteger)fresh.count;
-        [self refreshSeedFromBatch:fresh];
+- (void)markQueued:(NSArray *)tracks {
+    for (id item in tracks) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        id sid = item[@"id"];
+        if ([sid respondsToSelector:@selector(longLongValue)]) [self.queuedIds addObject:@([sid longLongValue])];
     }
 }
 
-// 续批 seed 滚动为上一批最后一首（网易云智能漫游同款滚种子）。
-- (void)refreshSeedFromBatch:(NSArray *)batch {
-    NSDictionary *last = batch.lastObject;
-    if ([last isKindOfClass:[NSDictionary class]] && [last[@"id"] respondsToSelector:@selector(longLongValue)]) {
-        self.seed = [last[@"id"] longLongValue];
+// 续批游标：取本批实际入队的最后一首（而不是整份响应第 100 首），保证游标与队列尾部一致。
+- (void)updateCursorFromBatch:(NSArray *)batch {
+    for (id item in [batch reverseObjectEnumerator]) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        id sid = ((NSDictionary *)item)[@"id"];
+        if ([sid respondsToSelector:@selector(longLongValue)] && [sid longLongValue] > 0) {
+            self.cursorSeed = [sid longLongValue];
+            return;
+        }
     }
 }
 
-// 重试换 seed：从当前队列里取一首非当前曲的 id；取不到则保持原 seed。
-- (void)rotateSeedFromQueue {
+// 重试换游标：优先用当前正在播放曲目，其次下一首/队尾；避免同一失效游标反复空回。
+- (void)rotateCursorToCurrentTrack {
     CalenorPlayerEngine *eng = [CalenorPlayerEngine shared];
     NSArray<NSDictionary *> *q = eng.currentQueue;
     NSInteger cur = eng.currentIndex;
-    if (q.count == 0) return;
-    NSInteger pick = (cur + 1 < (NSInteger)q.count) ? cur + 1 : 0;
-    NSDictionary *t = q[pick];
-    if ([t[@"id"] respondsToSelector:@selector(longLongValue)]) self.seed = [t[@"id"] longLongValue];
+    if (q.count > 0 && cur >= 0 && cur < (NSInteger)q.count) {
+        for (NSInteger i = 0; i < (NSInteger)q.count; i++) {
+            NSInteger idx = (cur + i) % (NSInteger)q.count;
+            NSDictionary *t = q[idx];
+            if ([t isKindOfClass:[NSDictionary class]] && [t[@"id"] respondsToSelector:@selector(longLongValue)] &&
+                [t[@"id"] longLongValue] > 0) {
+                self.cursorSeed = [t[@"id"] longLongValue];
+                return;
+            }
+        }
+    }
+    if (self.cursorSeed <= 0) self.cursorSeed = self.originSeed;
 }
 
 - (void)registerStoreObserver {
+    if (self.observerRegistered) return;
+    self.observerRegistered = YES;
     [[NSNotificationCenter defaultCenter] addObserver:self
                                            selector:@selector(onStoreChanged:)
                                                name:CalenorPlaybackStoreDidChangeNotification object:nil];
 }
 
 - (void)onStoreChanged:(NSNotification *)note {
+    if (!self.active) return;
     CalenorPlaybackStore *st = [CalenorPlaybackStore shared];
     if (st.trackId > 0) [self.playedIds addObject:@(st.trackId)];
-    if (self.active) [self supplyIfNeeded];
+    [self supplyIfNeeded];
 }
 
 - (void)finishStart:(BOOL)ok {

@@ -1,4 +1,4 @@
-// FHGameHook.m —— v5-P1 只读探针：slot91 + slot 0xD60 双槽位纯透传
+// FHGameHook.m —— v6-R47：FishingHook slot91(0x2D8)+slot89(0x2C8)+0x2E0 探针；F0 宽相/窄相垫 + 真实位置速度吸附
 //
 // 目标：不放大、不还原、不写任何游戏内存；只收集真机 LR / 配对 / 退出路径证据，
 //       为下一轮 R2（放大→判定→还原窗口）的 go/no-go 提供数据。
@@ -46,11 +46,18 @@
 
 // ─────────────────────────────────────────────────────────────
 // v5-P1 还原槽常量（静态 VA，运行期地址 = VA + slide）
-// 依据：PROBE_VERIFY.md §①-12 / §①-13 / §3.2
+// 依据：R47 二进制对账（vtable 边界实测）
 // ─────────────────────────────────────────────────────────────
-// slot 0xD60（判定前 .67C8 与判定后 .68D4 都走这个槽；目标为谓词 mov w0,#0; ret）
-#define FH_RESTORE_SLOT_OFF   0xD60ULL
+// 关键更正：FishingHook vtable 0x10EF0A6E0 在 0x10EF0ABD0 即结束（下一张表是
+// GetCollisionShapeActorProxy，长 0x4F0）。0x106CF9434（mov w0,#0; ret）在
+// FishingHook 表内位于 +0x2E0；旧常量 0xD60 落在 0x10EF0B440 = LeashKnot 表
+// （0x10EF0B160）+0x2E0，属于无关类。judge 0x572C 调用的也是 Level+0xD60
+// （0x10742CB90 ldrb [x0+0x500]），从来不是 FishingHook+0xD60。
+// 现更正为 +0x2E0，并加 typeinfo 类守卫，绝不再写无关 vtable。
+#define FH_RESTORE_SLOT_OFF   0x2E0ULL
 #define FH_RESTORE_ORIG_VA    0x106CF9434ULL
+// FishingHook RTTI typeinfo 静态 VA（0x10EF0BD10 -> "11FishingHook"）；安装前按此校验类身份。
+#define FH_VTABLE_TYPEINFO_VA 0x10EF0BD10ULL
 // 参考常量（仅注释 / 日志校验用，不参与任何计算）：
 //   判定函数 0x106FB55BC ~ 0x106FB60A0；外层 F 0x106FB64A8 ~ 0x106FB6E1C
 
@@ -113,7 +120,7 @@ static BOOL FHReadablePointer(uint64_t p) {
     return p >= 0x10000ULL && (p & 7ULL) == 0;
 }
 
-// 非对齐安全 8 字节只读：钩子位置三元组落在 +0x6F4/+0x6F8/+0x6FC（4 对齐，非 8 对齐），
+// 非对齐安全 8 字节只读：真实位置/速度三元组 P+0..8 / P+0x18..0x20 可能只 4 对齐（页面/堆对象尾部），
 // FHSafeReadU64 的 8 对齐守卫会拒读；Mach VM 拷贝本身支持非对齐，故单列本 helper。
 static int FHReadUnalignedU64(uint64_t addr, uint64_t *out) {
     if (out) *out = 0;
@@ -129,16 +136,37 @@ static int FHReadUnalignedU64(uint64_t addr, uint64_t *out) {
     return 1;
 }
 
-// 读钩子位置三元组（+0x6F4 x / +0x6F8 y / +0x6FC z，float）。返回 1=三帧均读到。
-static int FHReadHookPos(uint64_t hook, float out[3]) {
+// ── R47 二进制对账：FishingHook 真实位置/速度字段 ──────────────────────
+// 证据（minecraftpe 3.10.10，静态 VA）：
+//   0x1069B3A8C = ldr x0,[x0,#0x288]; ret               → 取位置/运动结构指针 P
+//   judge 0x106FB566C..0x56A4：A = P+0 (Vec3)；B = A + (P+0x18) (Vec3)，作为钩子扫掠线段
+//   0x106FB6268（物理）：读 P，更新 P+0x18 速度向量；0x106CDD388/0x106CDD364 写 P+0 位置
+//   0x106FB2FCC 构造：+0x6F4=0.4f、+0x6F8=1.5f、+0x6FC=int 5 —— 是调参/状态字段，不是位置！
+// 旧代码把 +0x6F4/+0x6F8/+0x6FC 当位置读/写，是 F-19 失效与写坏钩子形态的根因之一。
+#define FH_HOOK_POS_PTR_OFF 0x288ULL
+#define FH_HOOK_VEL_OFF     0x18ULL
+static int FHReadHookState(uint64_t hook, float pos[3], float vel[3]) {
     if (!FHReadablePointer(hook)) return 0;
+    uint64_t p = 0;
+    if (!FHSafeReadU64(hook + FH_HOOK_POS_PTR_OFF, &p) || !FHReadablePointer(p)) return 0;
     uint64_t xy = 0, z = 0;
-    if (!FHReadUnalignedU64(hook + 0x6F4ULL, &xy)) return 0;
-    if (!FHReadUnalignedU64(hook + 0x6FCULL, &z)) return 0;
-    memcpy(&out[0], &xy, 4);
-    memcpy(&out[1], (char *)&xy + 4, 4);
-    memcpy(&out[2], &z, 4);
+    if (!FHReadUnalignedU64(p, &xy)) return 0;
+    if (!FHReadUnalignedU64(p + 8ULL, &z)) return 0;
+    memcpy(&pos[0], &xy, 4);
+    memcpy(&pos[1], (char *)&xy + 4, 4);
+    memcpy(&pos[2], &z, 4);
+    if (vel) {
+        uint64_t vxy = 0, vz = 0;
+        if (!FHReadUnalignedU64(p + FH_HOOK_VEL_OFF, &vxy)) return 0;
+        if (!FHReadUnalignedU64(p + FH_HOOK_VEL_OFF + 8ULL, &vz)) return 0;
+        memcpy(&vel[0], &vxy, 4);
+        memcpy(&vel[1], (char *)&vxy + 4, 4);
+        memcpy(&vel[2], &vz, 4);
+    }
     return 1;
+}
+static int FHReadHookPos(uint64_t hook, float out[3]) {
+    return FHReadHookState(hook, out, NULL);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -319,6 +347,11 @@ static int FHBoxPlausible(const float f[6]) {
 #define FH_LEVEL_VTABLE_SLOT   0xF0ULL          // x21(BlockSource) vtable 槽位
 // P3.14 类身份守卫：x21 真判定对象经 slide=0x598000 校正后 = BlockSource（RTTI 名 11BlockSource）
 #define FH_BLOCKSOURCE_VTABLE_VA 0x10EF5E9D8ULL  // BlockSource vtable 静态地址（运行期 = VA + slide）
+// R47：BlockSource+0xF0 原函数锚点（0x1073D5D18 = fetchEntities 包装；0x1073D5D58 内部按 AABB 过滤实体并写候选表）。
+// 安装时额外校验槽原值 == 此锚点，版本不符即放弃，绝不误挂其它方法。
+#define FH_BLOCKSOURCE_FETCH_ORIG_VA 0x1073D5D18ULL
+// R47 追踪吸附查询盒上限：6 格半宽（替代 R36 回滚的 32 格；既有足够捕获距离，又避免候选表爆炸+每帧 F18 扫描卡死）。
+#define FH_HOMING_QUERY_HALF 6.0f
 // 前置声明：FHFetchBoxHook 定义位置早于实现体
 static BOOL FHProbeBudgetAllow(void);
 static uint64_t FHProbeStaticLR(uint64_t rawLR);
@@ -334,6 +367,7 @@ static float              gF0PrevHook[3]   = {0,0,0};
 static int                gF0PrevHookOk    = 0;
 static volatile long long gF0SweepFrames   = 0; // 扫掠膨胀实际生效的判定帧累计
 static volatile long long gF0SweepGuardTripped = 0; // 位移超扫掠上限被截断的次数
+static volatile long long gF0HomingQueryBumps = 0; // 追踪吸附把宽相查询盒扩到 6 格的帧数
 // 双开关缓存（FHP3RefreshRadius 刷新；OFF 路径一条早退）。
 static int gF0BoxOn  = 0;  // 开关A：碰撞箱增强（F0 宽高盒）
 static int gHomingOn = 0;  // 开关B：追踪吸附（homing 暴力追击）
@@ -455,11 +489,16 @@ static void *FHFetchBoxLogic(void *level, void *hookActor, void *box, uint64_t r
     if (lrHit) gBoxLRHit++;
     // F-10 总开关：OFF 或宽/高都 <=0 时不换盒、不改入参，一路透传原版盒。
     // R36：追踪吸附不再把 BlockSource 查询盒扩到 32 格（候选列表巨大 + 每帧 F18 扫描会拖死游戏）。
-    // 查询盒只由「碰撞箱增强」开关和宽/高控制。
+    // R47：碰撞箱增强仍由 W/H 控制；追踪吸附只把宽相查询盒有界扩到 6 格（足以锁定并拉近 6 格内目标）。
     float queryHalfW = 0.0f, queryHalfH = 0.0f;
     if (gF0BoxOn) {
         queryHalfW = gF0BoxW;
         queryHalfH = gF0BoxH;
+    }
+    if (gHomingOn) {
+        if (queryHalfW < FH_HOMING_QUERY_HALF) queryHalfW = FH_HOMING_QUERY_HALF;
+        if (queryHalfH < FH_HOMING_QUERY_HALF) queryHalfH = FH_HOMING_QUERY_HALF;
+        gF0HomingQueryBumps++;
     }
     if (lrHit && (queryHalfW > 0.0f || queryHalfH > 0.0f)) {
         long long seq = ++gBoxFitSeq;
@@ -685,8 +724,15 @@ volatile void         *gP3OrigFrozen = NULL;  // 安装期固化的原始目标�
 volatile long long     gP3HitCount   = 0;      // stub 命中次数（候选数累加源）
 volatile uint64_t      gP3LastId     = 0;      // 最近候选 id（x24，非实体指针）
 volatile void         *gP3LastEntity = NULL;   // 最近候选实体指针（*(x21)，门⑥修正）
-float                  gP3RadiusNeg  = 0.0f;   // -R（v9.2s / s11）
-float                  gP3RadiusPos  = 0.0f;   // +R（v10.2s / s12）
+float                  gP3RadiusNeg  = 0.0f;   // -R（状态/兼容保留；asm 改用下方分轴 packed 全局）
+float                  gP3RadiusPos  = 0.0f;   // +R（状态/兼容保留）
+// R47 分轴窄相垫（judge 0x5AD8/0x5AE0/0x5AF0/0x5AF8 消费 d9–d12）：
+//   d9 低32=-padX 高32=-padY；d10 低32=+padX 高32=+padY；s11=-padZ；s12=+padZ。
+// 由 FHP3RefreshRadius 统一计算：碰撞箱增强 W→X/Z、H→Y，与主 R 路线取较大值；两处 thunk 写同一组值。
+uint64_t               gPadNegXY     = 0;      // packed two floats (-padX, -padY)
+uint64_t               gPadPosXY     = 0;      // packed two floats (+padX, +padY)
+float                  gPadNegZ      = -0.3f;  // -padZ
+float                  gPadPosZ      =  0.3f;  // +padZ
 volatile long long     gP3TotalCount = 0;      // P3.2：slot89 无过滤总调用（命中/未命中都累计）
 volatile uint64_t      gP3RawLR       = 0;     // P3.2：stub 入口最近一次原始 x30（采样去重，非逐次全量）
 // B1 语义：gP3Orig==0 只会出现在“写槽/提权未生效”且 stub 未进入的状态；asm 两条路径均有
@@ -723,8 +769,8 @@ static const uint64_t gPlayerTypeInfoStatic[3] = {
 static volatile long long gEntityPlayerFamily = 0;     // 候选中 Player 族计数（只读诊断）
 
 // ── F-12/F-13 运行时自采集探针（只读；首判定帧采集一次，不逐帧循环、不分配）──
-// ① 钩子自身字段窗口：this+0x6C0 起 16 字。已知锚点：+0x6F4/+0x6F8 位置浮点、
-//    +0x720 double 态、+0x724 倒计时 int、+0x73C bool；速度向量偏移未闭合，整窗 dump 对账。
+// ① 钩子自身字段窗口：this+0x6C0 起 16 字。R47 已确认 +0x6F4=0.4f、+0x6F8=1.5f、+0x6FC=int 5
+//    均为调参/状态字段（不是位置）；真实位置/速度见 *(this+0x288) 的 P+0 / P+0x18。
 #define FH_F12_WIN_N 16
 static uint64_t gF12HookWin[FH_F12_WIN_N];
 static int      gF12HookWinOk[FH_F12_WIN_N];
@@ -749,17 +795,20 @@ static volatile float gSpeedBoost = FH_SPEED_BOOST_DEFAULT;
 typedef enum {
     FH_TGT_PLAYER = 0,   // Player / ServerPlayer（远端真人；第一优先）
     FH_TGT_MOB    = 1,   // Mob 及其子类（Monster/Animal/Creature 类名兜底；第二优先）
-    FH_TGT_OTHER  = 2,   // 已知非目标实体：物品/箭/船/画/盔甲架等：不锁
+    FH_TGT_OTHER  = 2,   // 已知非目标实体：箭/船/画/盔甲架等：不锁
     FH_TGT_LOCAL  = 3,   // LocalPlayer（玩家自身；始终排除）
-    FH_TGT_FB     = 4    // 识别失败 fallback：入生物级候选池（容错，不丢弃）
+    FH_TGT_FB     = 4,   // 识别失败 fallback：入生物级候选池（容错，不丢弃）
+    FH_TGT_ITEM   = 5    // R47：ItemActor（掉落物；追踪吸附第三优先，原版鱼钩也能收物品）
 } FHTargetClass;
 
-static const uint64_t gMobTypeInfoStatic   = 0x10ef0bcf8ULL;  // Mob（08_rtti_scan.json 已对账）
+static const uint64_t gMobTypeInfoStatic   = 0x10ef0bcf8ULL;  // Mob（RTTI 实测 '3Mob'）
+static const uint64_t gItemTypeInfoStatic  = 0x10ef31f10ULL;  // R47：ItemActor（RTTI 实测 '9ItemActor'）
 __attribute__((unused))
 static const uint64_t gActorTypeInfoStatic = 0x10eee6e78ULL;  // Actor（基类，单独出现归 OTHER；预留对账）
 
 static volatile long long gSelPlayerSeen   = 0;   // 候选中远端真人玩家计数
 static volatile long long gSelMobSeen      = 0;   // 候选中生物计数
+static volatile long long gSelItemSeen     = 0;   // R47：候选中掉落物实体计数
 static volatile long long gSelOtherSeen    = 0;   // 候选中其他实体计数
 static volatile long long gSelLocalSeen    = 0;   // 候选中 LocalPlayer（自身）计数
 static volatile long long gSelFallbackSeen = 0;   // 识别失败 fallback 入池计数
@@ -769,8 +818,8 @@ static volatile void      *gSelNearestMob    = NULL;
 static char               gSelPlayerName[56];
 static char               gSelMobName[56];
 
-// ── F-18 目标规则（宽口径）：玩家/生物(含 fallback)入候选池，玩家优先排序，自身排除 ──
-// 最近目标 O(1) 双层：玩家层 gF18TargetPlayer 优先；无玩家时取生物层 gF18TargetMob。
+// ── F-18 目标规则（宽口径）：玩家/生物(含 fallback)/物品入候选池，玩家优先，自身排除 ──
+// 最近目标 O(1) 三层：玩家层 gF18TargetPlayer → 生物层 gF18TargetMob → 物品层 gF18TargetItem。
 // 盒心 − 钩子位置 的距离² 比较（沿用已快照盒/位置，不新增循环）。
 static volatile void      *gF18TargetPlayer = NULL;
 static char               gF18TargetName[56];
@@ -780,6 +829,10 @@ static volatile void      *gF18TargetMob   = NULL;  // 生物/fallback 层最近
 static char               gF18MobName[56];
 static float              gF18MobCenter[3];
 static volatile float     gF18MobDist2 = -1.0f;
+static volatile void      *gF18TargetItem  = NULL;  // R47：物品层最近目标（玩家/生物缺席时兜底）
+static char               gF18ItemName[56];
+static float              gF18ItemCenter[3];
+static volatile float     gF18ItemDist2 = -1.0f;
 // ❓ 候选位置字段偏移 / 钩子位置偏移未全部闭合，距离本轮不计算，占位 -1.0（预留）。
 __attribute__((unused))
 static volatile float     gSelNearestPlayerDist = -1.0f;
@@ -789,7 +842,7 @@ static volatile float     gSelNearestMobDist    = -1.0f;
 static uint64_t gF12CandBoxPtr = 0;
 static float    gF12CandBox[6];
 static int      gF12CandBoxOk = 0;
-// 钩子自身位置浮点快照（+0x6F4/+0x6F8/+0x6FC；证据 04 §4 锚点），距离计算预留。
+// 钩子自身真实位置快照（P=*(hook+0x288)，P+0 起 Vec3；R47 二进制对账），供距离/吸附使用。
 static float    gF12HookPos[3];
 static int      gF12HookPosOk = 0;
 
@@ -811,13 +864,15 @@ static volatile long long gLockFarCount    = 0;
 static volatile int       gOmniSearchOn = 0;
 static volatile long long gOmniTicks    = 0;
 
-// ── F-19 数据驱动强制吸附（骨架；写通道待真机闭合偏移，编译期默认不写内存）──
-// 路线：每判定帧取 F-18 最近目标（玩家优先）→ 钩子坐标直接 snap 到目标盒心 → 进半径强制命中。
-// R32 暴力吸附授权：轨迹畸形乱走可接受；不做插值/步进/惯性，帧级直写。
-// 写范围红线：仅钩子自身 +0x6F4/+0x6F8/+0x6FC 三个 float；不写速度字段、不写命中状态、
-//   不碰 __TEXT、不做全局扫描。写前有限性校验 + 写后读回校验，失败回滚上一帧坐标。
-// ❓ 未闭合：目标实体自身位置字段偏移（现以 AABB 盒心代替）；+0x6F4 三元组与物理/渲染同源性、
-//   写后是否被物理帧覆盖，待真机确认；命中兜底字段偏移与代理槽位仍未定位。
+// ── F-19 / R47 追踪吸附：真实写通道已按二进制闭合 ──────────────────────
+// 证据：hook+0x288 → P；P+0 = 位置 Vec3，P+0x18 = 速度/位移 Vec3。
+//   judge 0x106FB566C/0x106FB5684 用 A=P、B=A+(P+0x18) 作为扫掠线段做实体/方块判定；
+//   物理 0x106FB6268 每 tick 读/写 P+0x18；0x106FB6E78 将 P/速度/朝向同步到引擎实体与鱼线渲染。
+//   旧 +0x6F4/+0x6F8/+0x6FC 经构造 0x106FB2FCC 实测是 0.4f/1.5f/int 5 调参字段，写它会破坏钩子/卡死；
+//   旧 +0x71C 经 0x106FB54B8 实测是计时器字段而非飞行态指针；judge 只在活钩 tick(F 0x106FB681C) 内调用，
+//   故不再用 +0x71C 做门槛，改为 P 指针/坐标有效性 + 每竿熔断。
+// R47 策略：每 tick 朝最近有效目标（玩家→生物/fallback→物品）移动 ≤1.5 格，进入 0.35 格停写交原版判定；
+//   同步写 P+0x18 位移，保证判定扫掠段与渲染/鱼线同向；写前/写后校验 + 失败回滚，绝不瞬移/不做无界写。
 #define FH19_WRITE_ALLOWED   1
 #define FH19_RING_N          8
 #define FH19_LOCK_RADIUS     1.0f    // 进入命中半径（格；阈值待真机调）
@@ -829,14 +884,11 @@ static volatile long long gOmniTicks    = 0;
 #define FH19_WORLD_BOUND     3.0e7f
 // 帧数熔断：同一竿内追击累计超过本次数（≈15s @20tick/s）仍未进入命中半径 → 本竿停写透传，防死循环追击。
 #define FH19_MAX_CHASE_FRAMES 300
-// 写频降半：1=隔帧写入（每两判定帧写一次），0=每帧写。判定/校验/记账每帧照常。
-#define FH19_WRITE_HALVE     1
-// ── 变体编译开关 ──────────────────────────────────────────────
-// FixUI 定盘：坐标 snap 默认关（保留编译期可开），F0 宽相盒为主力命中机制。
-// A 包（默认 FH19_SNAP_DEFAULT=0）：命中兜底禁用（设计上从不接 C 通道）+ 坐标 snap 默认关，纯原版追击。
-// 需开 snap 时编译加 -DFH19_SNAP_DEFAULT=1；状态卡按实际宏打印变体标签。
+// 写频降半：旧 F-19 用；R47 吸附每判定帧按限步写入（1.5 格/tick），不再隔帧。
+#define FH19_WRITE_HALVE     0
+// ── 变体编译开关（仅影响状态卡文案；旧 +0x6F4 snap 写入已从代码中移除）──
 #ifndef FH19_SNAP_DEFAULT
-#define FH19_SNAP_DEFAULT    0  // R36：直接写位置会破坏钩子形态/卡死游戏，默认关闭；待按主程序逆向安全写通道后再启用
+#define FH19_SNAP_DEFAULT    0  // R47：旧 +0x6F4 直写已删除；追踪吸附统一走真实 P+0/P+0x18 限步通道
 #endif
 enum {
     FH19_IDLE    = 0,   // 无目标
@@ -852,8 +904,7 @@ static char               gF19TargetName[56];
 static float              gF19TargetCenter[3];
 static float              gF19HookCenter[3];
 static volatile float     gF19Dist2      = -1.0f;
-// 多帧钩子位置环（首 N 判定帧只读采集）：真机对照帧间差分，确认 +0x6F4/+0x6F8/+0x6FC 为位置字段、
-// 并识别速度向量偏移；零逐帧分配。
+// 多帧钩子位置环（首 N 判定帧只读采集）：记录真实位置 P+0 帧间差分，供真机对账扫掠/物理是否同源；零逐帧分配。
 static float              gF19PosRing[FH19_RING_N][3];
 static int                gF19PosRingOk[FH19_RING_N];
 static int                gF19PosRingN   = 0;
@@ -889,29 +940,33 @@ __attribute__((unused))
 static volatile uint64_t gHomingAimPointOff = 0; // 路线a：瞄准/目标点字段偏移（0=未闭合，需真机探针）
 __attribute__((unused))
 static volatile uint64_t gHomingVelOff      = 0; // 路线b：速度向量偏移（0=未闭合，需真机探针）
-static volatile int       gHomingRoute      = 0; // 本帧实际走通路线：0=未干预 1=a 2=b 3=c
+static volatile int       gHomingRoute      = 0; // 本帧实际走通路线：0=未干预 2=速度+位置（R47 唯一安全通道）
 static volatile long long gHomingFrames     = 0; // 追击判定帧累计
-static volatile long long gHomingReaims     = 0; // 每帧重新瞄准最近玩家/生物次数
+static volatile long long gHomingReaims     = 0; // 每帧重新瞄准最近玩家/生物/物品次数
 static volatile long long gHomingTurnarounds= 0; // 越过目标后掉头计数（距离由近变远且在近距带内）
 static float              gF19PrevDist2     = -1.0f; // 上一帧距离²（掉头检测基准）
 // 掉头判定近距带：上一帧距离² ≤ 此值才算「贴近后越过」，避免远距离漂移误判。
 #define FH19_TURN_BAND_D2   16.0f
-// 钩子生命周期锚点（只读）：+0x71C 指针态（active 期非空，过期/回收清空；语义 ❓ 待真机对账）。
+// R47 追踪吸附实参（二进制已闭合）：P+0 位置 / P+0x18 速度；单 tick 限步、停写半径、最大吸附距离。
+#define FH_HOMING_MAX_STEP    1.5f   // 每 tick 最大位移（格）；20tps → 30 格/s
+#define FH_HOMING_STOP_DIST   0.35f  // 距目标盒心 ≤ 此值停写，交原版窄相判定
+#define FH_HOMING_MAX_RANGE   8.0f   // 最大吸附距离（格）；超出不写，防隔墙长距离拉扯
+#define FH_HOMING_FAULT_LIMIT 3      // 同竿写回校验失败/非法坐标熔断阈值
+static volatile long long gHomingWrites     = 0; // 成功写入 P/速度次数
+static volatile long long gHomingWriteSkips = 0; // 距离超界/非法跳过次数
+static volatile long long gHomingRbFails    = 0; // 读回校验失败回滚次数
+// 旧 +0x71C 实测为计时器字段（0x106FB54B8），不是飞行态指针；保留常量仅作历史对照，不再作为门槛。
 #define FH19_ACTIVE_OFF 0x71CULL
 
-// ── F-19 三处接入点预留位（偏移/入口真机闭合前全部保持 0/NULL；写通道编译期关闭）──
-// 接入点 A：钩子坐标写回偏移（x/y/z，float，相对 hook 基址）。
-//   读锚点已实测：+0x6F4(x)/+0x6F8(y)/+0x6FC(z)（证据 04 §2/§5.1）；本轮暴力路径只写这三处。
-//   候选位置写槽（证据 04 §2 覆写簇，槽→方法名静态未闭合）：vtable+0x578 → fn 0x106FB7A1C
-//     （读 +0x4E0/+0x6F4、写 +0x6F4，bl 0x106CDF43C/0x106CD3D30）；兄弟 +0x580 → 0x106FB7AEC。
-//   ❓ 写回安全性（位置字段与物理/渲染同源）、速度向量偏移未闭合；真机帧间差分继续对账。
+// ── F-19 旧接入点（R47 二进制对账后作废，保留常量仅避免符号/文档断链）──
+// 旧假设 +0x6F4/+0x6F8/+0x6FC 是位置；实测构造 0x106FB2FCC 写入 0.4f/1.5f/int 5，是调参/状态字段。
+// 旧假设 vtable+0x578/0x580 是 FishingHook 位置写槽；实测 FishingHook vtable 只到 +0x4E8，
+//   0x10EF0A6E0+0x578=0x10EF0AC58 属 HangingActor vtable(+0x10)，对应函数按 int 读 +0x6F4。
+// 真实位置/速度：P=*(hook+0x288)，P+0 位置、P+0x18 速度（见 FHReadHookState / FHF19Update）。
 __attribute__((unused))
 static volatile uint64_t gF19PosOffX = 0x6F4ULL, gF19PosOffY = 0x6F8ULL, gF19PosOffZ = 0x6FCULL;
-// 接入点 B：每 tick 推进入口（FishingHook vtable 槽偏移）。0 = 未定位；当前仅 judge 帧推进。
-//   逐 tick 行为链 = F 0x106FB64A8–0x106FB6E1C（内部非虚函数，不在任何 vtable/数据指针表，证据 04 §3）；
-//   候选 FH vtable 覆写簇槽：+0x60 0x106FB3160 / +0x68 0x106FB31A4 / +0x80 0x106FB31F8 /
-//     +0x578 0x106FB7A1C / +0x580 0x106FB7AEC；系统侧 ActorNormalTick::_tickEach 地址未解析。
-//   真机：逐槽包装记 LR + 触发时机，回溯到 F/judge/54B8/6180 即可把槽映射为 tick 入口。
+// 接入点 B：每 tick 推进入口 = F 0x106FB64A8（非虚函数，由 Actor tick 调用；内部 0x681C 调 judge）。
+//   judge 只在活钩 tick 中触发，追踪吸附直接在 judge 站点推进即可，无需再 hook tick 槽。
 __attribute__((unused))
 static volatile uint64_t gF19TickSlotOff = 0;
 // 接入点 C：命中兜底字段偏移（钩子侧命中 actor 指针/状态，相对 hook 基址）。0 = 未定位。
@@ -991,16 +1046,14 @@ __asm__(
 "    ldr   x16, [x16, _gP3Orig@PAGEOFF]\n"
 "    cbz   x16, 3f\n"
 "    blr   x16\n"
-"    adrp  x16, _gP3RadiusNeg@PAGE\n"
-"    ldr   s16, [x16, _gP3RadiusNeg@PAGEOFF]\n"
-"    adrp  x17, _gP3RadiusPos@PAGE\n"
-"    ldr   s17, [x17, _gP3RadiusPos@PAGEOFF]\n"
-"    fmov  w17, s17\n"
-"    cbz   w17, 1f\n"
-"    dup   v9.2s, v16.s[0]\n"
-"    fmov  s11, s16\n"
-"    dup   v10.2s, v17.s[0]\n"
-"    fmov  s12, s17\n"
+"    adrp  x16, _gPadNegXY@PAGE\n"
+"    ldr   d9, [x16, _gPadNegXY@PAGEOFF]\n"
+"    adrp  x17, _gPadPosXY@PAGE\n"
+"    ldr   d10, [x17, _gPadPosXY@PAGEOFF]\n"
+"    adrp  x16, _gPadNegZ@PAGE\n"
+"    ldr   s11, [x16, _gPadNegZ@PAGEOFF]\n"
+"    adrp  x17, _gPadPosZ@PAGE\n"
+"    ldr   s12, [x17, _gPadPosZ@PAGEOFF]\n"
 "1:  ldp   x0, x30, [sp], #16\n"
 "    ret\n"
 "3:  ldp   x0, x30, [sp], #16\n"
@@ -1080,14 +1133,14 @@ __asm__( \
 "7:  adrp  x16, _gPadEnable@PAGE\n" \
 "    ldr   w17, [x16, _gPadEnable@PAGEOFF]\n" \
 "    cbz   w17, 1f\n" \
-"    adrp  x16, _gPadNeg@PAGE\n" \
-"    ldr   s16, [x16, _gPadNeg@PAGEOFF]\n" \
-"    adrp  x17, _gPadPos@PAGE\n" \
-"    ldr   s17, [x17, _gPadPos@PAGEOFF]\n" \
-"    dup   v9.2s, v16.s[0]\n" \
-"    fmov  s11, s16\n" \
-"    dup   v10.2s, v17.s[0]\n" \
-"    fmov  s12, s17\n" \
+"    adrp  x16, _gPadNegXY@PAGE\n" \
+"    ldr   d9, [x16, _gPadNegXY@PAGEOFF]\n" \
+"    adrp  x17, _gPadPosXY@PAGE\n" \
+"    ldr   d10, [x17, _gPadPosXY@PAGEOFF]\n" \
+"    adrp  x16, _gPadNegZ@PAGE\n" \
+"    ldr   s11, [x16, _gPadNegZ@PAGEOFF]\n" \
+"    adrp  x17, _gPadPosZ@PAGE\n" \
+"    ldr   s12, [x17, _gPadPosZ@PAGEOFF]\n" \
 "1:  ldp   x29, x30, [sp], #16\n" \
 "    ret\n" \
 "3:  ldp   x29, x30, [sp], #16\n" \
@@ -1141,21 +1194,43 @@ static volatile uint64_t  gF0X21Stack      = 0;
 static volatile long long gF0VtOutRange    = 0;   // F0 目标 vtable 不在 __DATA_CONST
 static volatile long long gF0ClassGuardTrip= 0;   // P3.14 类身份守卫拦截（非 BlockSource vtable）
 
+static uint64_t FHPackFloatPair(float lo, float hi) {
+    uint32_t a = 0, b = 0;
+    memcpy(&a, &lo, 4);
+    memcpy(&b, &hi, 4);
+    return (uint64_t)a | ((uint64_t)b << 32);
+}
+
+// R47：统一计算窄相垫（d9–d12）。主 R 路线保留原 0.3*(1+R)；碰撞箱增强 ON 时
+// W→X/Z、H→Y（与主 R 取较大值），使“碰撞箱增强”卡片真正扩大实体命中 AABB 判定。
 static void FHPadRefresh(void) {
-    // F-10 总开关：禁用时垫回到原版 ±0.3，gPadEnable=0，thunk 一字不写、纯透传原版候选。
     float R = FHEnabled() ? FHP3Radius() : 0.0f;
     if (!(R >= 0.0f)) R = 0.0f;
     if (R > FH_MAX_RANGE) R = FH_MAX_RANGE;
-    if (R > 0.0f) {
-        float k = FH_PAD_BASE * (1.0f + R);
-        gPadNeg = -k;
-        gPadPos =  k;
-        gPadEnable = 1;
-    } else {
-        gPadNeg = -FH_PAD_BASE;
-        gPadPos =  FH_PAD_BASE;
-        gPadEnable = 0;
+    float basePad = FH_PAD_BASE * (1.0f + R);   // R=0 → 原版 0.3
+    if (!FHEnabled()) basePad = FH_PAD_BASE;
+    float padX = basePad, padY = basePad, padZ = basePad;
+    if (FHEnabled() && gF0BoxOn) {
+        float W = gF0BoxW, H = gF0BoxH;
+        if (!(W > FH_PAD_BASE)) W = FH_PAD_BASE;
+        if (!(H > FH_PAD_BASE)) H = FH_PAD_BASE;
+        if (W > FH_MAX_RANGE) W = FH_MAX_RANGE;
+        if (H > FH_MAX_RANGE) H = FH_MAX_RANGE;
+        if (W > padX) padX = W;
+        if (W > padZ) padZ = W;
+        if (H > padY) padY = H;
     }
+    float negX = -padX, negY = -padY, posX = padX, posY = padY;
+    gPadNegXY = FHPackFloatPair(negX, negY);
+    gPadPosXY = FHPackFloatPair(posX, posY);
+    gPadNegZ = -padZ;
+    gPadPosZ = padZ;
+    // 兼容旧日志/状态（X/Z 口径）
+    gPadNeg = -padX;
+    gPadPos = padX;
+    // 未超出原版 ±0.3 时 thunk 一字不写，与原版逐位一致。
+    gPadEnable = (padX > FH_PAD_BASE + 1e-4f || padY > FH_PAD_BASE + 1e-4f ||
+                  padZ > FH_PAD_BASE + 1e-4f) ? 1 : 0;
 }
 
 // 候选类 vtable+0x158 现场装（段归属 → vtable 形状抽查 → vm_protect → 写 → 读回 → 失败回滚）
@@ -1236,6 +1311,16 @@ static void FHF0InstallForVtable(uint64_t vt, uint64_t slotcur) {
     }
     uint64_t origStatic = slotcur - (uint64_t)gSlide;
     if (!FHAddrInText(origStatic)) { gSlotF0TryCount = 3; return; }
+    // R47 版本锚点：BlockSource+0xF0 必须仍是 fetchEntities 包装 0x1073D5D18；否则不挂（fail-safe）。
+    if (origStatic != FH_BLOCKSOURCE_FETCH_ORIG_VA) {
+        gF0ClassGuardTrip++;
+        if (FHProbeBudgetAllow())
+            FHLog(@"F0 跳过：BlockSource+0xF0 原值 0x%llX ≠ 锚点 0x%llX（版本不符）",
+                  (unsigned long long)origStatic,
+                  (unsigned long long)FH_BLOCKSOURCE_FETCH_ORIG_VA);
+        gSlotF0TryCount = 3;
+        return;
+    }
 
     mach_vm_size_t pageSize = (mach_vm_size_t)getpagesize();
     if (gSlotF0VtableSeen != 0 && gSlotF0VtableSeen != vt) {
@@ -1275,7 +1360,7 @@ static void FHF0InstallForVtable(uint64_t vt, uint64_t slotcur) {
     }
 }
 
-// R 写入 C 侧对齐对偶全局；R==0 时两个位模式均为 0，stub 走不写 FP 分支
+// R 写入 C 侧对齐对偶全局；R==0 时两个位模式均为 0，旧 stub 走不写 FP 分支（R47 后统一走 packed 垫）。
 static void FHP3RefreshRadius(void) {
     float R = FHEnabled() ? FHP3Radius() : 0.0f;
     gP3RadiusNeg = -R;
@@ -1381,12 +1466,13 @@ static FHTargetClass FHClassifyEntity(uint64_t typeinfo, const char *name) {
     // typeinfo 解码一次，复用于本地/远端/生物三类直比；不重复掩码运算。
     uint64_t ti = 0;
     if (tiValid) ti = 0x100000000ULL + (typeinfo & 0xFFFFFFFFFFFFULL);
-    int tiLocal = 0, tiRemote = 0, isMob = 0;
+    int tiLocal = 0, tiRemote = 0, isMob = 0, isItem = 0;
     if (tiValid) {
         if (ti == gPlayerTypeInfoStatic[1] + slide) tiLocal = 1;          // LocalPlayer（自身）
         else if (ti == gPlayerTypeInfoStatic[0] + slide ||
                  ti == gPlayerTypeInfoStatic[2] + slide) tiRemote = 1;    // Player / ServerPlayer
         if (ti == gMobTypeInfoStatic + slide) isMob = 1;
+        if (ti == gItemTypeInfoStatic + slide) isItem = 1;                // R47：ItemActor
     }
     int nameLocal = (name && strstr(name, "LocalPlayer") != NULL);
     int namePlayer = (name && strstr(name, "Player") != NULL);
@@ -1399,29 +1485,40 @@ static FHTargetClass FHClassifyEntity(uint64_t typeinfo, const char *name) {
     }
     if (isMob) return FH_TGT_MOB;
 
+    // R47：掉落物（ItemActor）作为第三优先目标，供追踪吸附拉近；须在 OTHER 排除之前判定。
+    if (!isItem && name && (strstr(name, "ItemActor") || strstr(name, "ItemEntity"))) isItem = 1;
+    if (isItem) return FH_TGT_ITEM;
+
     // 已知非目标实体显式排除；其余识别失败（typeinfo 不可读 / 空名 / 无任何已知标记）
     // 走 fallback 入生物级候选池，避免"玩家有时候吸不上"的漏网丢弃。
     if (FHIsOtherEntityName(name)) return FH_TGT_OTHER;
     return FH_TGT_FB;
 }
 
+// R47：单帧候选扫描上限（追踪吸附把宽相盒有界扩到 6 格后，避免大量实体的逐候选 vm_read 拖慢主线程）。
+// 128 个候选 × ~15 次 vm_read 在 20tps 预算内；超过后本帧不再采样（仍保留已选最近目标，交原版判定）。
+#define FH_F18_SCAN_MAX 128
 static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
-    if (!FHReadablePointer(begin) || end < begin || (end - begin) % 8 != 0 ||
-        end - begin > 0x100000ULL) {
-        return;
-    }
-    // F-18：每判定帧重新挑选最近目标（玩家层优先，生物/fallback 层兜底）；旧帧快照先清，避免跨帧悬挂。
+    // R47：先清旧帧目标快照——即便本帧候选列表校验失败/为空，也绝不让 FHF19Update 读到上一帧的悬挂目标。
     gF18TargetPlayer = NULL;
     gF18TargetDist2 = -1.0f;
     gF18TargetName[0] = '\0';
     gF18TargetMob = NULL;
     gF18MobDist2 = -1.0f;
     gF18MobName[0] = '\0';
+    gF18TargetItem = NULL;
+    gF18ItemDist2 = -1.0f;
+    gF18ItemName[0] = '\0';
+    if (!FHReadablePointer(begin) || end < begin || (end - begin) % 8 != 0 ||
+        end - begin > 0x100000ULL) {
+        return;
+    }
     long long scanned = 0;
     long long hNotNull = 0;
     // 循环不变量：钩子位置快照是否可用（帧内不变），提为局部量，避免逐候选读全局。
     const int hookPosOk = gF12HookPosOk;
     for (uint64_t slot = begin; slot < end; slot += 8) {
+        if (scanned >= FH_F18_SCAN_MAX) break;
         uint64_t e = 0;
         if (!FHSafeReadU64(slot, &e) || !FHReadablePointer(e)) { gSelCandUnreadable++; continue; }
 
@@ -1459,6 +1556,8 @@ static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
             gSelNearestMob = (void *)(uintptr_t)e;
             strncpy(gSelMobName, name, sizeof(gSelMobName) - 1);
             gSelMobName[sizeof(gSelMobName) - 1] = '\0';
+        } else if (tc == FH_TGT_ITEM) {
+            gSelItemSeen++;
         } else if (tc == FH_TGT_FB) {
             gSelFallbackSeen++;   // 识别失败 fallback 入池（生物级），计数留痕
         } else {
@@ -1487,10 +1586,10 @@ static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
             }
         }
 
-        // F-18 宽口径：玩家入玩家层（第一优先）；生物/fallback 入生物层（玩家缺席时兜底）。
+        // F-18 宽口径：玩家入玩家层（第一优先）；生物/fallback 入生物层；物品入物品层（玩家/生物缺席时兜底）。
         // 盒心 − 钩子位置 的距离² 取最近；位置/盒快照未闭合时退化为列表顺序兜底（d2=-1 留痕）；
         // 不新增循环、不分配。
-        int inPool = (tc == FH_TGT_PLAYER || tc == FH_TGT_MOB || tc == FH_TGT_FB);
+        int inPool = (tc == FH_TGT_PLAYER || tc == FH_TGT_MOB || tc == FH_TGT_FB || tc == FH_TGT_ITEM);
         if (inPool) {
             float center[3] = {0.0f, 0.0f, 0.0f};
             float d2 = -1.0f;
@@ -1514,6 +1613,16 @@ static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
                     gF18TargetCenter[1] = center[1];
                     gF18TargetCenter[2] = center[2];
                     gF18TargetDist2 = hasDist ? d2 : -1.0f;
+                }
+            } else if (tc == FH_TGT_ITEM) {
+                if (gF18TargetItem == NULL || (hasDist && (gF18ItemDist2 < 0.0f || d2 < gF18ItemDist2))) {
+                    gF18TargetItem = (void *)(uintptr_t)e;
+                    strncpy(gF18ItemName, name, sizeof(gF18ItemName) - 1);
+                    gF18ItemName[sizeof(gF18ItemName) - 1] = '\0';
+                    gF18ItemCenter[0] = center[0];
+                    gF18ItemCenter[1] = center[1];
+                    gF18ItemCenter[2] = center[2];
+                    gF18ItemDist2 = hasDist ? d2 : -1.0f;
                 }
             } else {
                 if (gF18TargetMob == NULL || (hasDist && (gF18MobDist2 < 0.0f || d2 < gF18MobDist2))) {
@@ -1568,7 +1677,7 @@ static void FHF12ProbeDump(void *thisActor, uint64_t x21) {
         gF12HookWin[i] = gF12HookWinOk[i] ? v : 0;
     }
 
-    // 钩子位置浮点锚点 +0x6F4(x)/+0x6F8(y)/+0x6FC(z)（证据 04 §4），直读 3 float（非对齐读）。
+    // R47：真实钩子位置锚点 P=*(hook+0x288) 的 P+0 Vec3（非 +0x6F4；后者实测为调参字段）。
     gF12HookPosOk = FHReadHookPos(hook, gF12HookPos);
 
     // ④ this+0x120 容器：begin/end + 元素[6] 的 vptr→typeinfo→类名
@@ -1645,12 +1754,11 @@ static void FHF12ProbeDump(void *thisActor, uint64_t x21) {
     }
 }
 
-// F-18 选择策略（只读决策骨架）：玩家层优先；无玩家 → 生物/fallback 层；都无 → OTHER。
-// ❓ 游戏目标选择入口（fetchEntities 谓词 / 锁定目标指针）静态未定位，本函数只产出应选类别诊断，
-//    不回写候选顺序、不改谓词、不写实体字段。
+// F-18 选择策略（只读决策）：玩家层优先；无玩家 → 生物/fallback 层；其次物品层；都无 → OTHER。
 static FHTargetClass FHSelectionPolicy(void) {
     if (gF18TargetPlayer != NULL) return FH_TGT_PLAYER;
-    if (gF18TargetMob != NULL)     return FH_TGT_MOB;
+    if (gF18TargetMob != NULL)    return FH_TGT_MOB;
+    if (gF18TargetItem != NULL)   return FH_TGT_ITEM;
     return FH_TGT_OTHER;
 }
 
@@ -1660,6 +1768,7 @@ static const char *FHTargetClassName(FHTargetClass c) {
         case FH_TGT_MOB:    return "生物";
         case FH_TGT_LOCAL:  return "自身";
         case FH_TGT_FB:     return "容错";
+        case FH_TGT_ITEM:   return "物品";
         default:            return "其他";
     }
 }
@@ -1744,9 +1853,10 @@ static int FHF19BreakerOnFault(void) {
     return gF19BreakerTripped;
 }
 
-// F-19 强制吸附推进（R32 加固版）。hookThis=钩子实体指针（judge 站点 this）。
-// 每判定帧调用一次，O(1) 单目标，无循环、无分配。写范围红线：仅 +0x6F4/+0x6F8/+0x6FC 三个 float；
-// 不写速度/命中/其他字段；任一闸不过 = 整条路径透传原版，不写任何内存。
+// R47 追踪吸附推进（开关B）。hookThis=钩子实体指针（judge 站点 this）。
+// 每判定帧由活钩 tick 内的 judge（slot91 站点）调用一次；O(1) 单目标、无循环、无分配。
+// 写通道（二进制实证）：P=*(hook+0x288)；写 P+0 位置、P+0x18 速度/位移；不碰 +0x6F4/6F8/6FC、不碰渲染字段。
+// 安全闸：目标有效 + 坐标有限/世界内 + 距离≤8格 + 单 tick ≤1.5格 + 写后读回校验/回滚 + 每竿熔断。
 static void FHF19Update(void *hookThis) {
     if (!FHEnabled()) {
         gF19On = 0;
@@ -1754,7 +1864,6 @@ static void FHF19Update(void *hookThis) {
         return;
     }
     // 开关B「追踪吸附」关闭：整条 homing 链不干预，清本竿态、走原版判定。
-    // 与开关A（碰撞箱增强）互不干扰：F0 盒在 FHFetchBoxLogic 独立门控。
     if (!gHomingOn) {
         gF19On = 0;
         FHF19ResetCast();
@@ -1768,18 +1877,18 @@ static void FHF19Update(void *hookThis) {
     uint64_t hook = (uint64_t)(uintptr_t)hookThis;
     if (!FHReadablePointer(hook)) { gF19PassiveFrames++; return; }
 
-    // 生命周期环只读（首 N 帧采集，供真机差分对账；不参与写决策）。
+    // 只读采样环（R47：真实位置 P+0；+0x724/+0x73C 为 4 字节、+0x720 为 8 字节，走非对齐读避免对齐守卫漏采）。
     if (gF19PosRingN < FH19_RING_N) {
-        float hp[3] = {0,0,0};
+        float hp[3] = {0, 0, 0};
         if (FHReadHookPos(hook, hp)) {
             int i = gF19PosRingN;
             memcpy(gF19PosRing[i], hp, sizeof(gF19PosRing[i]));
             gF19PosRingOk[i] = 1;
             gF19PosRingN++;
             uint64_t cd = 0, gate = 0, dbl = 0;
-            if (FHSafeReadU64(hook + 0x724ULL, &cd) &&
-                FHSafeReadU64(hook + 0x73CULL, &gate) &&
-                FHSafeReadU64(hook + 0x720ULL, &dbl)) {
+            if (FHReadUnalignedU64(hook + 0x724ULL, &cd) &&
+                FHReadUnalignedU64(hook + 0x73CULL, &gate) &&
+                FHReadUnalignedU64(hook + 0x720ULL, &dbl)) {
                 gF19LifeCountdown[i] = (int)(cd & 0xFFFFFFFFULL);
                 gF19LifeGating[i] = (int)(gate & 0xFFULL);
                 memcpy(&gF19LifeDouble[i], &dbl, 8);
@@ -1788,26 +1897,28 @@ static void FHF19Update(void *hookThis) {
         }
     }
 
-    // R36：恢复 +0x71C 飞行态门槛；关闭/收竿后不再往钩子实体写位置（之前无门槛直写导致卡死/变形）。
-    uint64_t activeRaw = 0;
-    int activeOk = FHReadUnalignedU64(hook + FH19_ACTIVE_OFF, &activeRaw);
-    if (!activeOk || activeRaw == 0) {
-        FHF19ResetCast();
-        gF19PassiveFrames++;
-        return;
-    }
-
-    // ── 熔断禁用：本竿已熔断 → 全程透传原版，不再写 ──
+    // 熔断：本竿写校验失败/非法坐标累计超阈值 → 本竿剩余时间不写，交原版判定。
     if (gF19BreakerTripped) {
         gF19PassiveFrames++;
         return;
     }
 
-    // 玩家层优先；无玩家时取生物/fallback 层兜底。
-    int useMobTier = (gF18TargetPlayer == NULL && gF18TargetMob != NULL);
-    void *tgt = (void *)(uintptr_t)(useMobTier ? gF18TargetMob : gF18TargetPlayer);
-
-    // ── 闸② 目标存活：vptr/typeinfo 可读才采用；失效/悬挂指针不当目标 ──
+    // 目标层：玩家（第一优先）→ 生物/fallback → 物品（ItemActor）；各层取最近盒心。
+    void *tgt = NULL;
+    const float *srcCenter = NULL;
+    const char *srcName = NULL;
+    FHTargetClass tierClass = FH_TGT_OTHER;
+    if (gF18TargetPlayer != NULL) {
+        tgt = gF18TargetPlayer; srcCenter = gF18TargetCenter; srcName = gF18TargetName;
+        tierClass = FH_TGT_PLAYER;
+    } else if (gF18TargetMob != NULL) {
+        tgt = gF18TargetMob; srcCenter = gF18MobCenter; srcName = gF18MobName;
+        tierClass = FH_TGT_MOB;
+    } else if (gF18TargetItem != NULL) {
+        tgt = gF18TargetItem; srcCenter = gF18ItemCenter; srcName = gF18ItemName;
+        tierClass = FH_TGT_ITEM;
+    }
+    // 闸② 目标存活：vptr/typeinfo 可读才采用；失效/悬挂指针不当目标。
     if (tgt != NULL) {
         uint64_t vp = 0, ti = 0;
         if (!FHSafeReadU64((uint64_t)(uintptr_t)tgt, &vp) || !FHReadablePointer(vp) ||
@@ -1816,35 +1927,30 @@ static void FHF19Update(void *hookThis) {
         }
     }
     gF19Target = tgt;
-    if (gF19Target == NULL) {
+    if (gF19Target == NULL || srcCenter == NULL) {
         // 无目标 = 零干预：清状态走原版，不写任何内存。
         FHF19ResetCast();
         gF19WriteSkipNoTgt++;
         gF19PassiveFrames++;
         return;
     }
-    const float *srcCenter = useMobTier ? gF18MobCenter : gF18TargetCenter;
-    const char  *srcName   = useMobTier ? gF18MobName   : gF18TargetName;
-    float srcDist2 = useMobTier ? gF18MobDist2 : gF18TargetDist2;
     memcpy(gF19TargetCenter, srcCenter, sizeof(gF19TargetCenter));
-    strncpy(gF19TargetName, srcName, sizeof(gF19TargetName) - 1);
+    strncpy(gF19TargetName, srcName ?: "?", sizeof(gF19TargetName) - 1);
     gF19TargetName[sizeof(gF19TargetName) - 1] = '\0';
-    gF19VerdictTier = useMobTier ? FH_TGT_MOB : FH_TGT_PLAYER;
-    gHomingReaims++;  // 每判定帧重新瞄准最近玩家/生物（玩家层优先）
+    gF19VerdictTier = tierClass;
+    gHomingReaims++;  // 每判定帧重新瞄准最近目标
 
-    // 闸③ 钩子坐标三 float 可读；目标盒心/钩子坐标均做有限性 + 世界边界双校验。
-    // 任一边非法（NaN/Inf/超 3.0e7）→ 本帧透传，不写任何内存。
-    gF19HookPosOk = FHReadHookPos(hook, gF19HookPos);
-    int hookWorld = gF19HookPosOk && FH19CoordValidWorld(gF19HookPos);
-    int tgtWorld  = FH19CoordValidWorld(gF19TargetCenter);
-    // R34：检查本帧目标距离 srcDist2；旧代码读上一帧/重置后的 gF19Dist2(-1) → 每竿必熔断、追踪吸附永不生效。
-    // R34：目标盒/钩子距离暂时读不到（srcDist2<0）只是本帧无数据，不计故障；否则玩家 AABB 尚未
-    // 解析出来的第一帧就会熔断。只有坐标非法（NaN/超界）才累计故障。
-    if (srcDist2 < 0.0f) {
+    // 闸③ 真实钩子状态可读（P=*(hook+0x288)；位置 P+0、速度 P+0x18）；目标盒心/钩子坐标做有限性+世界边界校验。
+    // 注：judge 仅在活钩 tick(F 0x106FB64A8→0x106FB681C) 内被调用，不再使用错误的 +0x71C 门槛。
+    float hookVel[3] = {0.0f, 0.0f, 0.0f};
+    gF19HookPosOk = FHReadHookState(hook, gF19HookPos, hookVel);
+    if (!gF19HookPosOk) {
         gF19SrcRangeFail++;
         gF19PassiveFrames++;
         return;
     }
+    int hookWorld = FH19CoordValidWorld(gF19HookPos);
+    int tgtWorld  = FH19CoordValidWorld(gF19TargetCenter);
     if (!tgtWorld || !hookWorld) {
         gF19SrcRangeFail++;
         gF19WriteSkipBadCoord++;
@@ -1852,139 +1958,117 @@ static void FHF19Update(void *hookThis) {
         gF19PassiveFrames++;
         return;
     }
-
-    // 钩子中心：优先环内最新帧；缺快照则沿用 F-12 首帧位置。
-    if (gF19PosRingN > 0 && gF19PosRingOk[gF19PosRingN - 1]) {
-        int last = gF19PosRingN - 1;
-        gF19HookCenter[0] = gF19PosRing[last][0];
-        gF19HookCenter[1] = gF19PosRing[last][1];
-        gF19HookCenter[2] = gF19PosRing[last][2];
-    } else if (gF12HookPosOk) {
-        memcpy(gF19HookCenter, gF12HookPos, sizeof(gF19HookCenter));
-    }
-
-    gF19Dist2 = srcDist2;
-    // 掉头检测：上一帧在近距带内、本帧距离反而变大 → 判定越过目标，记掉头；下一帧继续朝当前目标拐弯追。
-    if (gF19PrevDist2 >= 0.0f && gF19Dist2 > gF19PrevDist2 && gF19PrevDist2 <= FH19_TURN_BAND_D2) {
-        gHomingTurnarounds++;
-    }
-    gF19PrevDist2 = gF19Dist2;
-    int inLock = (gF19Dist2 >= 0.0f && gF19Dist2 <= FH19_LOCK_RADIUS * FH19_LOCK_RADIUS);
-    gF19InLock = inLock;
-    if (inLock) {
-        if (gF19State != FH19_LOCKED) gF19LockCount++;
-        gF19State = FH19_LOCKED;
-        gF19ChaseFrames = 0;  // 已入命中半径：追击帧清零
-    } else {
-        gF19State = FH19_TRACK;
-        gF19ChaseFrames++;
-    }
-
-    // 帧数熔断：homing 定盘要求「永不放弃直到命中或收竿」，300 帧熔断不再停写；
-    // 追击帧仅作状态卡留痕（FH19_MAX_CHASE_FRAMES 常量保留供回溯对照）。
-    // 数据安全闸仍为故障熔断（NaN/回滚/越界，FH19_FAULT_LIMIT=3），不放松。
-    gF19FrameBreakerTripped = 0;
-
-    // ── 写频降半：隔帧写入；判定/校验/记账每帧照常 ──
-    gF19WritePhase ^= 1;
-#if FH19_WRITE_HALVE
-    if (gF19WritePhase != 0) {
+    uint64_t p = 0;
+    if (!FHSafeReadU64(hook + FH_HOOK_POS_PTR_OFF, &p) || !FHReadablePointer(p)) {
+        gF19SrcRangeFail++;
         gF19PassiveFrames++;
         return;
     }
-#endif
+    // 写前防护：P 必须不在主程序只读镜像（__TEXT/__DATA_CONST），避免向只读页 memcpy 导致崩溃。
+    {
+        uint64_t pVA = p - (uint64_t)gSlide;
+        if (pVA >= FH_TEXT_VMADDR && pVA < FH_DCONST_VMADDR + FH_DCONST_VMSIZE) {
+            gF19SrcRangeFail++;
+            gF19PassiveFrames++;
+            return;
+        }
+    }
 
-// homing 路线 a→b→c：方向向量先算一次，供三条路线复用；热路径无循环、无堆分配。
     float dx = gF19TargetCenter[0] - gF19HookPos[0];
     float dy = gF19TargetCenter[1] - gF19HookPos[1];
     float dz = gF19TargetCenter[2] - gF19HookPos[2];
-    float d = sqrtf(dx * dx + dy * dy + dz * dz);
+    float d2 = dx * dx + dy * dy + dz * dz;
+    float d = sqrtf(d2);
     if (!isfinite(d)) {
         FHF19BreakerOnFault();
         gF19PassiveFrames++;
         return;
     }
-    gHomingRoute = 0;
+    // 钩子中心/距离快照（状态卡/取证字段）。
+    memcpy(gF19HookCenter, gF19HookPos, sizeof(gF19HookCenter));
+    gF19Dist2 = d2;
+    // 掉头检测：上一帧在近距带内、本帧距离反而变大 → 记越过；下一帧继续朝当前目标收敛。
+    if (gF19PrevDist2 >= 0.0f && gF19Dist2 > gF19PrevDist2 && gF19PrevDist2 <= FH19_TURN_BAND_D2) {
+        gHomingTurnarounds++;
+    }
+    gF19PrevDist2 = gF19Dist2;
+    int inLock = (d <= FH19_LOCK_RADIUS);
+    gF19InLock = inLock;
 
-    // ── 路线 a（首选）：写游戏自有的「瞄准/目标点」字段，交游戏物理自己拐弯 ──
-    // 偏移 gHomingAimPointOff 静态未闭合（0=未定位，需真机探针回收）；闭合前跳过，不盲写偏移。
-    if (gHomingAimPointOff != 0) {
-        char *ab = (char *)(uintptr_t)hook;
-        memcpy(ab + gHomingAimPointOff, gF19TargetCenter, sizeof(gF19TargetCenter));
-        gHomingRoute = 1;
+    // 进入停写半径：状态置锁定，不再写内存；交原版窄相判定自然触发收竿/命中，避免抖动/过冲。
+    if (d <= FH_HOMING_STOP_DIST) {
+        if (gF19State != FH19_LOCKED) gF19LockCount++;
+        gF19State = FH19_LOCKED;
+        gF19ChaseFrames = 0;
+        gF19PassiveFrames++;
+        return;
+    }
+    if (inLock) {
+        if (gF19State != FH19_LOCKED) gF19LockCount++;
+        gF19ChaseFrames = 0;
+    } else {
+        gF19State = FH19_TRACK;
+        gF19ChaseFrames++;
+    }
+    gF19FrameBreakerTripped = 0;
+
+    // 最大吸附距离：超过 8 格不写（避免隔墙/远距离强制拉扯；宽相查询盒本身只扩到 6 格）。
+    if (d > FH_HOMING_MAX_RANGE) {
+        gHomingWriteSkips++;
+        gF19PassiveFrames++;
+        return;
     }
 
-    // ── 路线 b（次选）：速度向量重定向向玩家，保留原速率（模长不衰减、方向不变原则的反向实现）──
-    // 偏移 gHomingVelOff 静态未闭合（0=未定位，需真机探针回收）；闭合前跳过。
-    if (gHomingRoute == 0 && gHomingVelOff != 0) {
-        char *vb = (char *)(uintptr_t)hook;
-        float vel[3] = {0.0f, 0.0f, 0.0f};
-        memcpy(vel, vb + gHomingVelOff, sizeof(vel));
-        float mag = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
-        if (mag > 1e-6f && d > 1e-6f) {
-            float inv = 1.0f / d;
-            float nv[3] = {dx * inv, dy * inv, dz * inv};
-            float wv[3] = {nv[0] * mag, nv[1] * mag, nv[2] * mag};
-            memcpy(vb + gHomingVelOff, wv, sizeof(wv));
-            gHomingRoute = 2;
-        }
+    // 限步朝目标盒心推进：每 tick ≤1.5 格，接近时按剩余距离收敛到 stop 半径，不过冲/不振荡。
+    float remaining = d - FH_HOMING_STOP_DIST;
+    if (remaining < 0.0f) remaining = 0.0f;
+    float stepLen = (remaining > FH_HOMING_MAX_STEP) ? FH_HOMING_MAX_STEP : remaining;
+    if (!(stepLen > 1e-4f)) {
+        gF19PassiveFrames++;
+        return;
+    }
+    if (remaining > FH_HOMING_MAX_STEP) gF19ClampCount++;
+    float inv = 1.0f / d;
+    float step[3] = { dx * inv * stepLen, dy * inv * stepLen, dz * inv * stepLen };
+    float newPos[3] = { gF19HookPos[0] + step[0], gF19HookPos[1] + step[1], gF19HookPos[2] + step[2] };
+    if (!FH19CoordValidWorld(newPos)) {
+        FHF19BreakerOnFault();
+        gF19PassiveFrames++;
+        return;
     }
 
-    // ── 路线 c（末选）：位置 snap（现有 F-19 三处 float 直写；编译期开关，默认 0）──
-#if FH19_SNAP_DEFAULT && FH19_WRITE_ALLOWED
-    {
-        // R36：恢复 5 格/帧上限与基于当前钩子位置的增量追击（直接瞬移目标中心会破坏钩子形态并卡死）。
-        float step[3] = {dx, dy, dz};
-        if (d > FH19_MAX_STEP_M) {
-            float s = FH19_MAX_STEP_M / d;
-            step[0] = dx * s;
-            step[1] = dy * s;
-            step[2] = dz * s;
-            gF19ClampCount++;
-        }
-        float newPos[3] = {
-            gF19HookPos[0] + step[0],
-            gF19HookPos[1] + step[1],
-            gF19HookPos[2] + step[2]
-        };
-        // R34：newPos 是世界坐标，必须用世界边界(3e7)校验；FHFinite3 是 AABB ±512 专用，
-        // 世界坐标常见超过 ±512，旧守卫会每帧判非法并熔断，导致位置 snap 永远写不出。
-        if (!FH19CoordValidWorld(newPos)) {
-            FHF19BreakerOnFault();
-            gF19PassiveFrames++;
-            return;
-        }
+    // 写 P+0（位置）与 P+0x18（速度/位移）：与 judge 扫掠段、物理速度、引擎同步同源。
+    // 写前快照 → 写 → 读回校验 → 不一致立即回滚并熔断；绝不写 +0x6F4/6F8/6FC、命中/收竿/渲染字段。
+    float oldPos[3] = {gF19HookPos[0], gF19HookPos[1], gF19HookPos[2]};
+    float oldVel[3] = {hookVel[0], hookVel[1], hookVel[2]};
+    float newVel[3] = {step[0], step[1], step[2]};
+    char *pb = (char *)(uintptr_t)p;
+    memcpy(pb, newPos, sizeof(newPos));
+    memcpy(pb + FH_HOOK_VEL_OFF, newVel, sizeof(newVel));
 
-        float prev[3];
-        memcpy(prev, gF19HookPos, sizeof(prev));
-        char *base = (char *)(uintptr_t)hook;
-        memcpy(base + gF19PosOffX, &newPos[0], 4);
-        memcpy(base + gF19PosOffY, &newPos[1], 4);
-        memcpy(base + gF19PosOffZ, &newPos[2], 4);
-
-        float rb[3] = {0,0,0};
-        int rbOk = FHReadHookPos(hook, rb);
-        int match = rbOk &&
-                    fabsf(rb[0] - newPos[0]) < 1e-3f &&
-                    fabsf(rb[1] - newPos[1]) < 1e-3f &&
-                    fabsf(rb[2] - newPos[2]) < 1e-3f;
-        if (match) {
-            gF19WriteCount++;
-            memcpy(gF19HookPos, rb, sizeof(rb));
-            if (gHomingRoute == 0) gHomingRoute = 3;
-        } else {
-            // 读回不一致：回滚上一帧坐标，绝不留脏数据；计入故障并走熔断。
-            memcpy(base + gF19PosOffX, &prev[0], 4);
-            memcpy(base + gF19PosOffY, &prev[1], 4);
-            memcpy(base + gF19PosOffZ, &prev[2], 4);
-            gF19WriteRbFail++;
-            FHF19BreakerOnFault();
-        }
+    float rbPos[3] = {0, 0, 0}, rbVel[3] = {0, 0, 0};
+    int rbOk = FHReadHookState(hook, rbPos, rbVel);
+    int match = rbOk &&
+                fabsf(rbPos[0] - newPos[0]) < 1e-3f &&
+                fabsf(rbPos[1] - newPos[1]) < 1e-3f &&
+                fabsf(rbPos[2] - newPos[2]) < 1e-3f &&
+                fabsf(rbVel[0] - newVel[0]) < 1e-3f &&
+                fabsf(rbVel[1] - newVel[1]) < 1e-3f &&
+                fabsf(rbVel[2] - newVel[2]) < 1e-3f;
+    if (match) {
+        gF19WriteCount++;
+        gHomingWrites++;
+        gHomingRoute = 2;
+        memcpy(gF19HookPos, rbPos, sizeof(gF19HookPos));
+        memcpy(gF19HookCenter, rbPos, sizeof(gF19HookCenter));
+    } else {
+        // 读回不一致：立即回滚上一帧位置/速度，绝不留脏数据；计入故障并走熔断。
+        memcpy(pb, oldPos, sizeof(oldPos));
+        memcpy(pb + FH_HOOK_VEL_OFF, oldVel, sizeof(oldVel));
+        gF19WriteRbFail++;
+        gHomingRbFails++;
+        FHF19BreakerOnFault();
     }
-    // ── 命中兜底：设计上永不接 ──
-    // F-19 只做坐标追击，绝不写命中 actor / 收竿 / 状态字段；追到目标 AABB 后交原版线段-盒判定。
-    // 钩子侧命中 actor 指针偏移、代理方法槽位静态未闭合；gF19HitFallbackWrite 恒 0 供状态卡取证。
-#endif
 }
 
 // 接入点 B（每 tick 推进入口）预留 C 侧入口：真机从 FishingHook vtable 槽簇映射出 tick 槽
@@ -2319,7 +2403,7 @@ __asm__(
 );
 
 // ─────────────────────────────────────────────────────────────
-// slot 0xD60 还原槽替代函数：无条件透传原谓词返回值，再做探针记录
+// FishingHook vtable+0x2E0（0x106CF9434，mov w0,#0; ret）还原槽替代函数：无条件透传原谓词返回值并记录
 // ─────────────────────────────────────────────────────────────
 
 __attribute__((noinline))
@@ -2381,6 +2465,19 @@ static BOOL FHAddrInText(uint64_t va) {
     return (va >= FH_TEXT_VMADDR) && (va < FH_TEXT_VMADDR + FH_TEXT_VMSIZE);
 }
 
+// R47 类身份守卫：FishingHook vtable 必须满足 (vt-slide)==0x10EF0A6E0 且 vtable[-1] 解出的 typeinfo
+// == 0x10EF0BD10+slide（RTTI "11FishingHook"）。锚点漂移/装错类时一律跳过，绝不写无关 vtable。
+static BOOL FHIsFishingHookVtable(uint64_t vtRuntime) {
+    if (vtRuntime == 0) return NO;
+    uint64_t vtStatic = vtRuntime - (uint64_t)gSlide;
+    if (vtStatic != FH_VTABLE_VA) return NO;
+    uint64_t tiRaw = 0;
+    if (!FHSafeReadU64(vtRuntime - 8ULL, &tiRaw)) return NO;
+    if (tiRaw >> 63) return NO;
+    uint64_t ti = 0x100000000ULL + (tiRaw & 0xFFFFFFFFFFFFULL);
+    return (ti == FH_VTABLE_TYPEINFO_VA + (uint64_t)gSlide) ? YES : NO;
+}
+
 // slot91 安装：原 R0 八步模板，自检/写失败只跳过本槽，不影响 d60。
 static BOOL FHInstallSlot91(int64_t slide) {
     // 段归属校验
@@ -2402,7 +2499,12 @@ static BOOL FHInstallSlot91(int64_t slide) {
               (unsigned long long)origVA);
         return NO;
     }
-    FHLog(@"✓ slot91 段归属校验通过：vtable/slot91 在 __DATA_CONST，原函数在 __TEXT");
+    if (!FHIsFishingHookVtable(vtableVA + (uint64_t)slide)) {
+        FHLog(@"✗ slot91：FishingHook 类身份守卫失败（vtable=0x%llX）—— 跳过不写",
+              (unsigned long long)(vtableVA + (uint64_t)slide));
+        return NO;
+    }
+    FHLog(@"✓ slot91 段归属/类身份校验通过：FishingHook vtable/slot91 在 __DATA_CONST，原函数在 __TEXT");
 
     // 换算运行期地址
     uint64_t slotRT  = slotVA  + (uint64_t)slide;
@@ -2471,7 +2573,7 @@ static BOOL FHInstallSlot91(int64_t slide) {
     return YES;
 }
 
-// slot 0xD60 还原槽安装：与 slot91 同一模板，互相独立。
+// FishingHook vtable+0x2E0 还原槽安装（R47 更正自错的 +0xD60）：与 slot91 同一模板，含 FishingHook 类身份守卫。
 static BOOL FHInstallRestoreD60(int64_t slide) {
     // 段归属校验
     uint64_t vtableVA = FH_VTABLE_VA;
@@ -2492,7 +2594,12 @@ static BOOL FHInstallRestoreD60(int64_t slide) {
               (unsigned long long)origVA);
         return NO;
     }
-    FHLog(@"✓ d60 段归属校验通过：vtable/还原槽 在 __DATA_CONST，原函数在 __TEXT");
+    if (!FHIsFishingHookVtable(vtableVA + (uint64_t)slide)) {
+        FHLog(@"✗ d60：FishingHook 类身份守卫失败（vtable=0x%llX）—— 跳过不写",
+              (unsigned long long)(vtableVA + (uint64_t)slide));
+        return NO;
+    }
+    FHLog(@"✓ d60 段归属/类身份校验通过：FishingHook vtable/+0x2E0 在 __DATA_CONST，原函数在 __TEXT");
 
     // 换算运行期地址
     uint64_t slotRT  = slotVA  + (uint64_t)slide;
@@ -2580,7 +2687,11 @@ static BOOL FHInstallSlot89(int64_t slide) {
               (unsigned long long)origVA);
         return NO;
     }
-    FHLog(@"✓ slot89 段归属校验通过：槽在 __DATA_CONST，原函数在 __TEXT");
+    if (!FHIsFishingHookVtable(FH_VTABLE_VA + (uint64_t)slide)) {
+        FHLog(@"✗ slot89：FishingHook 类身份守卫失败 —— 跳过不写");
+        return NO;
+    }
+    FHLog(@"✓ slot89 段归属/类身份校验通过：FishingHook 槽在 __DATA_CONST，原函数在 __TEXT");
 
     uint64_t slotRT = slotVA + (uint64_t)slide;
     uint64_t origRT = origVA + (uint64_t)slide;
@@ -2690,7 +2801,7 @@ static void FHTeardownAll(void) {
     }
     gSlot91Orig = NULL;
 
-    // d60（vtable+0xD60）
+    // d60（R47：FishingHook vtable+0x2E0；旧 +0xD60 实为 LeashKnot 槽，已废弃）
     if (gRestoreOrigFrozen) {
         uint64_t slotRT = FH_VTABLE_VA + FH_RESTORE_SLOT_OFF + (uint64_t)slide;
         void **p = (void **)(uintptr_t)slotRT;
@@ -2759,9 +2870,10 @@ void FHGameHookInstall(void) {
         return;
     }
 
-    FHLog(@"──────── v6-R31-FH-QC：F0 宽相盒放大(sret 透传) + BlockSource 类守卫 + 窄相垫 · 安装开始 ────────");
-    FHLog(@"方案：F0=gF0Enable=%d · 窄相垫安装=gPadInstallEnable=%d · BlockSource vtable=0x%llX",
-          (int)gF0Enable, (int)gPadInstallEnable, (unsigned long long)FH_BLOCKSOURCE_VTABLE_VA);
+    FHLog(@"──────── v6-R47-FH-QC：BlockSource F0 宽相盒 + 窄相分轴垫(W/H) + 真实P位置/速度吸附 · 安装开始 ────────");
+    FHLog(@"方案：F0=gF0Enable=%d · 窄相垫安装=gPadInstallEnable=%d · BlockSource vtable=0x%llX · FishingHook typeinfo=0x%llX",
+          (int)gF0Enable, (int)gPadInstallEnable, (unsigned long long)FH_BLOCKSOURCE_VTABLE_VA,
+          (unsigned long long)FH_VTABLE_TYPEINFO_VA);
     FHLog(@"vtable 所在段：__DATA_CONST [0x%llX, 0x%llX) maxprot=RW-(0x3)",
           (unsigned long long)FH_DCONST_VMADDR,
           (unsigned long long)(FH_DCONST_VMADDR + FH_DCONST_VMSIZE));
@@ -2776,9 +2888,9 @@ void FHGameHookInstall(void) {
     gPadSiteVA = (uintptr_t)(FH_PAD_SITE_STATIC + (uint64_t)slide);
     gScanMode  = 0;
     FHPadRefresh();
-    FHLog(@"窄相垫站点 .5914 运行期=0x%llX · R=%.2f · 垫=±%.2f · 使能=%d",
+    FHLog(@"窄相垫站点 .5914 运行期=0x%llX · R=%.2f · 垫X/Z=%.2f Y=%.2f · 使能=%d",
           (unsigned long long)gPadSiteVA, (double)FHP3Radius(),
-          (double)gPadPos, gPadEnable);
+          (double)gPadPos, (double)gPadPosZ, gPadEnable);
     FHLog(@"主程序 slide = 0x%llX", (unsigned long long)slide);
 
     // 三个槽位互相独立：任一自检/安装失败只跳过该槽，不影响其它
@@ -2830,7 +2942,7 @@ NSString *FHGameHookStatus(void) {
                         FHEnabled() ? @"开" : @"关", (double)FHP3Radius()];
     if (gInstalled) {
         return [NSString stringWithFormat:
-                @"%@ · v6-R31-FH-QC · slot91 调用 %d 次 · d60 调用 %lld 次 · 待配对=%d · %@",
+                @"%@ · v6-R47-FH-QC · slot91 调用 %d 次 · d60(+0x2E0) 调用 %lld 次 · 待配对=%d · %@",
                 prefix, (int)gHookCallCount, (long long)gD60CallCount,
                 gProbePending ? 1 : 0, gStatus];
     }
@@ -2851,12 +2963,14 @@ NSString *FHGameHookProbeSummary(void) {
                     (unsigned long long)gP3LastEndRaw];
     // ── P3.12 窄相垫（本轮主判读项，置顶防裁剪）──
     {
-        [s appendFormat:@"P3.14：开关A碰撞箱=%s · F0=%d · 宽(X/Z)=%.2f · 高(Y)=%.2f · 窄相垫安装=%d · BlockSource类守卫拦截=%lld\n",
+        [s appendFormat:@"P3.14：开关A碰撞箱=%s · F0=%d · 宽(X/Z)=%.2f · 高(Y)=%.2f · 窄相有效垫X/Z=%.2f Y=%.2f · 宽相垫安装=%d · BlockSource类守卫拦截=%lld\n",
                          gF0BoxOn ? "开" : "关", (int)gF0Enable, (double)gF0BoxW, (double)gF0BoxH,
+                         (double)gPadPos, (double)gPadPosZ,
                          (int)gPadInstallEnable, (long long)gF0ClassGuardTrip];
-        [s appendFormat:@"  穿体扫掠：膨胀生效帧=%lld · 位移截断=%lld · 防护态=%s\n",
+        [s appendFormat:@"  穿体扫掠(真实P位置)：膨胀生效帧=%lld · 位移截断=%lld · 防护态=%s · 吸附查询扩6格帧=%lld\n",
                          (long long)gF0SweepFrames, (long long)gF0SweepGuardTripped,
-                         (gF0BoxOn && (gF0BoxW > 0.0f || gF0BoxH > 0.0f)) ? "生效" : "关闭"];
+                         (gF0BoxOn && (gF0BoxW > 0.0f || gF0BoxH > 0.0f)) ? "生效" : "关闭",
+                         (long long)gF0HomingQueryBumps];
         long long hits = 0, r1 = 0, r0 = 0;
         int n = 0;
         for (int i = 0; i < FH_PAD_MAX; i++) {
@@ -2866,8 +2980,8 @@ NSString *FHGameHookProbeSummary(void) {
             r1   += *gPadRet1Ptrs[i];
             r0   += *gPadRet0Ptrs[i];
         }
-        [s appendFormat:@"P3.12 窄相垫：R=%.2f · 垫=±%.2f · 使能=%d · 已装=%d/%d · 尝试=%lld 失败=%lld\n",
-                         (double)FHP3Radius(), (double)gPadPos, gPadEnable, n, FH_PAD_MAX,
+        [s appendFormat:@"P3.12 窄相垫：R=%.2f · 垫X/Z=±%.2f · 垫Y=±%.2f · 使能=%d · 已装=%d/%d · 尝试=%lld 失败=%lld\n",
+                         (double)FHP3Radius(), (double)gPadPos, (double)gPadPosZ, gPadEnable, n, FH_PAD_MAX,
                          (long long)gPadInstallTries, (long long)gPadInstallFail];
         [s appendFormat:@"P3.12 垫统计：候选检查=%lld · 站点命中=%lld · 谓词1=%lld · 谓词0=%lld · vt域外=%lld · 槽非TEXT=%lld\n",
                          (long long)gPadCandSeen, hits, r1, r0,
@@ -2972,18 +3086,20 @@ NSString *FHGameHookProbeSummary(void) {
     [s appendFormat:@"F-11 候选族：Player/LocalPlayer/ServerPlayer 进入候选=%lld（总扫描=%lld）\n",
                     (long long)gEntityPlayerFamily, (long long)gEntityScanned];
 
-    // F-14/F-18 目标分类（宽口径：玩家/生物/fallback 入池，玩家优先；自身/其他排除）
-    [s appendFormat:@"F-18 分类：玩家=%lld · 生物=%lld · 容错入池=%lld · 自身=%lld · 其他=%lld · 读取失败跳过=%lld\n",
-                    (long long)gSelPlayerSeen, (long long)gSelMobSeen,
+    // F-14/F-18 目标分类（R47 宽口径：玩家/生物/fallback/物品入池，玩家优先；自身/其他排除）
+    [s appendFormat:@"F-18 分类：玩家=%lld · 生物=%lld · 物品=%lld · 容错入池=%lld · 自身=%lld · 其他=%lld · 读取失败跳过=%lld\n",
+                    (long long)gSelPlayerSeen, (long long)gSelMobSeen, (long long)gSelItemSeen,
                     (long long)gSelFallbackSeen, (long long)gSelLocalSeen,
                     (long long)gSelOtherSeen, (long long)gSelCandUnreadable];
     [s appendFormat:@"F-18 玩家层=%p(%s) · 距²=%.2f\n",
                     gF18TargetPlayer, gF18TargetName[0] ? gF18TargetName : "?",
                     (double)gF18TargetDist2];
-    [s appendFormat:@"F-18 生物层=%p(%s) · 距²=%.2f · 策略应选=%s\n",
+    [s appendFormat:@"F-18 生物层=%p(%s) · 距²=%.2f · 物品层=%p(%s) 距²=%.2f · 策略应选=%s\n",
                     gF18TargetMob, gF18MobName[0] ? gF18MobName : "?",
-                    (double)gF18MobDist2, FHTargetClassName(FHSelectionPolicy())];
-    // F-19 强制吸附（R32 暴力路径：帧级 snap 到目标盒心；写三处位置 float，读回校验）
+                    (double)gF18MobDist2,
+                    gF18TargetItem, gF18ItemName[0] ? gF18ItemName : "?",
+                    (double)gF18ItemDist2, FHTargetClassName(FHSelectionPolicy())];
+    // F-19 / R47 追踪吸附（真实 P+0 位置 / P+0x18 速度限步推进；写后读回校验/回滚/熔断）
     {
         const char *f19State = gF19State == FH19_LOCKED ? "命中" :
                                gF19State == FH19_TRACK  ? "追踪" : "空闲";
@@ -2995,11 +3111,11 @@ NSString *FHGameHookProbeSummary(void) {
                         (long long)gF19LockCount, FHTargetClassName(gF19VerdictTier),
                         f19Passive, gF19Target, gF19TargetName[0] ? gF19TargetName : "?",
                         (double)gF19Dist2];
-        [s appendFormat:@"  目标坐标(盒心+0x290)=(%.2f, %.2f, %.2f) · 钩子坐标(写前,+0x6F4/6F8/6FC)=(%s%.2f, %.2f, %.2f)\n",
+        [s appendFormat:@"  目标坐标(盒心+0x290)=(%.2f, %.2f, %.2f) · 钩子坐标(真实P+0)=(%s%.2f, %.2f, %.2f)\n",
                         (double)gF19TargetCenter[0], (double)gF19TargetCenter[1], (double)gF19TargetCenter[2],
                         gF19HookPosOk ? "" : "缺读 ",
                         (double)gF19HookPos[0], (double)gF19HookPos[1], (double)gF19HookPos[2]];
-        [s appendFormat:@"  写回：成功=%lld · 跳过无目标=%lld · 跳过坐标非法=%lld · 读回失败回滚=%lld · 位移钳制=%lld\n",
+        [s appendFormat:@"  写回(P+0位置/P+0x18速度)：成功=%lld · 跳过无目标=%lld · 跳过坐标非法=%lld · 读回失败回滚=%lld · 位移钳制=%lld\n",
                         (long long)gF19WriteCount, (long long)gF19WriteSkipNoTgt,
                         (long long)gF19WriteSkipBadCoord, (long long)gF19WriteRbFail,
                         (long long)gF19ClampCount];
@@ -3007,13 +3123,15 @@ NSString *FHGameHookProbeSummary(void) {
                         gF19BreakerTripped ? "禁用" : "启用",
                         (long long)gF19FaultCount, (long long)gF19BreakerCount,
                         (long long)gF19PassiveFrames];
-        // homing 暴力追击：开关B状态 + 实际走通路线 + 重新瞄准/掉头计数。
+        // homing 追击：开关B状态 + 实际写通路线 + 重新瞄准/掉头计数。
         const char *hRoute = gHomingRoute == 1 ? "a·瞄准点" :
-                             gHomingRoute == 2 ? "b·速度" :
-                             gHomingRoute == 3 ? "c·位置snap" : "未干预";
-        [s appendFormat:@"  homing：开关B=%s · 路线=%s · 追击帧=%lld · 重新瞄准=%lld · 掉头=%lld\n",
+                             gHomingRoute == 2 ? "b·位置+速度" :
+                             gHomingRoute == 3 ? "c·旧snap(已停用)" : "未干预";
+        [s appendFormat:@"  homing：开关B=%s · 路线=%s · 追击帧=%lld · 重新瞄准=%lld · 掉头=%lld · 写成功=%lld 远跳=%lld 回滚=%lld\n",
                         gHomingOn ? "开" : "关", hRoute, (long long)gHomingFrames,
-                        (long long)gHomingReaims, (long long)gHomingTurnarounds];
+                        (long long)gHomingReaims, (long long)gHomingTurnarounds,
+                        (long long)gHomingWrites, (long long)gHomingWriteSkips,
+                        (long long)gHomingRbFails];
         // ── 取证字段：本帧入半径 / 命中兜底写 / 源坐标校验失败 / 追击累计帧 / 帧数熔断 / 变体 ──
         [s appendFormat:@"  取证：本帧入半径=%d · 命中兜底写=%lld · 源坐标校验失败=%lld · 追击帧=%lld · 帧数熔断=%s(触发%lld)\n",
                         gF19InLock, (long long)gF19HitFallbackWrite,
@@ -3021,9 +3139,9 @@ NSString *FHGameHookProbeSummary(void) {
                         gF19FrameBreakerTripped ? "禁用" : "启用",
                         (long long)gF19FrameBreakerCount];
 #if FH19_SNAP_DEFAULT
-        [s appendFormat:@"  变体：snap 开（坐标追击 · 命中兜底禁用）\n"];
+        [s appendFormat:@"  变体：旧 snap=开（R47 已停用 +0x6F4 写入；实际走 P+0/P+0x18 限步吸附）\n"];
 #else
-        [s appendFormat:@"  变体：snap 关（F0 宽盒为主力 · 纯原版追击）\n"];
+        [s appendFormat:@"  变体：R47 安全吸附（P+0 位置 + P+0x18 速度；≤1.5格/tick、停0.35格、回滚熔断；无旧 +0x6F4 写入）\n"];
 #endif
         [s appendFormat:@"F-19 直取候选：%s · 层级=%d · obj=0x%llX · vptr=0x%llX\n",
                         gF19DirectMatchIdx >= 0 ? FH19KnownVtName(gF19DirectMatchIdx) : "未命中",
@@ -3065,7 +3183,7 @@ NSString *FHGameHookProbeSummary(void) {
                         (void *)gF12ContPtr, (void *)gF12Begin, (void *)gF12End,
                         (void *)gF12Elem6, gF12Elem6Name[0] ? gF12Elem6Name : "?"];
         if (gF12HookPosOk) {
-            [s appendFormat:@"  钩位置(+0x6F4): %.3f %.3f %.3f\n",
+            [s appendFormat:@"  钩位置(真实P+0): %.3f %.3f %.3f\n",
                             gF12HookPos[0], gF12HookPos[1], gF12HookPos[2]];
         }
         [s appendFormat:@"F-12③ 最近候选=%p +0x0C=0x%llX +0x18=0x%llX [%s]\n",
@@ -3078,7 +3196,7 @@ NSString *FHGameHookProbeSummary(void) {
                             gF12CandBox[4], gF12CandBox[2], gF12CandBox[5]];
         }
         if (gF19PosRingN > 0) {
-            [s appendFormat:@"  F-19 位置环 %d/%d 帧（+0x6F4/+0x6F8/+0x6FC，差分对账用）：\n",
+            [s appendFormat:@"  F-19 位置环 %d/%d 帧（真实 P+0 位置，差分对账用）：\n",
                             gF19PosRingN, FH19_RING_N];
             for (int i = 0; i < gF19PosRingN; i++) {
                 if (!gF19PosRingOk[i]) continue;

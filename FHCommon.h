@@ -10,7 +10,7 @@ extern void  FHSetRange(float v);
 extern BOOL  FHEnabled(void);
 extern void  FHSetEnabled(BOOL v);
 
-// P3 slot89 寄存器路线半径 R（格）。0 = 关（纯透传原版 ±0.3）；>0 夹紧 0.3~2.0
+// 主判定半径 R（格）。R=0 时主路线落回原版 ±0.3（需同时关碰撞箱增强才完全透传）；>0 夹紧 0.3~10.0
 extern float FHP3Radius(void);
 extern void  FHSetP3Radius(float v);
 
@@ -36,8 +36,9 @@ extern void FHSaveSettings(void);
 #define FH_F0_BOX_MAX     8.0f
 #define FH_F0_BOX_DEFAULT 2.0f
 
-// F0 宽相搜索盒：宽（X/Z 半宽）+ 高（Y 半高）两个独立参数（格/block）。
-// 盒心不动，三轴半边长取「原半边长」与「宽/高」的较大值；默认近身走位难躲档位。
+// F0 碰撞箱增强：宽（X/Z 半宽）+ 高（Y 半高）两个独立参数（格/block）。
+// R47：开启时既扩大 BlockSource 宽相查询盒，也作为窄相 d9–d12 实体命中 AABB 的 X/Z、Y 分轴垫
+// （与主判定半径 R 路线取较大值）；默认近身走位难躲档位。
 #define FH_F0_W_MIN       1.0f
 #define FH_F0_W_MAX       8.0f
 #define FH_F0_W_DEFAULT   3.0f

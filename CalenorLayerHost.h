@@ -10,6 +10,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+// R46：承载窗根视图完成布局（旋转/分屏/scene 尺寸变化）时在主线程广播，供 2D 歌词在不依赖播放推送的情况下重排。
+FOUNDATION_EXPORT NSNotificationName const CalenorLayerHostDidLayoutNotification;
+
 @interface CalenorLayerHostWindow : UIWindow
 @end
 

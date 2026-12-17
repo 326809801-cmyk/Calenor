@@ -281,7 +281,8 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
         self.recommend = error ? nil : out;
         self.recommendLoading = NO;
         // -43 R14：可见前两屏封面在数据到达时即发起请求，打破"暂停期无绘制帧→不 fetch→不唤醒"循环
-        if (!error) { NSUInteger n = MIN(out.count, 12); for (NSUInteger i = 0; i < n; i++) [DgCovers.shared playlistRounded:out[i] factor:0.1f]; }
+        // R47：预取系数与封面网格实际绘制一致（0.08f），避免预取 0.1 变体后网格 0.08 仍 miss 再派生一份。
+        if (!error) { NSUInteger n = MIN(out.count, 12); for (NSUInteger i = 0; i < n; i++) [DgCovers.shared playlistRounded:out[i] factor:0.08f]; }
         if (error) { self.statusText = DgI18nText(@"Source unavailable. Please retry."); self.statusExpiresNanos = 0; }
     }];
 }
@@ -297,7 +298,7 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
         }
         self.charts = error ? nil : out;
         self.chartsLoading = NO;
-        if (!error) { NSUInteger n = MIN(out.count, 12); for (NSUInteger i = 0; i < n; i++) [DgCovers.shared playlistRounded:out[i] factor:0.1f]; }
+        if (!error) { NSUInteger n = MIN(out.count, 12); for (NSUInteger i = 0; i < n; i++) [DgCovers.shared playlistRounded:out[i] factor:0.08f]; }
         if (error) { self.statusText = DgI18nText(@"Source unavailable. Please retry."); self.statusExpiresNanos = 0; }
     }];
 }
@@ -835,13 +836,15 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
 + (instancetype)shared { static DgCovers *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [DgCovers new]; }); return s; }
 - (instancetype)init {
     if (self = [super init]) {
-        _cache = [NSCache new]; _cache.countLimit = 200;
+        // R47：按像素字节计成本并设总量上限，防止 200 成品 + 400 master 在内存压力下顶到 200MB+，
+        // 触发 CA 回收 backing store → 滚动帧重新 bzero 全屏位图（bzero/CGBitmapFillBytes 停顿来源之一）。
+        _cache = [NSCache new]; _cache.countLimit = 200; _cache.totalCostLimit = 48 * 1024 * 1024;
         _requested = [NSMutableSet set];
         _failedAt = [NSMutableDictionary dictionary];
         _coverState = [NSMutableDictionary dictionary];
         _retriedKeys = [NSMutableSet set];
         _stateQueue = dispatch_queue_create("com.yxtools.cover-state", DISPATCH_QUEUE_SERIAL);
-        _sources = [NSCache new]; _sources.countLimit = 400; // -37 J10（源码 MAX_SOURCES=400）
+        _sources = [NSCache new]; _sources.countLimit = 400; _sources.totalCostLimit = 64 * 1024 * 1024; // -37 J10（源码 MAX_SOURCES=400）；R47 加字节上限
         _pending = [NSMutableDictionary dictionary];
         _fetchingPlain = [NSMutableSet set];
         _stateLock = [NSLock new];
@@ -888,6 +891,15 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
     return state ? (DgCoverState)state.integerValue : DgCoverStateLoading;
 }
 
+// R47：NSCache 成本 = 实际像素字节数（用于 totalCostLimit 内存封顶；拿不到 CGImage 时按 0）。
+static NSUInteger DgImageByteCost(UIImage *img) {
+    CGImageRef cg = img.CGImage;
+    if (!cg) return 0;
+    size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
+    if (w == 0 || h == 0 || w > 8192 || h > 8192) return 0;
+    return (NSUInteger)(w * h * 4);
+}
+
 static NSString *DgCoverURL(NSString *base, int px) {
     if (!base.length) return @"";
     NSString *sep = [base containsString:@"?"] ? @"&" : @"?";
@@ -919,21 +931,35 @@ static _Atomic NSUInteger g_deriveMainUs = 0;
 static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
     if (!raw) return nil;
     if (factor <= 0) return raw;
+    // R47：封面派生严禁同步跑在主线程。UIGraphicsImageRenderer 会分配/清零位图（bzero/CGBitmapFillBytes），
+    // 落在 gridCell 绘制帧内就是 150~215ms 级死停。两个正常调用点都在后台队列；误入主线程时返回 raw（不圆角）
+    // 让画面先出，不在绘制帧内分配大位图。
+    if ([NSThread isMainThread]) {
+        return raw;
+    }
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagCoverDerive);
-    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-    BOOL mainThread = [NSThread isMainThread];
-    CGFloat side = MIN(raw.size.width, raw.size.height);
-    CGFloat r = side * factor;
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
-    fmt.scale = 2;
-    CGRect rect = CGRectMake(0, 0, raw.size.width, raw.size.height);
-    UIImage *out = [[[UIGraphicsImageRenderer alloc] initWithSize:rect.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        [[UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:r] addClip];
-        [raw drawInRect:rect];
-    }];
-    if (mainThread) {
-        atomic_fetch_add(&g_deriveMainCount, 1);
-        atomic_fetch_add(&g_deriveMainUs, (NSUInteger)((CFAbsoluteTimeGetCurrent() - t0) * 1000000.0));
+    UIImage *out = nil;
+    @autoreleasepool {
+        CGImageRef cg = raw.CGImage;
+        size_t pw = cg ? CGImageGetWidth(cg) : 0;
+        size_t ph = cg ? CGImageGetHeight(cg) : 0;
+        CGFloat rawMaxPx = (CGFloat)MAX(pw, ph);
+        // R47：按显示用途预生成缩略尺寸，避免 640px 大图每帧被 CGContextDrawImage 降到 100~330px：
+        //   factor<=0.12（网格/封面墙，最大约 164pt）：目标 384px；0.15~0.2（列表/底栏小图）：256px；
+        //   其余（头像等小圆图）：192px。源图更小时保持原像素（不放大）。
+        CGFloat targetMaxPx = (factor <= 0.12f) ? (CGFloat)384 : (factor <= 0.2f ? (CGFloat)256 : (CGFloat)192);
+        CGFloat k = (rawMaxPx > targetMaxPx && rawMaxPx > 0) ? (targetMaxPx / rawMaxPx) : 1.0f;
+        CGFloat rawScale = raw.scale > 0 ? raw.scale : 2.0f;
+        CGFloat side = MIN(raw.size.width, raw.size.height);
+        CGFloat r = side * factor;
+        CGRect rect = CGRectMake(0, 0, raw.size.width, raw.size.height);
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+        fmt.scale = rawScale * k;
+        fmt.opaque = NO;
+        out = [[[UIGraphicsImageRenderer alloc] initWithSize:rect.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [[UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:r] addClip];
+            [raw drawInRect:rect];
+        }];
     }
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagCoverDerive);
     return out;
@@ -989,9 +1015,11 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
             UIImage *raw = nil;
             CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
             if (src) {
+                // R47：非 large 源图按请求档 320px 解码（原 px*2=640 会把大图多解码一倍，派生/绘制均放大）；
+                // large（512 档）保留 2x 上限。与 R30「320px@2x=160pt」口径一致。
                 NSDictionary *opts = @{(id)kCGImageSourceCreateThumbnailFromImageIfAbsent: @YES,
                                        (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-                                       (id)kCGImageSourceThumbnailMaxPixelSize: @(px*2),
+                                       (id)kCGImageSourceThumbnailMaxPixelSize: @(large ? px*2 : px),
                                        (id)kCGImageSourceShouldCacheImmediately: @YES};
                 CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
                 if (cg) {
@@ -1029,8 +1057,11 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
                     [self failPlain:plain url:u retried:retried reason:@"image decode returned nil"];
                     return;
                 }
-                [self.sources setObject:raw forKey:plain];
-                for (NSString *derivedKey in derived) [self.cache setObject:derived[derivedKey] forKey:derivedKey];
+                [self.sources setObject:raw forKey:plain cost:DgImageByteCost(raw)];
+                for (NSString *derivedKey in derived) {
+                    UIImage *di = derived[derivedKey];
+                    if (di) [self.cache setObject:di forKey:derivedKey cost:DgImageByteCost(di)];
+                }
                 dispatch_async(self.stateQueue, ^{
                     [self.stateLock lock];
                     for (NSDictionary *e in pend) {
@@ -1138,10 +1169,11 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
         if (shouldDerive) dispatch_async(self.stateQueue, ^{ [self publishStateSnapshot]; });
         if (!shouldDerive) return nil;
         atomic_fetch_add(&_sourceHit, 1);
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        // R47：派生降到 UTILITY 队列，避免和主线程绘制争抢 CPU/QoS（原 USER_INITIATED 与 UI 同级）。
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             UIImage *img = DgDeriveRounded(master, factor);
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (img) [self.cache setObject:img forKey:key];
+                if (img) [self.cache setObject:img forKey:key cost:DgImageByteCost(img)];
                 if (img) {
                     [self markCoverReadyForKey:key];
                 } else {

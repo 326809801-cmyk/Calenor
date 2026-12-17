@@ -1,33 +1,44 @@
-// CalenorSelectionOutline.h — R32/R33 方块选中轮廓（双路线：8B 自绘覆盖层为主，WireframeQueue 槽 hook 降级旁路）。
+// CalenorSelectionOutline.h — R47 方块选中轮廓（真实选中渲染路径已定位，接通前不绘制任何轮廓）。
 //
-// 架构口径（覆盖 R20–R30 的 GLES program 克隆旁路）：
-//   - 不再 hook glShaderSource/glLinkProgram/glUseProgram/glDraw*，不克隆 shader/program，
-//     不另画一套 GLES 线框；保留原版白色半透明高亮的原始几何与渲染路径。
-//   - 8B 主路线（自绘 HUD 覆盖层）：复用已有相机读取链取相机位姿/投影，准星方向 DDA 网格步进
-//     （≤16 格、步进 ≤96 次）求交目标方块，AABB 8 角投影到屏幕，CAShapeLayer 画 12 条描边线段；
-//     颜色 / 粗细直接绑定配置项，不依赖游戏内部渲染函数，也不等游戏端命中坐标回传。
-//     块源占用谓词（首个实心格判定）偏移尚未映射，当前走到 reach 终端格；映射后在 .m 内预留接口落地。
-//   - 旁路（诊断保留）：WireframeQueue vtable 槽函数级 hook（仅写 __DATA_CONST 槽，不改 __TEXT），
-//     thunk 尾调原函数并计数；旧 GLES 克隆通道已移除。
-//   - 风格口径：标准方块选中描边框（选中方块后的常见描边样式），颜色 + 粗细可调；
-//     粗细百分比 → 线宽 px（1–12px）。
-//   - 红线：不写实体字段、不写游戏共享内存、不绕反作弊；失败即「不生效」，绝不闪退。
+// R47 状态（覆盖 R32/R34 的 DDA 占位与 WireframeQueue vtable hook 口径）：
+//   - 旧 8B「相机 + DDA 网格步进 + CAShapeLayer 白框」不是游戏真实选中方块，已整体删除；
+//     本模块不再创建任何 UIView/CAShapeLayer/CADisplayLink，也不再做屏幕空间自绘投影。
+//   - R32 的 WireframeQueue vtable hook 经二进制复核为误判：WireframeQueue 继承
+//     IStructureWireframeQueue（typeinfo 0x10EB8B400 "24IStructureWireframeQueue"），
+//     是结构方块/调试线框队列，不参与方块选中描边；该 slot 补丁已移除。
+//   - 真实选中渲染链（已静态定位，尚未安装 hook）：
+//       MFC::SelectionOverlayObject 帧对象（dragon::frameobject::Frame<...> 成员），
+//       经 dragon::framerenderer::drawutils::extractAndDrawWithExclusion<
+//           Transparent/Opaque, MFC::SelectionOverlayObject> 绘制；
+//       渲染 pass：BlockSelectionOverlay / BlockSelectionOverlayBlockEntity；
+//       材质：selection_overlay / selection_overlay_opaque / selection_overlay_double_sided /
+//             selection_overlay_opaque_for_skeleton / selection_box；
+//       命中数据：InGamePlayScreen::_pick(float) -> lambda vtable 0x10EACA2C0 slot+0x30
+//                 (0x1010C1CCC) -> picker 0x1010B645C；块形状：BlockSelectionBoxComponent
+//                 (minecraft:selection_box)。
+//   - 安全口径：未通过真机验证的 hook 一律不装；不写 __TEXT/__DATA_CONST、不写游戏字段、
+//     不创建覆盖层；开关打开时最坏结果 = 不生效（无白框、无闪退）。真实 AABB 捕获/换色/加粗
+//     作为下一步接入，见 Snapshot 的 outline_next_step 与 .m 末尾证据注释。
 //
-// 配置契约（键名固定，CalenorConsoleUI 视觉美化页按此读写）：
+// 配置契约（键名固定，CalenorConsoleUI 辅助功能页按此读写；R47 仍读取/校验并回显快照，
+// 真实渲染钩子接通前不影响画面）：
 //   outline_enabled         Bool    默认 NO
 //   outline_color_index     NSInteger 0–4，默认 0
 //   outline_color_hex       String  默认 E8FBF9（6 位 RRGGBB，非法回退当前预设色）
 //   outline_border_percent  Float   默认 0.08，钳 0.01–0.25（1%–25% → 线宽 1–12px）
-//   outline_reach           Float   默认 5，钳 1–16（DDA 射线可达格数，世界单位=格）
-//   outline_diag_capture    Bool    默认 NO；单次抓帧诊断开关：开后在下一次 thunk 入口
-//                             抓拍一次 x0–x7 / d0–d7 入参到插件 BSS，随即自动关闸；
-//                             只读采集，不写游戏字段/共享内存/__TEXT。
-//   outline_debug_world_pos String  默认空；"x,y,z" 调试固定世界方块坐标，用于真机验证
-//                             投影/配色/线宽链路；非游戏命中谓词，落点未定位前缺省不出框。
+//   outline_reach           Float   默认 5，钳 1–16（旧 DDA 射线可达格数；保留键兼容）
+//   outline_diag_capture    Bool    默认 NO（旧 thunk 抓帧开关；R47 无 thunk，保留键兼容）
+//   outline_debug_world_pos String  默认空（旧调试固定坐标；保留键兼容）
 //
-// 运行时自采集（替代 probe09 PC 脚本，降级为备选）：
-//   - 状态页快照 read-only dump idx2/3/4 槽函数入口地址 + 前 32 字节机器码 hex，供离线判语义；
-//   - 单次抓帧入参快照（GPR x0–x7、FPU d0–d7 低 64 位）落状态页，用于判颜色/线宽寄存器或结构位置。
+// 快照契约（CalenorDangoSelfCheck / 状态页读取；旧键全部保留，新增键只增不改）：
+//   - 旧键：outline_mode / outline_active_route / outline_program_clone_ready /
+//     outline_shader_signature / outline_draw_intercepts / outline_color_applied /
+//     outline_width_px / outline_last_error / outline_texture_hooks_installed /
+//     outline_fail_reason / outline_emergency_restore_count 等；
+//   - R47 新增：outline_revision / outline_dda_removed / outline_real_selection_ready /
+//     outline_wireframequeue_is_structure / outline_wireframequeue_hooked /
+//     outline_selection_renderer / outline_selection_passes / outline_selection_materials /
+//     outline_pick_path / outline_next_step。
 #ifndef CalenorSelectionOutline_h
 #define CalenorSelectionOutline_h
 
@@ -36,19 +47,19 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// 当前诊断快照；仅在设置页 / 自检查询时构造（允许临时字典分配）。
-/// 键契约：旧键保留兼容；R32 路线B 新增 vtable / 槽位 / thunk 命中计数键。
+/// 旧键保留兼容；R47 新增真实选中链路定位证据键（见文件头契约）。
 NSDictionary *CalenorSelectionOutlineSnapshot(void);
 
 /// 设置保存后调用，刷新模块内缓存配置（UI 线程调用即可）。
 void CalenorSelectionOutlineNotifyConfigChanged(void);
 
-/// 惰性、幂等初始化：解析主程序 slide，安装 WireframeQueue vtable 槽位补丁。
+/// 惰性、幂等初始化：读取配置并解析主程序 slide（只读诊断）；R47 不安装任何 hook/覆盖层。
 void CalenorSelectionOutlineInstall(void);
 
-/// 紧急恢复：还原 vtable 槽位、重置诊断状态；不触碰任何图集 / 资源字节。
+/// 紧急恢复：重置诊断状态；R47 无 vtable 槽位/覆盖层可还原，幂等且无副作用。
 void CalenorSelectionOutlineEmergencyRestore(void);
 
-/// 卸载：还原槽位并重置诊断状态（幂等）。
+/// 卸载：重置诊断状态（幂等）；R47 无 hook/覆盖层可卸载。
 void CalenorSelectionOutlineUninstall(void);
 
 NS_ASSUME_NONNULL_END

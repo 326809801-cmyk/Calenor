@@ -120,7 +120,9 @@ static UIImage *lyricSwatch(NSInteger palette) {
     UIFont *font = [fonts fontForDisplay:fonts.currentDisplayName size:CalenorWLTextPointSize]
         ?: [UIFont systemFontOfSize:CalenorWLTextPointSize weight:UIFontWeightSemibold];
     UIColor *color = CalenorWLTextColor(mode == CalenorLyricMode2D ? 0 : cfg.worldLyricsColor);
-    BOOL glow = mode == CalenorLyricMode2D ? [cfg boolForKey:@"lyr2_glow" default:YES] : cfg.worldLyricsGlow;
+    // 预览与实机口径一致：2D 由 lyr2_glow 调中性描边强度；3D 在性能模式下实机强制关柔光，预览同样关。
+    BOOL glow = mode == CalenorLyricMode2D ? [cfg boolForKey:@"lyr2_glow" default:YES]
+                                           : (cfg.worldLyricsGlow && !cfg.perfMode);
     [_sample applyLine:@"让声音穿过夜色" font:font color:color glow:glow];
     [self setNeedsLayout];
 }
@@ -380,8 +382,17 @@ typedef void (^CalenorLyricValueChange)(float value);
 }
 
 - (void)fontChanged:(__unused NSNotification *)notification {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self fontChanged:nil]; });
+        return;
+    }
     [_preview applyAppearanceForMode:[CalenorLyricMode shared].mode];
-    [self rebuildSections];
+    // R46：字体选择来自 UIMenu action；延后一拍重建分区，避免在菜单回调内拆掉承载菜单的按钮/约束造成重入。
+    __weak CalenorLyricSettingsView *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CalenorLyricSettingsView *strong = weakSelf;
+        if (strong) [strong rebuildSections];
+    });
 }
 
 - (void)cameraChanged:(__unused NSNotification *)notification {

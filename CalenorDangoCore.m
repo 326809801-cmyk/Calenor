@@ -1148,7 +1148,20 @@ NSUInteger DgHitsCreatedTotal = 0;
     CGFloat dw = (CGFloat)iw * s, dh = (CGFloat)ih * s;
     CGRect fit = DgB(b.origin.x + (b.size.width - dw) / 2.0f,
                      b.origin.y + (b.size.height - dh) / 2.0f, dw, dh);
-    [self.ctx drawImage:fit image:tex];
+    // R47：大图明显降采样时用低插值（CPU 插值成本与源像素成正比），接近 1:1 时保持中等插值；
+    // 配合 Data.m 预生成显示尺寸缩略图，同时覆盖旧缓存 / 大图回退场景，避免每帧大 CGImage 重采样卡帧。
+    CGContextRef cg = self.ctx.cg;
+    CGFloat viewW = fit.size.width * (self.scale > 0 ? self.scale : 1.0);
+    CGFloat devicePx = viewW * MAX(1.0, UIScreen.mainScreen.scale);
+    BOOL heavyDownscale = (devicePx > 1.0 && (CGFloat)iw > devicePx * 1.6);
+    if (cg) {
+        CGContextSaveGState(cg);
+        CGContextSetInterpolationQuality(cg, heavyDownscale ? kCGInterpolationLow : kCGInterpolationMedium);
+        [self.ctx drawImage:fit image:tex];
+        CGContextRestoreGState(cg);
+    } else {
+        [self.ctx drawImage:fit image:tex];
+    }
 }
 - (void)drawCover:(CGRect)b tex:(UIImage *)tex { [self drawCover:b tex:tex radius:8]; }
 - (void)pill:(CGRect)b fill:(DgColor)fill label:(NSString *)label glyph:(NSString *)glyph action:(void(^)(void))action { // Ui.kt:149-159

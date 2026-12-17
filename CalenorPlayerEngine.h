@@ -17,6 +17,9 @@ NS_ASSUME_NONNULL_BEGIN
 // B19 本地曲目：字典可带 `localPath`（沙盒内音频文件绝对路径）；存在该键时走
 // AVAudioPlayer 本地播放，进度/时长/暂停/seek/失败原因仍写入同一 PlaybackStore 语义。
 - (void)playQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(nullable NSString *)queueTitle;
+// R47：漫游持续供曲方（CalenorRoamQueue）专用起播入口：语义同 playQueue，但标记队列归属漫游，
+// 不会反向停掉漫游供曲；普通 playQueue 起播外部队列时会自动退出持续漫游，避免旧预取污染普通队列。
+- (void)playRoamQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(nullable NSString *)queueTitle;
 - (void)replayCurrentTrack; // v1.9.4：按当前 music_quality 档位重载当前曲（尽量保留播放进度）
 
 // R32 持续供曲：只读队列观测（索引/曲目数/当前队列快照）。索引唯一入口仍是 next/previous/playQueue。

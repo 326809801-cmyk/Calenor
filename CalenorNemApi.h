@@ -90,11 +90,23 @@ typedef void (^CalenorNemApiCompletion)(id _Nullable result, NSError *_Nullable 
 - (void)privateRoam:(CalenorNemApiCompletion)completion;
 
 // R32 持续供曲：批次取歌（区别于一次性 privateRoam）。走 /playmode/intelligence/list，
-// songId/startMusicId=seed、playlistId=pid、count=100；接口本身无 exclude 参数，客户端按 exclude 过滤。
-// 失败/回空兜底顺序：每日推荐整批 → pid 歌单前 100 首；仍空回 Protocol 错误。每步失败写 TraceStep。
+// songId=游标（当前/队列尾曲目）、startMusicId=起始种子、playlistId=pid、count=100；
+// 接口本身无 exclude 参数，客户端按 exclude 过滤并在批内按 id 去重。
+// 失败/回空/去重后无新曲兜底顺序：fallbackSongs（若传，通常是已缓存的每日推荐）→ 每日推荐 →
+// pid 歌单全量前 100 首；仍空回空数组，由供曲方决定重试或停链。仅异常路径写 TraceStep。
 - (void)roamBatchWithSeedPlaylistId:(long long)pid seedSongId:(long long)seed
                      excludeSongIds:(nullable NSSet<NSNumber *> *)exclude
                          completion:(CalenorNemApiCompletion)completion;
+
+// R47：带「游标 + 起始种子」的批次取歌（持续漫游的正确续批语义）。
+// cursorSongId 传当前/已入队最后一首（songId），startSongId 传首次解析出的种子（startMusicId）；
+// fallbackSongs 可传 resolveRoamContext 已取回的每日推荐，避免失败时重复请求。
+- (void)roamBatchWithPlaylistId:(long long)pid
+                   cursorSongId:(long long)cursor
+                    startSongId:(long long)start
+                  fallbackSongs:(nullable NSArray *)fallbackSongs
+                 excludeSongIds:(nullable NSSet<NSNumber *> *)exclude
+                     completion:(CalenorNemApiCompletion)completion;
 
 // R32C：失败取证（最近 16 条异常：path / http 状态 / 业务 code / 响应体前 200 字，已脱敏）。
 // 供「面板性能页 → 全量体检」直接读；落盘 /var/mobile/Documents/CalenorLogs/calenor_nemapi_fail.log。
@@ -109,17 +121,20 @@ typedef void (^CalenorNemApiCompletion)(id _Nullable result, NSError *_Nullable 
 
 @end
 
-// R32 私人漫游持续供曲队列：只追加、不洗牌、不重排；剩余 ≤3 首后台预取；队尾断供经引擎 starved 回调补给。
+// R32/R47 私人漫游持续供曲队列：只追加、不洗牌、不重排；剩余 ≤3 首后台预取；队尾断供经引擎 starved 回调补给。
+// R47：首批整批（最多 100 首）一次入队，对齐 R26「一次起播整份漫游列表」行为；后续批只追加；
+// 游标 songId 随批次滚动、startMusicId 保持起始种子；旧会话回调按 token 作废，切模式不串台/不重置重播。
 // 所有引擎调用回主线程（postWeapi 契约已在主线程回调）；热路径零分配，去重集合仅在换批时读写。
 @interface CalenorRoamQueue : NSObject
 
 + (instancetype)shared;
 
-// 启动持续漫游：解析 pid/seed → 首批 10 首进引擎队列 → 置非循环、注册断供回调 → 开始预取补给。
+// 启动持续漫游：解析 pid/seed → 首批整批进引擎队列 → 置非循环、注册断供回调 → 开始预取补给。
 - (void)startWithMode:(NSString *)mode;
 - (void)startWithMode:(NSString *)mode completion:(nullable void (^)(BOOL ok))done;
 
-// 切歌单/关面板/用户普通播放时调用：解绑 handler、清去重集合与活动态，恢复引擎默认列表循环。
+// 切歌单/关面板/用户普通播放时调用：解绑 handler、清去重集合与活动态，恢复引擎默认列表循环；
+// 同时递增会话 token，使在飞请求与重试定时器全部作废。
 - (void)stop;
 
 @property (nonatomic, readonly) BOOL active;

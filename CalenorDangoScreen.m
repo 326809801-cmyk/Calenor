@@ -723,21 +723,26 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     CGFloat r = 0, g = 0, b = 0, a = 1;
     [color getRed:&r green:&g blue:&b alpha:&a];
     CGFloat ds = [UIScreen mainScreen].scale;
+    // R47：修缓存永不命中（原代码只读 backGlyphR/G/B 从不回写 → 每帧重建 UIGraphicsImageRenderer，
+    // 连续落在 gridCell/frame 路径的 UIKitCore 位图分配）。现在渲染后回写 r/g/b，稳定帧零位图分配。
     if (self.backGlyph && self.backGlyphSize == pt && self.backGlyphScale == ds
         && fabs(self.backGlyphR - r) < 1e-3 && fabs(self.backGlyphG - g) < 1e-3 && fabs(self.backGlyphB - b) < 1e-3) {
         return self.backGlyph;
     }
-    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightMedium];
+    // pt 为逻辑单位（18pt / ui.scale）；换算到视图点后 × 屏幕 scale 渲染，避免原先 pt*ds 再乘 fmt.scale=ds 的 ds² 超采样。
+    CGFloat uiSc = self.screen.ui.scale > 0.05 ? self.screen.ui.scale : 1.0;
+    CGFloat viewPt = pt * uiSc;
+    if (!isfinite(viewPt) || viewPt <= 0 || viewPt > 128.0) viewPt = 18.0;
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:viewPt weight:UIImageSymbolWeightMedium];
     UIImage *sym = [UIImage systemImageNamed:@"chevron.left" withConfiguration:cfg];
     if (!sym) return nil;
-    CGSize px = CGSizeMake(pt * ds, pt * ds);
-    if (!isfinite(px.width) || !isfinite(px.height) || px.width <= 0 || px.height <= 0) return nil;
+    CGSize logical = CGSizeMake(viewPt, viewPt);
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
     fmt.scale = ds; fmt.opaque = NO;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:px format:fmt];
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:logical format:fmt];
     UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *rc) {
         UIImage *tinted = [sym imageWithTintColor:color];
-        [tinted drawInRect:CGRectMake(0, 0, px.width, px.height)];
+        [tinted drawInRect:CGRectMake(0, 0, viewPt, viewPt)];
     }];
     if (!img || !img.CGImage) return nil;
     self.backGlyph = img; self.backGlyphSize = pt; self.backGlyphScale = ds;
@@ -1616,30 +1621,26 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         UILabel *lb = pool[i];
         if (i >= need) { lb.hidden = YES; continue; }
         DgTextSpec *sp = specs[i];
-        // R30-A：diff 键走 uint64 标量混合（文本/字体名 hash + 坐标/透明度位），不在每帧 draw 链路拼 NSString。
+        // R47：把“内容键”和“位置更新”拆开。滚动期每帧只有坐标变、文本/字体不变：
+        // 内容键不变时不再 lb.text= / 重建 UIFont / sizeToFit，只移动 frame；减少滚动 pass1 峰值与 UILabel 重排。
+        // 内容键 = 文本 + 字体名 + 颜色 RGBA + 逻辑字号；视口/缩放/位置变化只影响 frame（viewRectFromLogical 实时算）。
         uint64_t h = 1469598103934665603ULL;
         h = [self mix:h v:sp.text.hash];
         h = [self mix:h v:sp.fontName.hash];
-        h = [self mix:h v:[self bits:sp.logical.origin.x]];
-        h = [self mix:h v:[self bits:sp.logical.origin.y]];
-        h = [self mix:h v:[self bits:sp.logical.size.width]];
-        h = [self mix:h v:[self bits:sp.logical.size.height]];
-        // R34：颜色 RGB/透明度/视口变换都进 diff 键；不然换色/页面淡入/窗口移动时 UILabel 不更新。
         h = [self mix:h v:[self bits:sp.color.r]]; h = [self mix:h v:[self bits:sp.color.g]];
         h = [self mix:h v:[self bits:sp.color.b]]; h = [self mix:h v:[self bits:sp.color.a]];
-        h = [self mix:h v:[self bits:sp.opacity]];
         h = [self mix:h v:[self bits:sp.logical.size.width]];
-        h = [self mix:h v:[self bits:self.screen.winRect.origin.x]]; h = [self mix:h v:[self bits:self.screen.winRect.origin.y]];
-        h = [self mix:h v:[self bits:self.screen.winRect.size.width]]; h = [self mix:h v:[self bits:self.screen.winRect.size.height]];
+        h = [self mix:h v:[self bits:sp.logical.size.height]];
         h = [self mix:h v:[self bits:self.screen.ui.scale]];
-        h = [self mix:h v:[self bits:DgContentScale]]; h = [self mix:h v:[self bits:DgFontScale]];
-        h = [self mix:h v:[self bits:self.bounds.size.width]]; h = [self mix:h v:[self bits:self.bounds.size.height]];
+        h = [self mix:h v:[self bits:DgFontScale]]; h = [self mix:h v:[self bits:DgContentScale]];
         NSNumber *prev = hashes[i];
         uint64_t prevH = prev ? prev.unsignedLongLongValue : 0;
-        if (prevH != h) {
+        BOOL contentChanged = (prevH != h);
+        CGFloat alphaTarget = MAX(0.0, MIN(1.0, sp.opacity));
+        if (contentChanged) {
             lb.text = sp.text;
             lb.textColor = DgUIColor(sp.color);
-            lb.alpha = MAX(0.0, MIN(1.0, sp.opacity));
+            lb.alpha = alphaTarget;
             // R25 修④：字体改走唯一入口 DgLabelFont（与 DgMixedText 的宽度测量同一套），
             // 原来这里写死 [UIFont systemFontOfSize:weight:]、而测量走私有 Inter CTFont，
             // 两套字体宽度不同 → 设置胶囊齿轮+文字不居中、网易云胶囊宽度算错、截断/换行偏移。
@@ -1656,6 +1657,20 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
             lb.frame = [self viewRectFromLogical:lr];
             [lb sizeToFit];
             hashes[i] = @(h);
+        } else {
+            if (fabs(lb.alpha - alphaTarget) > 0.002f) lb.alpha = alphaTarget;
+            // 内容未变：仅按当前视口/偏移更新位置（保留 sizeToFit 后的宽高，避免重复排版/测量）。
+            UIFont *lf = lb.font;
+            CGFloat lh = sp.logical.size.height;
+            CGFloat ascR = (lf.ascender > 0 && lf.pointSize > 0) ? lf.ascender / lf.pointSize : 0.8;
+            CGFloat descR = (lf.descender < 0 && lf.pointSize > 0) ? -lf.descender / lf.pointSize : 0.2;
+            CGRect lr = DgB(sp.logical.origin.x, sp.logical.origin.y - lh * ascR, 0, lh * (ascR + descR));
+            CGRect vf = [self viewRectFromLogical:lr];
+            if (fabs(lb.frame.origin.x - vf.origin.x) > 0.05f || fabs(lb.frame.origin.y - vf.origin.y) > 0.05f) {
+                CGRect f = lb.frame;
+                f.origin.x = vf.origin.x; f.origin.y = vf.origin.y;
+                lb.frame = f;
+            }
         }
         // UI-7 穿模修正：列表/网格 body 裁剪区外的覆盖层标签（滚出可视区的行文字）同步隐藏，
         // 不再浮在表头/底栏之上；clip 为 CGRectNull 时不参与裁剪。
@@ -1983,7 +1998,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     // 每帧回写 contentSize / contentOffset / nativeContent.frame 只会触发无用的视图布局遍，属纯浪费；
     // 直接把代理尺寸归位后返回，正文列表走画布 + 触控拖拽成熟路径（见 nativeScrollActive 停用说明）。
     if (!nativeEnabled) {
-        self.proxyScroll.contentSize = bound;
+        // R47：native 停用期 proxyScroll 仅作占位；contentSize 不变时不再每帧回写（避免无谓布局遍）。
+        if (!CGSizeEqualToSize(self.proxyScroll.contentSize, bound)) self.proxyScroll.contentSize = bound;
         return;
     }
     // -43 R20 L2 单位对齐：代理 offset/contentSize 为视图点；area/滚动状态为逻辑单位，点 = 逻辑 × ui.scale
@@ -2424,8 +2440,13 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
             CGImageRef cg = [cictx createCGImage:out fromRect:ci.extent];
             if (cg) { blurred = [UIImage imageWithCGImage:cg]; CGImageRelease(cg); }
         }
+        // R47：背景层本身已做 30pt 高斯模糊 + 低 alpha veil，无需按全屏原生像素栅格化：
+        // 旧实现 iPad 上 1024×768pt × scale2 = 2048×1536×4 ≈ 12.6MB 单次位图分配（bzero/CGBitmapFillBytes 峰值）。
+        // 降到屏幕 scale 的一半（最小 1.0，iPhone 3x→1.5x，iPad 2x→1.0x），像素量降 4x，观感在模糊后无可辨差异。
+        CGFloat bgRenderScale = MIN(ds, 2.0) * 0.5;
+        if (bgRenderScale < 1.0) bgRenderScale = 1.0;
         UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-        fmt.scale = ds;
+        fmt.scale = bgRenderScale;
         fmt.opaque = NO;
         UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt];
         UIImage *img = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
@@ -2548,11 +2569,9 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
             // 否则阴影槽 clipsToBounds=NO 时方形模糊漏出白角。玻璃开关变化时同步重应用（B5）。
             if (realGlass) {
                 if (hostInWindow) {
+                    // R47：applyGlassToPanel 内部已完成签名/健康判定与失败退避；去掉紧随其后的
+                    // retryGlassIfNeeded（同一面板同帧二次 health 检查，属重复开销）。
                     [theme applyGlassToPanel:v material:mat];
-                    // P0-2：重试只挂在失配/配置变更/首挂载的重应用分支内；稳态签名与健康不变时
-                    // 下面不再逐槽调 retryGlassIfNeeded。异步未就位的挂载由 didMoveToWindow /
-                    // layoutSubviews 的 retryGlassPending 一次性兜底，不在每遍 syncGlass 里节拍性重试。
-                    [theme retryGlassIfNeeded:v];
                 }
             } else {
                 [theme applyVeilToPanel:v material:mat];
@@ -2622,12 +2641,14 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
 - (void)retryGlassPending {
     if (!self.window) return;
     for (DgGlassPanelView *v in self.glassPoolA) {
-        if (!v.hidden && (v.lastMaterial == (NSInteger)CalenorThemeMaterialSidebar || v.lastMaterial == (NSInteger)CalenorThemeMaterialBar)) {
+        NSInteger m = v.lastMaterial;
+        if (!v.hidden && (m == (NSInteger)CalenorThemeMaterialSidebar || m == (NSInteger)CalenorThemeMaterialBar || m == (NSInteger)CalenorThemeMaterialSettingsBlock)) {
             [[CalenorTheme shared] retryGlassIfNeeded:v];
         }
     }
     for (DgGlassPanelView *v in self.glassPoolB) {
-        if (!v.hidden && (v.lastMaterial == (NSInteger)CalenorThemeMaterialSidebar || v.lastMaterial == (NSInteger)CalenorThemeMaterialBar)) {
+        NSInteger m = v.lastMaterial;
+        if (!v.hidden && (m == (NSInteger)CalenorThemeMaterialSidebar || m == (NSInteger)CalenorThemeMaterialBar || m == (NSInteger)CalenorThemeMaterialSettingsBlock)) {
             [[CalenorTheme shared] retryGlassIfNeeded:v];
         }
     }

@@ -49,6 +49,9 @@ static NSString *systemSubstitute(NSString *display) {
     NSMutableDictionary<NSString *, NSString *> *_postscriptNames;
     NSMutableDictionary<NSString *, NSString *> *_resolvedStyles;
     NSMutableDictionary<NSString *, NSNumber *> *_lastFailures;
+    // R46：字体懒注册失败后的有限重试（最多 2 次，2.1s 间隔），避免一次瞬时失败让 2D/3D 永久停在系统回退字体。
+    NSMutableSet<NSString *> *_retryScheduled;
+    NSMutableDictionary<NSString *, NSNumber *> *_retryAttempts;
 }
 
 + (instancetype)shared {
@@ -65,6 +68,8 @@ static NSString *systemSubstitute(NSString *display) {
         _postscriptNames = [NSMutableDictionary new];
         _resolvedStyles = [NSMutableDictionary new];
         _lastFailures = [NSMutableDictionary new];
+        _retryScheduled = [NSMutableSet new];
+        _retryAttempts = [NSMutableDictionary new];
     }
     return self;
 }
@@ -136,6 +141,37 @@ static NSString *systemSubstitute(NSString *display) {
     return nil;
 }
 
+// 重试消费：返回是否仍有一次待执行的重试；同时清掉失败节流以便立即重新解析。
+- (BOOL)consumeFontRetryForDisplay:(NSString *)display {
+    @synchronized (self) {
+        BOOL pending = [_retryScheduled containsObject:display];
+        [_retryScheduled removeObject:display];
+        [_lastFailures removeObjectForKey:display];
+        return pending;
+    }
+}
+
+// 懒注册失败后的有限重试：仅当该字体仍是当前选中项时重试并广播字体变化通知，让 2D/3D 重新取字体。
+- (void)scheduleFontRetryForDisplay:(NSString *)display {
+    if (!display.length) return;
+    @synchronized (self) {
+        if ([_retryScheduled containsObject:display]) return;
+        NSInteger attempts = _retryAttempts[display].integerValue;
+        if (attempts >= 2) return; // 最多重试 2 次，避免字体真不可用时无限重试
+        _retryAttempts[display] = @(attempts + 1);
+        [_retryScheduled addObject:display];
+    }
+    __weak typeof(self) wself = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CalenorFontManager *strong = wself;
+        if (!strong || ![strong consumeFontRetryForDisplay:display]) return;
+        if (![strong.currentDisplayName isEqualToString:display]) return;
+        if ([strong fontForDisplay:display size:18.0] != nil) {
+            [NSNotificationCenter.defaultCenter postNotificationName:CalenorLyricFontDidChangeNotification object:nil];
+        }
+    });
+}
+
 - (nullable UIFont *)fontForDisplay:(NSString *)display size:(CGFloat)size {
     if (!display.length || [display isEqualToString:@"系统默认"] || !sCalenorFontMap()[display]) return nil;
     size = isfinite(size) ? MAX(1, MIN(256, size)) : 30;
@@ -154,12 +190,17 @@ static NSString *systemSubstitute(NSString *display) {
                 font = [self fontForDisplay:fallback size:size];
                 if (font) _resolvedStyles[display] = fallback;
             }
-            if (!font) { _lastFailures[display] = @(now); return nil; }
+            if (!font) {
+                _lastFailures[display] = @(now);
+                [self scheduleFontRetryForDisplay:display];
+                return nil;
+            }
         }
         _postscriptNames[display] = font.fontName;
         if (!_resolvedStyles[display]) _resolvedStyles[display] = display;
         [_cache setObject:font forKey:key];
         [_lastFailures removeObjectForKey:display];
+        [_retryAttempts removeObjectForKey:display];
         return font;
     }
 }
@@ -181,6 +222,17 @@ static NSString *systemSubstitute(NSString *display) {
 
 - (void)setCurrentDisplayName:(NSString *)display {
     if (!sCalenorFontMap()[display]) display = @"系统默认";
+    // R46：显式选字体时清掉该字体的失败节流/旧解析结果与字体缓存。
+    // 旧实现不清 _lastFailures：若设置页刚探测过该字体且命中失败节流（2s 内直接 return nil），
+    // 紧接着 2D/3D 歌词取字体仍拿 nil → 回退系统字体且不会重试，观感就是「选了字体但不生效」。
+    @synchronized (self) {
+        [_lastFailures removeObjectForKey:display];
+        [_resolvedStyles removeObjectForKey:display];
+        [_postscriptNames removeObjectForKey:display];
+        [_retryScheduled removeObject:display];
+        [_retryAttempts removeObjectForKey:display];
+        [_cache removeAllObjects];
+    }
     [[CalenorConfig shared] setObject:display forKey:kCalenorLyricFontKey];
     [[CalenorConfig shared] saveNow];
     [NSNotificationCenter.defaultCenter postNotificationName:CalenorLyricFontDidChangeNotification object:nil];

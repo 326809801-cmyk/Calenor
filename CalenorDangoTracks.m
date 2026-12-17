@@ -533,9 +533,8 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
         CGRect cv = DgB(x, y, 72.0f * ptA11, 72.0f * ptA11);
         // 【-36 R3】封面 nil 按 stateForKey 三态占位；key 与 playlistRounded 内部构造一致（Data.m:752）
         UIImage *cvTex = [DgCovers.shared playlistRounded:p factor:0.1f];
-        NSString *cvKey = [DgCovers playlistKey:p factor:0.1f]; // -37 J10 key 收口
         if (cvTex) [_ui drawCover:cv tex:cvTex radius:18.0f * ptA11];
-        else DgDrawCoverPlaceholder(_ui, cv, 18.0f * ptA11, [DgCovers.shared stateForKey:cvKey]);
+        else DgDrawCoverPlaceholder(_ui, cv, 18.0f * ptA11, [DgCovers.shared stateForKey:[DgCovers playlistKey:p factor:0.1f]]);
         x = CGRectGetMaxX(cv) + 18.0f;
         headerH = 112.0f;
     }
@@ -849,9 +848,8 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
             CGRect thumb = DgB(row.origin.x + thumbX, row.origin.y + 3.0f, 36.0f * b1k / _ui.scale, 36.0f * b1k / _ui.scale);
             // 【-36 R3】行内封面三态占位；key 与 trackRounded 内部构造一致（Data.m:746）
             UIImage *thumbTex = [DgCovers.shared trackRounded:t factor:0.15f];
-            NSString *thumbKey = [DgCovers trackKey:t factor:0.15f]; // -37 J10
             if (thumbTex) [_ui drawCover:thumb tex:thumbTex radius:6.0f / _ui.scale];
-            else DgDrawCoverPlaceholder(_ui, thumb, 6.0f / _ui.scale, [DgCovers.shared stateForKey:thumbKey]);
+            else DgDrawCoverPlaceholder(_ui, thumb, 6.0f / _ui.scale, [DgCovers.shared stateForKey:[DgCovers trackKey:t factor:0.15f]]);
             CGFloat tx = CGRectGetMaxX(thumb) + (DgIsPhone() ? 16.0f : 12.0f); // R21 A6：手机端封面→歌名间距 12→16pt
             CGFloat durW = 44.0f;
             CGFloat avail = CGRectGetMaxX(row) - durW - 12.0f - tx;
@@ -928,9 +926,8 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
         // 【-36 R3】Coverflow 封面三态占位；key 与 trackRounded 内部构造一致（Data.m:746）
         DgTrack *cfTrack = tracks[item->i];
         UIImage *cfTex = [DgCovers.shared trackRounded:cfTrack factor:0.08f];
-        NSString *cfKey = [DgCovers trackKey:cfTrack factor:0.08f]; // -37 J10
         if (cfTex) [_ui drawCover:item->b tex:cfTex radius:12.0f];
-        else DgDrawCoverPlaceholder(_ui, item->b, 12.0f, [DgCovers.shared stateForKey:cfKey]);
+        else DgDrawCoverPlaceholder(_ui, item->b, 12.0f, [DgCovers.shared stateForKey:[DgCovers trackKey:cfTrack factor:0.08f]]);
         if (ad > 0.5f) [_ui card:item->b color:DgC(0.0f, 0.0f, 0.0f, MIN(0.45f, ad * 0.18f)) radius:2.0f];
         [_ui.ctx popOpacity];
     }
@@ -1197,9 +1194,8 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
                 // v1.7.5：CoverCache.playlistRounded（非 Large）
                 // 【-36 R3】Grid 封面三态占位；key 与 playlistRounded 内部构造一致（Data.m:752）
                 UIImage *gridTex = [DgCovers.shared playlistRounded:p factor:0.08f];
-                NSString *gridKey = [DgCovers playlistKey:p factor:0.08f]; // -37 J10
                 if (gridTex) [_ui drawCover:cover tex:gridTex radius:12.0f];
-                else DgDrawCoverPlaceholder(_ui, cover, 12.0f, [DgCovers.shared stateForKey:gridKey]);
+                else DgDrawCoverPlaceholder(_ui, cover, 12.0f, [DgCovers.shared stateForKey:[DgCovers playlistKey:p factor:0.08f]]);
                 if (hov) {
                     CGRect pb = DgB(CGRectGetMaxX(cover) - 40.0f, CGRectGetMaxY(cover) - 40.0f, 30.0f, 30.0f);
                     [_ui.ctx drawShape:pb style:DgShape(DgRed, 15.0f)];

@@ -29,12 +29,26 @@ NSNotificationName const CalenorLyricModeDidChangeNotification = @"CalenorLyricM
 }
 
 + (void)load {
-    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:UIApplicationDidFinishLaunchingNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [[CalenorLyricMode shared] restoreAtLaunch];
         });
     }];
+    // R46 兜底一路：App 进入活跃态后 1.1s 若仍未恢复则补一次（覆盖启动通知丢失 / 预热后才激活等情况；
+    // 预热态不在进程尚未激活时误建歌词窗；restoreAtLaunch 内 _restored 幂等，正常启动由主路径先完成）。
+    [center addObserverForName:UIApplicationDidBecomeActiveNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [[CalenorLyricMode shared] restoreAtLaunch];
+        });
+    }];
+    // R46 兜底二路：dylib 若晚于 didFinishLaunching 且 App 已处于活跃态时加载，2.5s 后仍未恢复则补一次。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIApplication *app = [UIApplication sharedApplication];
+        if (app && app.applicationState == UIApplicationStateActive) [[CalenorLyricMode shared] restoreAtLaunch];
+    });
 }
 
 - (CalenorLyricModeValue)mode { return _mode; }
@@ -61,7 +75,13 @@ NSNotificationName const CalenorLyricModeDidChangeNotification = @"CalenorLyricM
 }
 
 - (void)setMode:(CalenorLyricModeValue)mode {
-    if (mode < CalenorLyricModeOff || mode > CalenorLyricMode3D || (_restored && _mode == mode)) return;
+    if (mode < CalenorLyricModeOff || mode > CalenorLyricMode3D) return;
+    if (_restored && _mode == mode) {
+        // R46：再次点选当前模式 = 幂等重应用一次（宿主窗丢失/抑制态异常/切歌竞态导致歌词不回显时的手动自愈入口；
+        // 旧实现直接 return，用户只能切走再切回来）。
+        [self applyMode];
+        return;
+    }
     _restored = YES;
     _mode = mode;
     CalenorConfig *cfg = [CalenorConfig shared];

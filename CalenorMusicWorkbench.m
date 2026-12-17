@@ -40,17 +40,11 @@ static NSString *CalenorWbFmtTime(NSTimeInterval t) {
     return [NSString stringWithFormat:@"%d:%02d", s / 60, s % 60];
 }
 
-// 音乐面板统一跟随「音乐 HUD 设置」的字体选择；自定义字体缺少粗体时保留原字重。
+// R47：音乐面板字体与歌词字体彻底解耦。
+// 用户明确「歌词显示 → 歌词字体」只调 2D/3D 歌词，不是调音乐面板；
+// 旧实现这里读 CalenorFontManager.currentDisplayName 并监听歌词字体通知，
+// 导致改歌词字体时整个面板字体跟着变，造成“字体设置控制面板”的错觉。
 static UIFont *CalenorWbUIFont(CGFloat size, UIFontWeight weight) {
-    CalenorFontManager *manager = [CalenorFontManager shared];
-    UIFont *font = [manager fontForDisplay:manager.currentDisplayName size:size];
-    if (font) {
-        if (weight >= UIFontWeightSemibold) {
-            UIFontDescriptor *bold = [font.fontDescriptor fontDescriptorWithSymbolicTraits:UIFontDescriptorTraitBold];
-            if (bold) font = [UIFont fontWithDescriptor:bold size:size];
-        }
-        return font;
-    }
     return [UIFont systemFontOfSize:size weight:weight];
 }
 
@@ -349,8 +343,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
 
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onPlaybackChanged:)
                                                  name:CalenorPlaybackStoreDidChangeNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onMusicFontChanged)
-                                                 name:CalenorLyricFontDidChangeNotification object:nil];
+    // R47：不再监听歌词字体通知——面板字体固定系统字体，歌词字体只作用于 2D/3D 歌词与预览。
     return self;
 }
 
@@ -391,17 +384,6 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
         [seg setTitleTextAttributes:@{NSFontAttributeName: font} forState:UIControlStateSelected];
     }
     for (UIView *subview in view.subviews) [self applyDangoFontsToView:subview];
-}
-
-- (void)onMusicFontChanged {
-    if (!_usesDangoLayout) return;
-    [self applyDangoFontsToView:_sidebarPanel];
-    [self applyDangoFontsToView:_content];
-    [self applyDangoFontsToView:_playerBar];
-    [self applyDangoFontsToView:_pbMorePanel];
-    CalenorPanelPerfScopeEnter(CalenorPanelPerfTagReloadData);
-    [self.trackTable reloadData];
-    CalenorPanelPerfScopeExit(CalenorPanelPerfTagReloadData);
 }
 
 // 仅 iPad 横屏走 Dango 音乐面板；W>=480 强制 Dango，<480 才安全回退。
@@ -474,7 +456,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R46·REVIEW";
+        fpLabel.text = @"R47·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -1970,6 +1952,7 @@ static NSString *const kCalenorWbNavTag = @"nav";
 + (UIButton *)roamSceneChipWithMode:(NSString *)mode frame:(CGRect)frame active:(BOOL)active {
     NSArray *scenes = [self roamSceneModes];
     NSArray *icons = [self roamSceneIcons];
+    BOOL hasBadge = [self.roamSceneNewBadges containsObject:mode];
     UIButton *chip = [UIButton buttonWithType:UIButtonTypeCustom];
     chip.frame = frame;
     chip.layer.cornerRadius = 12;
@@ -1978,27 +1961,37 @@ static NSString *const kCalenorWbNavTag = @"nav";
     [CalenorTheme applySettingsBlockStyle:chip];
     chip.backgroundColor = active ? [[[CalenorTheme shared] accentColor] colorWithAlphaComponent:0.18] : UIColor.clearColor;
     chip.layer.borderColor = (active ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
+    // R47 布局线清理：窄芯片（黑胶页 5 列）上 NEW 角标会压住居中图标，带角标时图标左移让位；
+    // 图标 y=7..27、文字 y=34..50，上下留白与行高统一，不再出现压线/裁字。
     NSUInteger idx = [scenes indexOfObject:mode];
     if (idx != NSNotFound && idx < icons.count) {
-        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake((frame.size.width - 20.0) / 2.0, 7.0, 20.0, 20.0)];
+        CGFloat iconX = (frame.size.width - 20.0) / 2.0;
+        if (hasBadge && frame.size.width < 96.0) iconX -= 9.0;
+        iconX = MAX(2.0, iconX);
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(iconX, 7.0, 20.0, 20.0)];
         iv.contentMode = UIViewContentModeScaleAspectFit;
         iv.tintColor = CalenorTheme.labelColor;
         iv.image = [UIImage systemImageNamed:icons[idx]];
         [chip addSubview:iv];
     }
-    UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(2.0, frame.size.height - 23.0, frame.size.width - 4.0, 16.0)];
+    UILabel *lab = [[UILabel alloc] initWithFrame:CGRectMake(2.0, frame.size.height - 22.0, frame.size.width - 4.0, 16.0)];
     lab.text = mode;
     lab.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
     lab.textColor = CalenorTheme.labelColor;
     lab.textAlignment = NSTextAlignmentCenter;
+    lab.numberOfLines = 1;
+    lab.lineBreakMode = NSLineBreakByTruncatingTail;
+    lab.adjustsFontSizeToFitWidth = YES;
+    lab.minimumScaleFactor = 0.72;
     [chip addSubview:lab];
-    if ([self.roamSceneNewBadges containsObject:mode]) {
-        UILabel *nb = [[UILabel alloc] initWithFrame:CGRectMake(frame.size.width - 36.0, 3.0, 33.0, 13.0)];
+    if (hasBadge) {
+        CGFloat bw = 22.0, bh = 11.0;
+        UILabel *nb = [[UILabel alloc] initWithFrame:CGRectMake(MAX(2.0, frame.size.width - bw - 4.0), 4.0, bw, bh)];
         nb.text = @"NEW";
-        nb.font = [UIFont systemFontOfSize:7 weight:UIFontWeightBold];
+        nb.font = [UIFont systemFontOfSize:6.5 weight:UIFontWeightBold];
         nb.textColor = [UIColor whiteColor];
         nb.backgroundColor = [[CalenorTheme shared] accentColor];
-        nb.layer.cornerRadius = 6.0;
+        nb.layer.cornerRadius = 5.5;
         nb.clipsToBounds = YES;
         nb.textAlignment = NSTextAlignmentCenter;
         [chip addSubview:nb];
@@ -2006,40 +1999,117 @@ static NSString *const kCalenorWbNavTag = @"nav";
     return chip;
 }
 
+// R47：核心模式卡统一构造（音乐面板与黑胶漫游页共用；实现在此，Vinyl 侧用本地 category 声明调用）。
+// 两行左对齐：模式名（15 Semibold）+ 说明（11 Regular），行距 2、垂直居中；玻璃样式沿用 R43 applySettingsBlockStyle。
++ (UIButton *)roamCoreCardWithMode:(NSString *)mode frame:(CGRect)frame active:(BOOL)active {
+    UIButton *card = [UIButton buttonWithType:UIButtonTypeCustom];
+    card.frame = frame;
+    card.layer.cornerRadius = 14.0;
+    if ([card.layer respondsToSelector:@selector(setCornerCurve:)]) card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.masksToBounds = YES;
+    [CalenorTheme applySettingsBlockStyle:card];
+    card.backgroundColor = active ? [[[CalenorTheme shared] accentColor] colorWithAlphaComponent:0.18] : UIColor.clearColor;
+    card.layer.borderColor = (active ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
+    card.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    card.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
+    card.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 14);
+    NSString *desc = [self roamModeDesc:mode] ?: @"";
+    NSString *title = [NSString stringWithFormat:@"%@\n%@", mode, desc];
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineSpacing = 2.0;
+    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+    ps.alignment = NSTextAlignmentLeft;
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:title attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold],
+        NSForegroundColorAttributeName: CalenorTheme.labelColor,
+        NSParagraphStyleAttributeName: ps,
+    }];
+    if (desc.length > 0 && (NSInteger)title.length > (NSInteger)mode.length + 1) {
+        [attr addAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:11 weight:UIFontWeightRegular],
+            NSForegroundColorAttributeName: CalenorTheme.secondaryLabelColor,
+            NSParagraphStyleAttributeName: ps,
+        } range:NSMakeRange(mode.length + 1, desc.length)];
+    }
+    [card setAttributedTitle:attr forState:UIControlStateNormal];
+    card.titleLabel.numberOfLines = 2;
+    card.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    card.titleLabel.textAlignment = NSTextAlignmentLeft;
+    return card;
+}
+
+// R47：漫游起播代际 + 同模式在飞去重。
+//  · 快速连点同一模式：不重复发请求，完成回调合并到同一次结果；
+//  · 加载中切到另一个模式：旧请求回调按代际全部作废，不弹旧模式失败 toast、不让旧结果覆盖新队列；
+//  · 不再 stopAndRelease：新列表就绪前保留当前播放（对齐 R26 换播等待语义；网络失败不清空正在播的歌）。
+static NSUInteger sCalenorRoamLaunchGen = 0;
+static NSString *sCalenorRoamLaunchingMode = nil;
+static void (^sCalenorRoamLaunchingDone)(BOOL) = nil;
+
 // 按模式起播（黑胶弹窗顶部漫游选项与本页共用）：
 //  默认=智能漫游列表；熟悉=我喜欢的音乐歌单；探索=官方推荐歌单随机一个；
 //  场景=按关键词搜索官方歌单取第一个。全部真实官方数据，不伪造推荐结果。
 + (void)launchRoamMode:(NSString *)mode completion:(void (^)(BOOL ok))done {
     if (mode.length == 0) { if (done) done(NO); return; }
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self launchRoamMode:mode completion:done]; });
+        return;
+    }
+    // 同一模式在飞：合并完成回调，避免连点重复请求/重复起播。
+    if (sCalenorRoamLaunchingDone && [sCalenorRoamLaunchingMode isEqualToString:mode]) {
+        if (!done) return;
+        void (^prev)(BOOL) = sCalenorRoamLaunchingDone;
+        void (^next)(BOOL) = [done copy];
+        sCalenorRoamLaunchingDone = ^(BOOL ok) {
+            if (prev) prev(ok);
+            if (next) next(ok);
+        };
+        return;
+    }
+    // 新起播取代旧起播：代际 +1，旧请求回调/旧完成回调全部作废（不回调，避免误报失败/重复回退）。
+    sCalenorRoamLaunchGen++;
+    NSUInteger myGen = sCalenorRoamLaunchGen;
+    sCalenorRoamLaunchingMode = [mode copy];
+    sCalenorRoamLaunchingDone = done ? [done copy] : nil;
+
+    void (^finish)(BOOL) = ^(BOOL ok) {
+        if (myGen != sCalenorRoamLaunchGen) return; // 已被更新的模式取代：旧完成回调作废
+        void (^cb)(BOOL) = sCalenorRoamLaunchingDone;
+        sCalenorRoamLaunchingDone = nil;
+        sCalenorRoamLaunchingMode = nil;
+        if (cb) cb(ok);
+    };
+
     [[CalenorConfig shared] setObject:mode forKey:@"roam_mode"];
     [[CalenorConfig shared] saveNow];
-    // 切任何漫游模式前先退出上一次持续供曲，避免队列/去重集合串台；
-    // 同时停掉旧队列播放，新分类首批回来之前不播旧分类残留。
+    // 退出上一次持续供曲（清去重集合/解绑断供回调），但保留当前播放直到新模式曲目就绪。
     [[CalenorRoamQueue shared] stop];
-    [[CalenorPlayerEngine shared] stopAndRelease];
     CalenorNemApi *api = [CalenorNemApi shared];
     NSString *qTitle = [NSString stringWithFormat:@"私人漫游·%@", mode];
+
     void (^play)(NSArray *) = ^(NSArray *tracks){
-        if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) {
-            if (done) done(NO);
-            return;
-        }
-        // 场景/探索从随机位置起播，默认/熟悉从第 0 首起播
+        if (myGen != sCalenorRoamLaunchGen) return;
+        if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) { finish(NO); return; }
+        // R26 语义：场景/探索从随机位置起播，默认/熟悉从第 0 首起播。
         NSUInteger start = 0;
         if (![mode isEqualToString:@"默认模式"] && ![mode isEqualToString:@"熟悉模式"]) {
             start = arc4random_uniform((uint32_t)MIN((NSUInteger)8, tracks.count));
         }
         [[CalenorPlayerEngine shared] playQueue:tracks startIndex:start queueTitle:qTitle];
-        if (done) done(YES);
+        finish(YES);
     };
-    // R32C：漫游队列也走全量接口（详情接口 tracks 只给首屏约 10 条，会让漫游一首就停）。
-    // 队列上限 200 首，兼顾"够听"与内存；全部官方数据。
+    // R32C/R47：漫游队列走全量接口（详情接口 tracks 只给首屏约 10 条，会让漫游一首就停）。
+    // R47 API 优化：直接带 referenceTotal=200 —— 只需前 200 首时不再把 1000+ 首歌单整份翻完，
+    // 大歌单 2 页即起播；同时保留 200 首上限（兼顾"够听"与内存）；全部官方数据。
     void (^playPlaylist)(long long) = ^(long long pid){
-        if (pid <= 0) { if (done) done(NO); return; }
-        [api playlistAllTracks:pid completion:^(id all, NSError *ea) {
+        if (myGen != sCalenorRoamLaunchGen) return;
+        if (pid <= 0) { finish(NO); return; }
+        [api playlistAllTracks:pid referenceTotal:200 completion:^(id all, NSError *ea) {
+            if (myGen != sCalenorRoamLaunchGen) return;
             NSArray *arr = [all isKindOfClass:[NSArray class]] ? all : nil;
             if (!arr.count) { // 全量端点异常 → 退回详情首屏（保留旧可播行为）
                 [api playlistDetail:pid completion:^(id pl, NSError *e2) {
+                    if (myGen != sCalenorRoamLaunchGen) return;
                     play([pl isKindOfClass:[NSDictionary class]] ? pl[@"tracks"] : nil);
                 }];
                 return;
@@ -2048,29 +2118,34 @@ static NSString *const kCalenorWbNavTag = @"nav";
         }];
     };
     if ([mode isEqualToString:@"默认模式"]) {
-        // 默认模式走持续供曲队列：首批入队后只追加、不回绕，队尾断供自动补给，不中断不重复。
-        [[CalenorRoamQueue shared] startWithMode:mode completion:done];
+        // 默认模式走持续供曲队列：首批整批入队后只追加、不回绕；游标续批不重复。
+        [[CalenorRoamQueue shared] startWithMode:mode completion:^(BOOL ok) {
+            finish(ok);
+        }];
         return;
     } else if ([mode isEqualToString:@"熟悉模式"]) {
         [api userPlaylists:^(id pls, NSError *e) {
+            if (myGen != sCalenorRoamLaunchGen) return;
             NSDictionary *first = ([pls isKindOfClass:[NSArray class]] && [(NSArray *)pls count] > 0)
                 ? [pls firstObject] : nil;
             long long pid = [first isKindOfClass:[NSDictionary class]] &&
                             [first[@"id"] respondsToSelector:@selector(longLongValue)]
                             ? [first[@"id"] longLongValue] : 0;
-            if (pid <= 0) { if (done) done(NO); return; }
+            if (pid <= 0) { finish(NO); return; }
             playPlaylist(pid);
         }];
     } else if ([mode isEqualToString:@"探索模式"]) {
         [api recommendPlaylists:^(id pls, NSError *e) {
+            if (myGen != sCalenorRoamLaunchGen) return;
             NSArray *arr = [pls isKindOfClass:[NSArray class]] ? pls : @[];
-            if (arr.count == 0) { if (done) done(NO); return; }
+            if (arr.count == 0) { finish(NO); return; }
             NSDictionary *pick = arr[arc4random_uniform((uint32_t)arr.count)];
             long long pid = [pick[@"id"] respondsToSelector:@selector(longLongValue)] ? [pick[@"id"] longLongValue] : 0;
             playPlaylist(pid);
         }];
     } else {
         [api searchPlaylists:mode page:0 completion:^(id pls, NSError *e) {
+            if (myGen != sCalenorRoamLaunchGen) return;
             NSDictionary *pick = ([pls isKindOfClass:[NSArray class]] && [(NSArray *)pls count] > 0)
                 ? [pls firstObject] : nil;
             long long pid = [pick isKindOfClass:[NSDictionary class]] &&
@@ -2188,92 +2263,78 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
     [self clearContent];
     CGFloat W = _content.bounds.size.width;
     NSString *cur = [[CalenorConfig shared] objectForKey:@"roam_mode" default:@"默认模式"];
-    UIView *host = _content;
-    UIScrollView *scroll = nil;
-    if (_usesDangoLayout) {
-        scroll = [[UIScrollView alloc] initWithFrame:_content.bounds];
-        scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        scroll.contentInset = UIEdgeInsetsMake(0, 0, 112.0, 0);
-        scroll.scrollIndicatorInsets = scroll.contentInset;
-        scroll.showsVerticalScrollIndicator = YES;
-        scroll.tag = 702;
-        [_content addSubview:scroll];
-        host = scroll;
-    }
 
-    UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(20, 14, W - 40, 24)];
-    t.text = [NSString stringWithFormat:@"私人漫游 · %@ ⌃", cur];
+    // R47 布局线：两种壳统一可滚动容器（35 个场景在矮屏/手机壳下不再被裁切或压进播放条）；
+    // 所有行共用 20pt 左右边距与 10pt 网格间距，标题区/核心卡/场景区/说明之间留白成固定节奏。
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:_content.bounds];
+    scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    scroll.contentInset = UIEdgeInsetsMake(0, 0, _usesDangoLayout ? 112.0 : 20.0, 0);
+    scroll.scrollIndicatorInsets = scroll.contentInset;
+    scroll.showsVerticalScrollIndicator = YES;
+    scroll.alwaysBounceVertical = YES;
+    scroll.tag = 702;
+    [_content addSubview:scroll];
+    UIView *host = scroll;
+
+    UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(20, 16, W - 40, 26)];
+    t.text = @"私人漫游";
     t.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
     t.textColor = CalenorTheme.labelColor;
     [host addSubview:t];
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(20, 40, W - 40, 14)];
-    sub.text = @"点模式即播并跳转黑胶";
-    sub.font = [UIFont systemFontOfSize:11];
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(20, 45, W - 40, 16)];
+    sub.text = [NSString stringWithFormat:@"当前：%@ · 点模式即播并跳转黑胶", cur];
+    sub.font = [UIFont systemFontOfSize:11.5];
     sub.textColor = CalenorTheme.secondaryLabelColor;
+    sub.lineBreakMode = NSLineBreakByTruncatingTail;
     [host addSubview:sub];
 
-    // 三个核心模式卡（参考图：模式名 + 一句话说明）
-    CGFloat y = 64.0;
+    // 三个核心模式卡（模式名 + 一句话说明；与黑胶漫游页共用同一构造保证线位一致）
+    CGFloat y = 76.0;
     NSArray *cores = [CalenorMusicWorkbench roamCoreModes];
     for (NSString *mode in cores) {
-        UIButton *card = [UIButton buttonWithType:UIButtonTypeCustom];
-        card.frame = CGRectMake(20, y, W - 40, 58);
-        card.layer.cornerRadius = 14;
-        if ([card.layer respondsToSelector:@selector(setCornerCurve:)]) card.layer.cornerCurve = kCACornerCurveContinuous;
-        BOOL active = [cur isEqualToString:mode];
-        card.layer.masksToBounds = YES;
-        [CalenorTheme applySettingsBlockStyle:card];
-        card.backgroundColor = active ? [[[CalenorTheme shared] accentColor] colorWithAlphaComponent:0.18] : UIColor.clearColor;
-        card.layer.borderColor = (active ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
-        card.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        card.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 12);
-        NSString *title = [NSString stringWithFormat:@"%@\n%@", mode, [CalenorMusicWorkbench roamModeDesc:mode]];
-        NSMutableAttributedString *attr = [[NSMutableAttributedString alloc]
-            initWithString:title attributes:@{
-                NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold],
-                NSForegroundColorAttributeName: CalenorTheme.labelColor }];
-        [attr addAttributes:@{
-                NSFontAttributeName: [UIFont systemFontOfSize:11 weight:UIFontWeightRegular],
-                NSForegroundColorAttributeName: CalenorTheme.secondaryLabelColor }
-                      range:NSMakeRange(mode.length + 1, [CalenorMusicWorkbench roamModeDesc:mode].length)];
-        [card setAttributedTitle:attr forState:UIControlStateNormal];
-        card.titleLabel.numberOfLines = 2;
-        card.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        UIButton *card = [CalenorMusicWorkbench roamCoreCardWithMode:mode
+                                                               frame:CGRectMake(20, y, W - 40, 58)
+                                                              active:[cur isEqualToString:mode]];
         objc_setAssociatedObject(card, "wb_roam_mode", mode, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [card addTarget:self action:@selector(roamModeTapped:) forControlEvents:UIControlEventTouchUpInside];
         [host addSubview:card];
         y += 66.0;
     }
 
-    // 场景模式网格（官方 20 个场景中取 14 个：≥一半）
-    UILabel *sec = [[UILabel alloc] initWithFrame:CGRectMake(20, y + 4, W - 40, 16)];
+    // 场景模式网格（35 项固定顺序，5 列 × 7 行）
+    y += 8.0; // 末张核心卡底边到分区标题 16pt
+    UILabel *sec = [[UILabel alloc] initWithFrame:CGRectMake(20, y, W - 40, 18)];
     sec.text = @"场景模式";
-    sec.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    sec.font = [UIFont systemFontOfSize(12 weight:UIFontWeightSemibold)];
     sec.textColor = CalenorTheme.secondaryLabelColor;
     [host addSubview:sec];
-    y += 26.0;
+    y += 18.0 + 10.0;
 
     NSArray *scenes = [CalenorMusicWorkbench roamSceneModes];
     CGFloat pad = 10.0, chipW = (W - 40 - pad * 4) / 5.0, chipH = 56.0;
     for (NSUInteger i = 0; i < scenes.count; i++) {
         NSUInteger row = i / 5, col = i % 5;
-        BOOL active = [cur isEqualToString:scenes[i]];
         UIButton *chip = [CalenorMusicWorkbench roamSceneChipWithMode:scenes[i]
                                                                frame:CGRectMake(20 + (chipW + pad) * col, y + (chipH + pad) * row, chipW, chipH)
-                                                              active:active];
+                                                              active:[cur isEqualToString:scenes[i]]];
         objc_setAssociatedObject(chip, "wb_roam_mode", scenes[i], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [chip addTarget:self action:@selector(roamModeTapped:) forControlEvents:UIControlEventTouchUpInside];
         [host addSubview:chip];
     }
-    y += ((scenes.count + 4) / 5) * (chipH + pad) + 6.0;
+    NSUInteger rows = (scenes.count + 4) / 5;
+    if (rows > 0) y += rows * chipH + (rows - 1) * pad;
 
-    UILabel *note = [[UILabel alloc] initWithFrame:CGRectMake(20, y, W - 40, 28)];
+    y += 14.0;
+    UILabel *note = [[UILabel alloc] initWithFrame:CGRectMake(20, y, W - 40, 32)];
     note.text = @"场景模式按关键词匹配官方歌单；播放中可点底部封面或灵动岛进黑胶唱片。";
     note.font = [UIFont systemFontOfSize:10.5];
     note.textColor = CalenorTheme.tertiaryLabelColor;
     note.numberOfLines = 2;
+    note.lineBreakMode = NSLineBreakByWordWrapping;
     [host addSubview:note];
-    if (scroll) scroll.contentSize = CGSizeMake(W, y + 36.0);
+
+    CGFloat contentBottom = y + 32.0 + 24.0;
+    scroll.contentSize = CGSizeMake(W, MAX(contentBottom, scroll.bounds.size.height + 1.0));
 }
 
 - (void)roamModeTapped:(UIButton *)b {

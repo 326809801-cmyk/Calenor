@@ -1,6 +1,7 @@
 #import "MGRenderState.h"
 #import "MGSettings.h"
 #import <stdatomic.h>
+#import <os/lock.h>
 #import <math.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -73,6 +74,9 @@ static _Atomic int gMetalPresentReachedCount = 0;
 static _Atomic int gMetalLayerMismatchCount = 0;
 
 static _Atomic int gRenderStage = 0;
+// 诊断字符串跨线程读写（主线程写、后台/自检读）：统一用短临界区保护，避免 ARC 非原子
+// strong 指针并发读写造成的悬垂/过度释放。仅诊断路径使用，不在渲染热路径上。
+static os_unfair_lock gStringStateLock = OS_UNFAIR_LOCK_INIT;
 static NSString *gRenderPath = @"";
 static NSString *gRenderStatus = @"";
 
@@ -219,15 +223,24 @@ void MGRenderStateSetCapturePath(NSString *path) {
     if (tag == old) return;
     atomic_store_explicit(&gCapturePathTag, tag, memory_order_relaxed);
     if ([NSThread isMainThread]) {
-        gCapturePath = path ?: @"";
+        NSString *copy = path ?: @"";
+        os_unfair_lock_lock(&gStringStateLock);
+        gCapturePath = copy;
+        os_unfair_lock_unlock(&gStringStateLock);
     } else {
         NSString *copy = [path copy];
-        dispatch_async(dispatch_get_main_queue(), ^{ gCapturePath = copy; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            os_unfair_lock_lock(&gStringStateLock);
+            gCapturePath = copy ?: @"";
+            os_unfair_lock_unlock(&gStringStateLock);
+        });
     }
 }
 
 NSString *MGRenderStateCapturePath(void) {
+    os_unfair_lock_lock(&gStringStateLock);
     NSString *path = gCapturePath;
+    os_unfair_lock_unlock(&gStringStateLock);
     return [path copy];
 }
 
@@ -391,16 +404,22 @@ const char *MGRenderStateStageTag(void) {
 
 void MGRenderStateSetPath(NSString *path) {
     if (![NSThread isMainThread]) {
+        NSString *copy = [path copy];
         dispatch_async(dispatch_get_main_queue(), ^{
-            MGRenderStateSetPath(path);
+            MGRenderStateSetPath(copy);
         });
         return;
     }
-    gRenderPath = path ?: @"";
+    NSString *copy = path ?: @"";
+    os_unfair_lock_lock(&gStringStateLock);
+    gRenderPath = copy;
+    os_unfair_lock_unlock(&gStringStateLock);
 }
 
 NSString *MGRenderStatePath(void) {
+    os_unfair_lock_lock(&gStringStateLock);
     NSString *path = gRenderPath;
+    os_unfair_lock_unlock(&gStringStateLock);
     return [path copy];
 }
 
@@ -412,11 +431,17 @@ void MGRenderStateSetStatus(NSString *status) {
         });
         return;
     }
-    gRenderStatus = status ?: @"";
+    NSString *copy = status ?: @"";
+    os_unfair_lock_lock(&gStringStateLock);
+    gRenderStatus = copy;
+    os_unfair_lock_unlock(&gStringStateLock);
+    // 锁外发通知：观察者回调里可安全再次读取 MGRenderStateStatus/Path。
     [[NSNotificationCenter defaultCenter] postNotificationName:MGRenderStateStatusDidChangeNotification object:nil];
 }
 
 NSString *MGRenderStateStatus(void) {
+    os_unfair_lock_lock(&gStringStateLock);
     NSString *status = gRenderStatus;
+    os_unfair_lock_unlock(&gStringStateLock);
     return [status copy];
 }

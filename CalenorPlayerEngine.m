@@ -206,9 +206,21 @@ static void CalenorXTapProcess(MTAudioProcessingTapRef tap, CMItemCount numberFr
 @property (nonatomic, assign) BOOL wantsPlay;
 // A4：loadCurrent 幂等闸。Loading 期间重复点播直接忽略，避免并发重复 fetch 与双重起播。
 @property (nonatomic, assign) BOOL loading;
+// R47：切歌代际。每次 loadCurrent 递增；在飞 songURLs / 本地准备回调只认自己的代际，
+// 允许「加载中再次切歌」由新请求接管，解决旧回调落地后把上一首重新播一遍（切歌反复同歌）。
+@property (nonatomic, assign) NSUInteger loadGeneration;
+// R47：当前队列是否由 CalenorRoamQueue 起播（外部 playQueue 需先停漫游；漫游内部追歌不动队列归属）。
+@property (nonatomic, assign) BOOL roamQueueOwned;
+// R47：提前结束重载护栏（同一首最多重载 2 次）。异常时长/异常流反复触发「提前结束」时，
+// 旧逻辑会一直重载同一首并从断点重播，表现为「反复播放同一首歌」。
+@property (nonatomic, assign) NSInteger earlyEndRetries;
 - (void)fetchLyricFor:(long long)sid retry:(BOOL)retry;
 - (void)pushNowState;
 - (NSString *)localPathOfTrack:(NSDictionary *)track;
+- (void)startLocalTrackWithPath:(NSString *)path generation:(NSUInteger)generation;
+- (void)startQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(nullable NSString *)queueTitle;
+- (BOOL)tracksBelongToCurrentRoamQueue:(NSArray<NSDictionary *> *)tracks;
+- (BOOL)atNonLoopQueueEnd;
 @end
 
 // LRC 解析：[mm:ss.xx] 行，一行可多时间戳；返回按时间升序的 {@"t", @"s"} 数组。
@@ -481,7 +493,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
 }
 
 // B19：本地文件播放。准备/解码在后台队列；主线程只做 AVAudioPlayer 挂载、播放与状态推送。
-- (void)startLocalTrackWithPath:(NSString *)path {
+- (void)startLocalTrackWithPath:(NSString *)path generation:(NSUInteger)generation {
     [self detachCurrentItemForReuse];
     self.localMode = NO;
     if (self.localPlayer) {
@@ -519,6 +531,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(wself) self = wself;
             if (!self) return;
+            if (generation != self.loadGeneration) return; // R47：已被更新一次切歌取代，丢弃旧准备结果
             if (![[self localPathOfTrack:self.currentTrack] isEqualToString:trackPath]) return; // 切歌竞态丢弃
             NSLog(@"[CalenorB18] local AVAudioPlayer prepare=%.2fms budget=16.7ms supported=%d", ms, prepared);
             if (!player || !prepared) {
@@ -547,12 +560,57 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
 
 #pragma mark - 队列播放
 
-- (void)playQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(NSString *)queueTitle {
-    if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) return;
+// R47：判断即将起播的曲目是否全部来自当前漫游队列（Dango 漫游歌单页点歌/切歌）。
+// 是 → 保留持续漫游供曲，不打断；否 → 视为外部队列，自动退出持续漫游，避免 roam 预取污染普通队列。
+- (BOOL)tracksBelongToCurrentRoamQueue:(NSArray<NSDictionary *> *)tracks {
+    if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0 || self.queue.count == 0) return NO;
+    NSMutableSet<NSNumber *> *curIds = [NSMutableSet setWithCapacity:self.queue.count];
+    for (id t in self.queue) {
+        if (![t isKindOfClass:[NSDictionary class]]) continue;
+        id sid = ((NSDictionary *)t)[@"id"];
+        if ([sid respondsToSelector:@selector(longLongValue)]) [curIds addObject:@([sid longLongValue])];
+    }
+    if (curIds.count == 0) return NO;
+    for (id t in tracks) {
+        if (![t isKindOfClass:[NSDictionary class]]) return NO;
+        id sid = ((NSDictionary *)t)[@"id"];
+        if (![sid respondsToSelector:@selector(longLongValue)]) return NO;
+        if (![curIds containsObject:@([sid longLongValue])]) return NO;
+    }
+    return YES;
+}
+
+- (void)startQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(NSString *)queueTitle {
     self.queue = tracks;
     self.queueTitle = queueTitle;
     self.index = MAX(0, MIN(index, (NSInteger)tracks.count - 1));
+    self.earlyEndRetries = 0;
     [self loadCurrent];
+}
+
+- (void)playQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(NSString *)queueTitle {
+    if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) return;
+    CalenorRoamQueue *roam = [CalenorRoamQueue shared];
+    if (roam.active) {
+        // 仅当队列标题仍属漫游且曲目全部来自当前漫游队列（Dango 漫游歌单页点歌/切歌）才保留持续供曲。
+        BOOL roamTitle = [queueTitle isKindOfClass:[NSString class]] && [queueTitle rangeOfString:@"私人漫游"].location != NSNotFound;
+        if (roamTitle && [self tracksBelongToCurrentRoamQueue:tracks]) {
+            self.roamQueueOwned = YES;
+        } else {
+            self.roamQueueOwned = NO;
+            [roam stop]; // 外部队列起播：退出持续漫游（同时恢复 loopQueue=YES）
+        }
+    } else {
+        self.roamQueueOwned = NO;
+    }
+    [self startQueue:tracks startIndex:index queueTitle:queueTitle];
+}
+
+// R47：漫游供曲方专用起播入口（不走上面的外部退出逻辑，避免自己停掉自己）。
+- (void)playRoamQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(NSString *)queueTitle {
+    if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) return;
+    self.roamQueueOwned = YES;
+    [self startQueue:tracks startIndex:index queueTitle:queueTitle];
 }
 
 // v1.9.4：音质档位切换后立即重载当前曲。loadCurrent 会重拉 song/enhance/player/url/v1
@@ -565,12 +623,16 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
         pos = st.currentTime;
     }
     self.pendingSeek = (pos > 0.5) ? pos : 0.0;
+    self.earlyEndRetries = 0;
     [self loadCurrent];
 }
 
 - (void)loadCurrent {
-    if (self.loading) return; // A4：Loading 期间重复点播直接忽略，避免并发重复 fetch / 双重起播
     if (self.index < 0 || self.index >= (NSInteger)self.queue.count) return;
+    // R47：不再因 loading==YES 直接 return（旧实现加载中切歌会丢掉新索引，旧曲回调落地后把上一首再播一遍）。
+    // 改为递增代际：新请求接管 loading；旧 songURLs/本地准备回调按代际 + trackId 双重校验后丢弃。
+    self.loadGeneration++;
+    NSUInteger gen = self.loadGeneration;
     self.loading = YES;       // A4：进入即置位，回调成功/失败/起播后释放
     self.wantsPlay = YES;     // A2：起播路径，置起播意图
     self.currentTrack = self.queue[self.index];
@@ -586,7 +648,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
 
     NSString *localPath = [self localPathOfTrack:self.currentTrack];
     if (localPath.length) {
-        [self startLocalTrackWithPath:localPath];
+        [self startLocalTrackWithPath:localPath generation:gen];
         return;
     }
 
@@ -602,6 +664,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
     [[CalenorNemApi shared] songURLs:@[@(sid)] completion:^(id result, NSError *error) {
         __strong typeof(wself) self = wself;
         if (!self || self.currentTrack == nil) return;
+        if (gen != self.loadGeneration) return; // R47：已被更新一次切歌取代，丢弃旧结果（不碰 loading / 播放器）
         // 切歌竞态防护：回调到达时已不是同一首 → 丢弃
         long long nowId = [self.currentTrack[@"id"] respondsToSelector:@selector(longLongValue)]
                           ? [self.currentTrack[@"id"] longLongValue] : 0;
@@ -634,6 +697,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 __strong typeof(wself) s2 = wself;
                 if (!s2 || s2.currentTrack == nil) return;
+                if (gen != s2.loadGeneration) return; // R47：后台抽取期间已被更新一次切歌取代
                 long long retryId = [s2.currentTrack[@"id"] respondsToSelector:@selector(longLongValue)]
                                     ? [s2.currentTrack[@"id"] longLongValue] : 0;
                 if (retryId != sid) return; // 后台抽取期间已切歌：丢弃
@@ -863,9 +927,13 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
     }
     NSTimeInterval dur = CMTimeGetSeconds(item.duration);
     NSTimeInterval pos = CMTimeGetSeconds(self.player.currentTime);
-    // 分支二：明显提前结束（离应有结尾还差 1.5s 以上）→ 不跳歌，重载当前曲并恢复进度
-    if (isfinite(dur) && dur > 0.0 && pos + 1.5 < dur) {
-        NSLog(@"[CalenorPlayer] 提前结束，重载当前曲 index=%ld pos=%.2f dur=%.2f", (long)self.index, pos, dur);
+    // 分支二：明显提前结束（离应有结尾还差 1.5s 以上，且已有可恢复进度）→ 重载当前曲并恢复进度。
+    // R47：加 pos > 0.5 与同曲最多 2 次重载护栏，避免异常时长/异常流反复触发「提前结束」时
+    // 同一首从断点/开头无限重播；超过护栏按正常结束走 next()。
+    if (isfinite(dur) && dur > 0.0 && pos > 0.5 && pos + 1.5 < dur && self.earlyEndRetries < 2) {
+        self.earlyEndRetries++;
+        NSLog(@"[CalenorPlayer] 提前结束，重载当前曲 index=%ld pos=%.2f dur=%.2f retry=%ld",
+              (long)self.index, pos, dur, (long)self.earlyEndRetries);
         [self reloadCurrentForEarlyEndAt:pos];
         return;
     }
@@ -874,6 +942,7 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
         NSLog(@"[CalenorPlayer] 重复结束通知被幂等闸拦截 index=%ld", (long)self.index);
         return;
     }
+    self.earlyEndRetries = 0;
     self.lastAutoNextAt = CACurrentMediaTime();
     NSLog(@"[CalenorPlayer] 正常播完，自动下一首 index=%ld pos=%.2f dur=%.2f", (long)self.index, pos, dur);
     [self next];
@@ -940,10 +1009,27 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
     }
 }
 
+// R47：非循环队列（持续漫游）停在最后一首结尾时，点播放应尝试续批/下一首，
+// 而不是把最后一首从头再播一遍（旧行为在续批失败/未到时表现为「反复播放同一首歌」）。
+- (BOOL)atNonLoopQueueEnd {
+    if (self.loopQueue || self.queue.count == 0) return NO;
+    if (self.index < (NSInteger)self.queue.count - 1) return NO;
+    NSTimeInterval dur = 0.0, pos = 0.0;
+    if (self.localMode && self.localPlayer) {
+        dur = self.localPlayer.duration;
+        pos = self.localPlayer.currentTime;
+    } else if (self.player.currentItem) {
+        dur = CMTimeGetSeconds(self.player.currentItem.duration);
+        pos = CMTimeGetSeconds(self.player.currentTime);
+    }
+    return isfinite(dur) && dur > 0.0 && pos + 0.3 >= dur;
+}
+
 - (void)togglePlayPause {
     if (self.localMode && self.localPlayer) {
         if (self.localPlayer.playing) [self pauseInternal];
         else {
+            if ([self atNonLoopQueueEnd]) { [self next]; return; }
             [self.localPlayer play];
             [self reapplySoundTuning]; // R27 J2：恢复播放后补回变速档位
             [self pushState:CalenorPlaybackStatePlaying error:nil];
@@ -953,6 +1039,7 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
     // A1：player 存在但 currentItem==nil（detach 后异步拉 URL 间隙，或拉取失败 code!=200）不再静默 [player play] 空操作。
     if (!self.player || !self.player.currentItem) {
         if (self.queue.count > 0 && self.index >= 0) {
+            if (self.loading) return; // R47：切歌加载中，等待在飞请求完成，避免重复请求/重复起播
             [self loadCurrent]; // 有队列且索引有效：走恢复/重载路径
         } else if (self.queue.count > 0) {
             [self pushState:CalenorPlaybackStateFailed error:@"曲目索引无效，请重新选择曲目"];
@@ -964,6 +1051,7 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
     if (self.player.rate > 0) {
         [self pauseInternal];
     } else {
+        if ([self atNonLoopQueueEnd]) { [self next]; return; }
         [self seekToZeroIfAtEnd]; // A3：停在结尾先回开头，避免重播死路
         self.wantsPlay = YES;     // A2：起播路径置意图
         [self.player play];
@@ -982,12 +1070,16 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
 
 - (void)next {
     if (self.queue.count == 0) return;
+    self.earlyEndRetries = 0;
     NSInteger count = (NSInteger)self.queue.count;
     if (!self.loopQueue) {
         // 非循环：已是最后一首则不回绕到第 0 首。清起播意图并就地暂停，index 停在最后一首；
         // 主线程回调供曲方追加，追加后由供曲方再调 next。
         if (self.index >= count - 1) {
             self.wantsPlay = NO;
+            // R47：作废可能在飞的加载（例如最后一首尚在取 URL 时点到队尾），避免暂停后旧回调又把同一首起播。
+            self.loadGeneration++;
+            self.loading = NO;
             [self pauseInternal];
             void (^handler)(void) = self.queueStarvedHandler;
             if (handler) dispatch_async(dispatch_get_main_queue(), handler);
@@ -1003,6 +1095,7 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
 
 - (void)previous {
     if (self.queue.count == 0) return;
+    self.earlyEndRetries = 0;
     // 播放超过 3 秒：回开头；否则真·上一首（主流音乐 App 惯例）
     NSTimeInterval currentPos = [self currentPlaybackTime];
     if (currentPos > 3.0) {
@@ -1031,6 +1124,10 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
 }
 
 - (void)stopAndRelease {
+    // R47：完全停止时一并退出持续漫游（解绑断供回调、清去重集合），并作废在飞切歌回调。
+    self.roamQueueOwned = NO;
+    [[CalenorRoamQueue shared] stop];
+    self.loadGeneration++;
     [self teardownPlayer];
     self.wantsPlay = NO; // A2：结束路径清起播意图
     self.loading = NO;   // A4：释放幂等闸，避免下次点播被卡住

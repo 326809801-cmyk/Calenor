@@ -198,8 +198,15 @@ enum { CalenorWLSlotCount = 2 };
 }
 
 - (void)fontChanged:(__unused NSNotification *)notification {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self fontChanged:nil]; });
+        return;
+    }
+    if (!_enabled) return;
     _font = nil;
     [self invalidateText];
+    // 字体加载失败后的重试成功/用户在面板内改字体：若当前有歌词但渲染链意外停着，顺手拉起（已运行则内部早退）。
+    [self startRenderingIfNeeded];
 }
 
 - (void)motionChanged:(__unused NSNotification *)notification { [self reloadFromConfig]; }
@@ -336,10 +343,14 @@ enum { CalenorWLSlotCount = 2 };
 }
 
 - (void)setSuppressedByMenu:(BOOL)suppressed {
-    if (_suppressedByMenu == suppressed) return;
     _suppressedByMenu = suppressed;
-    if (suppressed) [self stopRendering];
-    else [self startRenderingIfNeeded];
+    if (suppressed) {
+        // 幂等：即使标志重复置 YES，确保渲染链已停/画布已摘（面板打开期间零合成）。
+        if (_link || _canvas.superview) [self stopRendering];
+    } else {
+        // R46：解除抑制时不因“标志未变化”提前 return，确保关闭面板后 3D 渲染链必定重新拉起（已运行则内部早退）。
+        [self startRenderingIfNeeded];
+    }
 }
 
 - (void)updateLine:(NSString *)line resetTransition:(BOOL)reset {

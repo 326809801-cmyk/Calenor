@@ -20,7 +20,22 @@ static char kCalenorGlassRetryNextAtKey; // P0：下次允许重试的时间戳�
 static char kCalenorGlassLastApplyKey;  // R32 防循环：本面板最近一次真正执行 apply 的时间戳（冷却 + 本帧去重标量门禁）
 static char kCalenorGlassGiveupKey;     // R32 防循环：连续重试耗尽后的终态标记（收敛终止；显式失效才复位）
 static char kCalenorGlassFailCountKey; // R32 防循环：连续失败次数（与退避档解耦，达上限即 giveup）
+static char kCalenorGlassRegisteredKey; // R47：面板已登记进弱引用表（避免每次 apply 线性查重）
+static char kCalenorGlassFxTokenKey;    // R47：FX 生命周期令牌（dealloc 自动回收在册计数）
 static char kCalenorLiquidFinishSignatureKey;
+
+// R47：UIVisualEffectView 池化不销毁导致 glassActiveCount 只增不减（194 在册 / 19 挂载的假象）。
+// 给每个 fx 挂一个令牌，fx 真正 dealloc 时原子回减在册计数，统计与真实存活层数一致。
+@interface CalenorGlassFxToken : NSObject
+@property (nonatomic, copy) void (^onDealloc)(void);
+@end
+@implementation CalenorGlassFxToken
+- (void)dealloc { if (_onDealloc) _onDealloc(); }
+@end
+
+// R47：默认走系统毛玻璃 UIBlurEffect（与“毛玻璃”同成本），UIGlassEffect 仅在显式开启 ui_glass_native 时启用。
+// 用户诉求：液态玻璃开销要跟毛玻璃一样便宜；静态高光/勾边仍由 refreshChromeForPanel + CalenorThemeApplyLiquidFinish 保留。
+static NSString *const kCalenorGlassNativeKey = @"ui_glass_native";
 
 static NSString *const kCalenorGlassLevelKey = @"ui_glass_level";
 static NSString *const kCalenorAccentIndexKey = @"ui_accent_idx";
@@ -115,18 +130,41 @@ static const CGFloat kCalenorBorderAlphaBlock   = 0.10; // R43：与普通玻璃
 - (NSInteger)glassRefreshCount { return atomic_load(&_glassRefreshCount); }
 - (NSInteger)glassRefreshSkippedCount { return atomic_load(&_glassRefreshSkippedCount); }
 - (NSInteger)glassRetryCount { return atomic_load(&_glassRetryFailedCount); }
+// R47：清理弱引用表中的已释放槽位，避免 194 个历史面板逐项扫描（诊断/计数热路径）。
+- (void)compactGlassPanelRefs {
+    if (!_glassPanelRefs || _glassPanelRefs.count == 0) return;
+    BOOL hasNil = NO;
+    for (NSUInteger i = 0; i < _glassPanelRefs.count; i++) {
+        if ([_glassPanelRefs pointerAtIndex:i] == NULL) { hasNil = YES; break; }
+    }
+    if (!hasNil) return;
+    NSPointerArray *fresh = [NSPointerArray pointerArrayWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPersonality];
+    for (NSUInteger i = 0; i < _glassPanelRefs.count; i++) {
+        void *p = [_glassPanelRefs pointerAtIndex:i];
+        if (p) [fresh addPointer:p];
+    }
+    _glassPanelRefs = fresh;
+}
 - (void)registerGlassPanel:(UIView *)panel {
     if (!panel) return;
+    if (objc_getAssociatedObject(panel, &kCalenorGlassRegisteredKey)) return; // R47：已登记面板 O(1) 早退
     if (!_glassPanelRefs) {
         _glassPanelRefs = [NSPointerArray pointerArrayWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPersonality];
+    } else if (_glassPanelRefs.count > 32) {
+        [self compactGlassPanelRefs];
     }
     for (NSUInteger i = 0; i < _glassPanelRefs.count; i++) {
-        if ([_glassPanelRefs pointerAtIndex:i] == (__bridge void *)panel) return;
+        if ([_glassPanelRefs pointerAtIndex:i] == (__bridge void *)panel) {
+            objc_setAssociatedObject(panel, &kCalenorGlassRegisteredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
     }
     [_glassPanelRefs addPointer:(__bridge void *)panel];
+    objc_setAssociatedObject(panel, &kCalenorGlassRegisteredKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 - (NSInteger)glassMountedCount {
     if (!_glassPanelRefs) return 0;
+    [self compactGlassPanelRefs];
     NSInteger count = 0;
     for (NSUInteger i = 0; i < _glassPanelRefs.count; i++) {
         UIView *panel = (__bridge UIView *)[_glassPanelRefs pointerAtIndex:i];
@@ -173,6 +211,7 @@ static const NSTimeInterval kGlassHealthRecheckSec  = 5.0;
 }
 - (NSInteger)glassRetryBackoffActive {
     if (!_glassPanelRefs) return 0;
+    [self compactGlassPanelRefs];
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     NSInteger count = 0;
     for (NSUInteger i = 0; i < _glassPanelRefs.count; i++) {
@@ -183,6 +222,7 @@ static const NSTimeInterval kGlassHealthRecheckSec  = 5.0;
 }
 - (NSInteger)glassRetryGiveupCount {
     if (!_glassPanelRefs) return 0;
+    [self compactGlassPanelRefs];
     NSInteger count = 0;
     for (NSUInteger i = 0; i < _glassPanelRefs.count; i++) {
         UIView *panel = (__bridge UIView *)[_glassPanelRefs pointerAtIndex:i];
@@ -469,9 +509,18 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     [self applyGlassToPanel:panel material:CalenorThemeMaterialStandard];
 }
 
-- (UIVisualEffect *)backgroundGlassEffect {
+// R47：主面板/侧栏/底栏/选中胶囊保留 iOS 26 原生 UIGlassEffect 液态玻璃（用户明确开启液态玻璃时不能被降级成普通毛玻璃）；
+// 设置区块/搜索栏等小控件数量多、重建频繁，走 UIBlurEffect + 相同 veil/描边/顶高光（观感与导航一致、成本接近毛玻璃），
+// 避免几十个小面板集中创建/销毁原生折射材质造成 150ms+ 卡顿。可用 ui_glass_native=NO 全局强制毛玻璃。
+- (BOOL)useNativeLiquidGlassForMaterial:(CalenorThemeMaterial)material {
+    if (!self.liquidGlassEnabled) return NO;
+    if (material == CalenorThemeMaterialSettingsBlock) return NO;
+    return [[CalenorConfig shared] boolForKey:kCalenorGlassNativeKey default:YES];
+}
+
+- (UIVisualEffect *)backgroundGlassEffectForMaterial:(CalenorThemeMaterial)material {
     if (!self.glassEnabled) return nil;
-    Class<CalenorSystemGlassEffect> glassClass = self.liquidGlassEnabled ? CalenorSystemGlassClass() : Nil;
+    Class<CalenorSystemGlassEffect> glassClass = [self useNativeLiquidGlassForMaterial:material] ? CalenorSystemGlassClass() : Nil;
     if (!glassClass) return [UIBlurEffect effectWithStyle:CalenorTierParamsFor(self.glassTier).style];
     NSInteger style = self.glassTier == CalenorGlassTierClear ? 1 : 0;
     UIVisualEffect *effect = [glassClass effectWithStyle:style];
@@ -479,6 +528,10 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     [(id<CalenorSystemGlassEffect>)effect setTintColor:
         [UIColor colorWithWhite:1.0 alpha:self.glassTier == CalenorGlassTierClear ? 0.08 : 0.16]];
     return effect;
+}
+
+- (UIVisualEffect *)backgroundGlassEffect {
+    return [self backgroundGlassEffectForMaterial:CalenorThemeMaterialStandard];
 }
 
 - (CGFloat)veilAlphaForMaterial:(CalenorThemeMaterial)material pad:(BOOL)pad {
@@ -507,19 +560,35 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     return sig;
 }
 
-// R20-P0：健康校验——已入窗（或已挂父视图）、bounds 非零；开档还要求 fx 已挂载、帧一致、effect 存在。
+// R47：面板是否已经挂到父视图/窗口（入挂载链）。apply 阶段对“尚未 addSubview”的面板不再误判健康失败。
+- (BOOL)glassPanelAttached:(UIView *)panel {
+    return panel != nil && (panel.window != nil || panel.superview != nil);
+}
+
+// R47：面板自身是否已经配置好玻璃层（不要求已入窗/已有非零 bounds）。
+//   on  : fx 已作为子视图挂在 panel 下且 effect 非空；
+//   off : fx 已拆除。
+// 这是“配置完成”的判据：构造期（addSubview 之前）apply 应算成功而非健康失败；
+// 真正是否“挂载入窗”由 glassIsHealthy 单独严格判定，避免 184 次假失败触发退避/giveup 风暴。
+- (BOOL)glassLayersConfiguredForPanel:(UIView *)panel on:(BOOL)on {
+    if (!panel) return NO;
+    UIVisualEffectView *fx = CalenorPanelEffectView(panel);
+    if (!on) return fx == nil;
+    return fx != nil && fx.superview == panel && fx.effect != nil;
+}
+
+// R20-P0：健康校验——已入窗（或已挂父视图）、bounds 非零；开档还要求 fx 已挂载、effect 存在。
+// R47：只做纯判定（不再打 glassHealthy 性能点），调用方仅在 apply 真正复核时记录一次，避免大量 0.0-0.9ms 事件。
 - (BOOL)glassIsHealthy:(UIView *)panel on:(BOOL)on fx:(UIVisualEffectView *)fx {
-    CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGlassHealthy);
-    if (!panel) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassHealthy); return NO; }
-    if (panel.bounds.size.width < 2.0 || panel.bounds.size.height < 2.0) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassHealthy); return NO; }
+    if (!panel) return NO;
+    if (panel.bounds.size.width < 2.0 || panel.bounds.size.height < 2.0) return NO;
     // 已挂父视图即视为在挂载链上；panel.window 走完整祖先链解析（容器尚未入窗时也能先挂后补）。
-    if (!panel.window && !panel.superview) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassHealthy); return NO; }
-    if (!on) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassHealthy); return YES; } // 关闭档无 fx 要求
-    if (!fx || fx.superview != panel) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassHealthy); return NO; }
+    if (!panel.window && !panel.superview) return NO;
+    if (!on) return YES; // 关闭档无 fx 要求
+    if (!fx || fx.superview != panel) return NO;
     // P0 v2 健康降级：iOS 26.5.2 上严格比对 fx.frame/隐藏/私有 effect 类会必败误报。
     // 降级为「有挂载的 effect 即健康」：fx 已挂到 panel 且 effect 非空即算健康，不再逐帧抠几何/私有类状态。
-    if (!fx.effect) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassHealthy); return NO; }
-    CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassHealthy);
+    if (!fx.effect) return NO;
     return YES;
 }
 
@@ -529,11 +598,18 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     if (!verified.boolValue) return YES;
     // 浅色填充路径以空签名标记，实际玻璃面板则核对挂载状态。
     if (!objc_getAssociatedObject(panel, &kCalenorGlassSignatureKey)) return NO;
+    // R47：未挂载/零尺寸的面板不进入重试（fx 已在 panel 内就位，入窗/布局后由 apply 或 layout 兜底），
+    // 避免构造期面板被 layoutSubviews 反复重试放大成健康失败风暴。
+    if (![self glassPanelAttached:panel]) return NO;
+    if (panel.bounds.size.width < 2.0 || panel.bounds.size.height < 2.0) return NO;
     return ![self glassIsHealthy:panel on:self.glassEnabled fx:CalenorPanelEffectView(panel)];
 }
 
 - (void)retryGlassIfNeeded:(UIView *)panel {
-    if (!panel || ![self glassNeedsRetry:panel]) return;
+    if (!panel) return;
+    // R47：不在挂载链上的面板不可能通过健康校验，直接返回（构造期由 apply 自行完成配置）。
+    if (![self glassPanelAttached:panel]) return;
+    if (![self glassNeedsRetry:panel]) return;
     // R32 收敛终止：连续重试已耗尽的面板进入终态，不再被每遍 repaint 放出；
     // 复位只走显式失效（切档/切开关/几何失配直接 apply/invalidateAllGlassPanels）。
     if ([self glassGiveupForPanel:panel]) { CalenorPerfNoteGlassGiveup(); return; }
@@ -547,12 +623,30 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     [self applyGlassToPanel:panel material:material];
 }
 
+// R47：统一写“配置成功”状态并复位退避/giveup；避免成功分支与失败分支重复 6 次关联对象写入。
+- (void)markGlassPanelConfigured:(UIView *)panel sig:(NSString *)sig on:(BOOL)on now:(CFAbsoluteTime)nowApply {
+    objc_setAssociatedObject(panel, &kCalenorGlassSignatureKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassPrevOnKey, @(on), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassRetryLevelKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassRetryNextAtKey, @0.0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassGiveupKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassFailCountKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassLastApplyKey, @(nowApply), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self recordGlassRefresh];
+}
+
 - (void)applyGlassToPanel:(UIView *)panel material:(CalenorThemeMaterial)material {
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGlassApply);
     if (!panel) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply); return; }
     [self registerGlassPanel:panel];
-    objc_setAssociatedObject(panel, &kCalenorPanelMaterialTagKey, @(material), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    panel.layer.cornerCurve = kCACornerCurveContinuous; // -43 R15：20pt 苹果连续圆角语言；底栏弧度不改
+    NSNumber *prevMaterial = objc_getAssociatedObject(panel, &kCalenorPanelMaterialTagKey);
+    if (!prevMaterial || prevMaterial.integerValue != (NSInteger)material) {
+        objc_setAssociatedObject(panel, &kCalenorPanelMaterialTagKey, @(material), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (![panel.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]) {
+        panel.layer.cornerCurve = kCACornerCurveContinuous; // -43 R15：20pt 苹果连续圆角语言；底栏弧度不改
+    }
     // v1.8.0：统一开关：开=固定标准档毛玻璃，关=无模糊底色。
     BOOL on = self.glassEnabled;
     BOOL pad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
@@ -563,25 +657,28 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     BOOL verified = [objc_getAssociatedObject(panel, &kCalenorGlassVerifiedKey) boolValue];
     UIVisualEffectView *fx = CalenorPanelEffectView(panel);
     CFAbsoluteTime nowApply = CFAbsoluteTimeGetCurrent();
-    // R32 本帧去重：同一帧（≤1/60s）内对同一面板的重复 apply，签名已缓存且健康挂载即跳过；
-    // 标量时间戳门禁，不拼签名串、不分配对象。
-    if (verified && lastSig &&
-        nowApply - [self glassLastApplyAtForPanel:panel] < kGlassFrameDedupSec &&
-        [self glassIsHealthy:panel on:on fx:fx]) {
-        atomic_fetch_add(&_glassRefreshSkippedCount, 1);
-        CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
-        return;
-    }
-    // 先过便宜门禁（标量/关联对象读）；只有旧签名存在且已验证、非切换中时才拼签名串比对，
-    // 重应用路径（未验证/切换中/无旧签名）不再白付一次 stringWithFormat + NSStringFromCGRect。
+    BOOL attached = [self glassPanelAttached:panel];
+    BOOL readyAttached = attached && panel.bounds.size.width >= 2.0 && panel.bounds.size.height >= 2.0;
+    // R47：便宜门禁。已配置面板（包括尚未 addSubview 的构造期面板）在签名未变时直接早退；
+    // 只有“已挂载且几何有效”的面板才额外要求 fx 健康（缺层时走修复）；未挂载面板不把健康失败当错误。
     NSString *sig = nil;
-    if (!transitioningOn && verified && lastSig) {
-        sig = [self glassSignatureForPanel:panel material:material on:on pad:pad veil:veil];
-        if ([lastSig isEqualToString:sig] && [self glassIsHealthy:panel on:on fx:fx]) {
-            // 尺寸/圆角/材质/开关/veil 均未变且已健康挂载：零 layer 写入，仅计数早退。
-            atomic_fetch_add(&_glassRefreshSkippedCount, 1);
-            CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
-            return;
+    if (verified && lastSig && !transitioningOn) {
+        BOOL layersOK = [self glassLayersConfiguredForPanel:panel on:on];
+        if (layersOK) {
+            if (nowApply - [self glassLastApplyAtForPanel:panel] < kGlassFrameDedupSec) {
+                atomic_fetch_add(&_glassRefreshSkippedCount, 1);
+                CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
+                return;
+            }
+            sig = [self glassSignatureForPanel:panel material:material on:on pad:pad veil:veil];
+            if ([lastSig isEqualToString:sig]) {
+                BOOL healthy = readyAttached ? [self glassIsHealthy:panel on:on fx:fx] : YES;
+                if (healthy) {
+                    atomic_fetch_add(&_glassRefreshSkippedCount, 1);
+                    CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
+                    return;
+                }
+            }
         }
     }
     if (!sig) sig = [self glassSignatureForPanel:panel material:material on:on pad:pad veil:veil];
@@ -591,7 +688,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         if (fx) {
             fx.effect = nil; // [修复-GLASS] 先释放系统材质，再拆视图；关闭后无采样/合成计算。
             [fx removeFromSuperview];
-            atomic_fetch_add(&_glassActiveCount, -1);
+            // R47：在册计数由 fx 关联的生命周期令牌在 dealloc 时原子回减，这里不再手动 -1。
         }
         [CalenorDirectSubview(panel, kCalenorTagGlassVeil) removeFromSuperview];
         [CalenorDirectSubview(panel, kCalenorTagGlassTopHi) removeFromSuperview];
@@ -614,6 +711,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
                 offHi = [[UIView alloc] initWithFrame:CGRectZero];
                 offHi.tag = kCalenorTagGlassTopHi;
                 offHi.userInteractionEnabled = NO;
+                offHi.autoresizingMask = UIViewAutoresizingFlexibleWidth;
                 [panel addSubview:offHi];
             }
             offHi.backgroundColor = [UIColor colorWithWhite:1.0 alpha:kCalenorSettingsBlockOffHiAlpha];
@@ -622,16 +720,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
             panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:kCalenorBorderAlphaStandard].CGColor;
         }
         [self refreshChromeForPanel:panel];
-        objc_setAssociatedObject(panel, &kCalenorGlassSignatureKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassPrevOnKey, @(NO), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        // R32：关闭档落地为稳定态，复位退避/giveup/失败计数/最近 apply 时间戳。
-        objc_setAssociatedObject(panel, &kCalenorGlassRetryLevelKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassRetryNextAtKey, @0.0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassGiveupKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassFailCountKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassLastApplyKey, @(nowApply), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [self recordGlassRefresh];
+        [self markGlassPanelConfigured:panel sig:sig on:NO now:nowApply];
         CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
         return;
     }
@@ -640,6 +729,11 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         fx = [[UIVisualEffectView alloc] initWithEffect:nil];
         atomic_fetch_add(&_glassFxCreateCount, 1); // -43 R16：blur RT/FX 新建计数取证
         atomic_fetch_add(&_glassActiveCount, 1);
+        // R47：fx dealloc 时自动回减在册计数（含 panel 释放 / removeFromSuperview 两种路径）。
+        _Atomic NSInteger *activeCounter = &_glassActiveCount;
+        CalenorGlassFxToken *tok = [CalenorGlassFxToken new];
+        tok.onDealloc = ^{ atomic_fetch_add(activeCounter, -1); };
+        objc_setAssociatedObject(fx, &kCalenorGlassFxTokenKey, tok, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         fx.tag = kCalenorTagGlassEffect;
         fx.userInteractionEnabled = NO; // 纯背景，不拦触摸
         fx.clipsToBounds = YES;
@@ -655,17 +749,17 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     fx.hidden = NO;
     fx.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
     CalenorGlassTierParams tp = CalenorTierParamsFor(self.glassTier);
-    Class<CalenorSystemGlassEffect> glassClass = self.liquidGlassEnabled ? CalenorSystemGlassClass() : Nil;
+    Class<CalenorSystemGlassEffect> glassClass = [self useNativeLiquidGlassForMaterial:material] ? CalenorSystemGlassClass() : Nil;
     // UIGlassEffectStyleRegular = 0，UIGlassEffectStyleClear = 1。
     NSInteger nativeStyle = self.glassTier == CalenorGlassTierClear ? 1 : 0;
     NSInteger effectStyle = glassClass ? 10000 + nativeStyle : tp.style;
     NSNumber *appliedStyle = objc_getAssociatedObject(fx, &kCalenorAppliedGlassStyleKey);
-    BOOL current = [fx.effect isKindOfClass:glassClass ?: UIBlurEffect.class];
+    BOOL current = glassClass ? [fx.effect isKindOfClass:glassClass] : [fx.effect isKindOfClass:UIBlurEffect.class];
     if (transitioningOn || !current || !appliedStyle || appliedStyle.integerValue != effectStyle) {
-        fx.effect = [self backgroundGlassEffect];
+        fx.effect = [self backgroundGlassEffectForMaterial:material];
         objc_setAssociatedObject(fx, &kCalenorAppliedGlassStyleKey, @(effectStyle), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    fx.layer.cornerRadius = panel.layer.cornerRadius;
+    if (fx.layer.cornerRadius != panel.layer.cornerRadius) fx.layer.cornerRadius = panel.layer.cornerRadius;
     CGFloat veilAlpha = veil;
     // R26 E2 蒙版倍率；R27 G3 设置块再乘专用磨砂倍率。
     // 自定义背景生效时设置块改用 10% 白蒙版（8%~14% 区间），照片透出；遮罩深度滑杆不进这套蒙版。
@@ -677,7 +771,10 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     }
     veilAlpha *= self.glassStrength;
     UIColor *baseVeil = [UIColor colorWithRed:0.957 green:0.965 blue:0.980 alpha:veilAlpha];
-    [CalenorTheme veilViewInPanel:panel].backgroundColor = baseVeil;
+    UIView *veilView = [CalenorTheme veilViewInPanel:panel];
+    if (veilView && ![veilView.backgroundColor isEqual:baseVeil]) {
+        veilView.backgroundColor = baseVeil;
+    }
 
     // 顶部 1pt 细高光（单层，不堆渐变层）
     UIView *hi = CalenorDirectSubview(panel, kCalenorTagGlassTopHi);
@@ -685,6 +782,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         hi = [[UIView alloc] initWithFrame:CGRectZero];
         hi.tag = kCalenorTagGlassTopHi;
         hi.userInteractionEnabled = NO;
+        hi.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [panel addSubview:hi];
     }
     hi.backgroundColor = [UIColor colorWithWhite:1.0 alpha:tp.topHiAlpha]; // R26 E2：档位高光
@@ -697,20 +795,14 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
 
     [self refreshChromeForPanel:panel];
 
-    // R20-P0：仅健康挂载后才写签名/已验证标记；否则留待下一次 layout/入窗时机重试，不缓存失败态。
-    BOOL healthy = [self glassIsHealthy:panel on:on fx:fx];
-    if (healthy) {
-        objc_setAssociatedObject(panel, &kCalenorGlassSignatureKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassPrevOnKey, @(YES), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        // 挂载成功：退避档/giveup/失败计数/下次重试时间清零，事件驱动重新计数。
-        objc_setAssociatedObject(panel, &kCalenorGlassRetryLevelKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassRetryNextAtKey, @0.0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassGiveupKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassFailCountKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassLastApplyKey, @(nowApply), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [self recordGlassRefresh];
-    } else {
+    // R47：配置完成即缓存签名；只有“已挂载且几何有效但层仍不完整”才计入健康失败（真正的异常）。
+    CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGlassHealthy);
+    BOOL layersOK = [self glassLayersConfiguredForPanel:panel on:on];
+    BOOL mountedOK = layersOK && (!readyAttached || [self glassIsHealthy:panel on:on fx:fx]);
+    CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassHealthy);
+    if (mountedOK) {
+        [self markGlassPanelConfigured:panel sig:sig on:YES now:nowApply];
+    } else if (readyAttached) {
         atomic_fetch_add(&_glassRetryFailedCount, 1);
         CalenorPerfNoteGlassHealthFail();
         objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -725,6 +817,12 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         objc_setAssociatedObject(panel, &kCalenorGlassGiveupKey, @(giveup), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(panel, &kCalenorGlassFailCountKey, @(fails), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(panel, &kCalenorGlassLastApplyKey, @(nowApply), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        // R47：未挂载/零尺寸（构造期）不算失败：层已配置好，等 addSubview/布局后自然挂载；
+        // 不写 verified=YES 也不计 failure，后续显式 apply/retry 会再补齐几何。
+        objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(panel, &kCalenorGlassPrevOnKey, @(on), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(panel, &kCalenorGlassLastApplyKey, @(nowApply), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
 }
@@ -738,7 +836,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     UIVisualEffectView *oldFx = CalenorPanelEffectView(panel);
     if (oldFx) {
         [oldFx removeFromSuperview];
-        atomic_fetch_add(&_glassActiveCount, -1);
+        // R47：在册计数由 fx 关联令牌 dealloc 回减（removeFromSuperview 后无强引用即释放）。
     }
     [CalenorDirectSubview(panel, kCalenorTagGlassVeil) removeFromSuperview];
     [CalenorDirectSubview(panel, kCalenorTagGlassTopHi) removeFromSuperview];
@@ -767,11 +865,19 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagChromeRefresh);
     if (!panel) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagChromeRefresh); return; }
     UIVisualEffectView *fx = CalenorPanelEffectView(panel);
+    // -43 R16：阴影/层次按材质身份分档；不改面板尺寸/圆角。侧栏贴边、底栏悬浮、主面板标准悬浮。
+    NSNumber *materialNum = objc_getAssociatedObject(panel, &kCalenorPanelMaterialTagKey);
+    CalenorThemeMaterial material = (CalenorThemeMaterial)materialNum.integerValue;
     if (fx) {
         // r7：frame/圆角未变时不写 layer，避免每次面板开合触发一次背景层重排与重新光栅化。
         if (!CGRectEqualToRect(fx.frame, panel.bounds)) fx.frame = panel.bounds;
         if (fx.layer.cornerRadius != panel.layer.cornerRadius) fx.layer.cornerRadius = panel.layer.cornerRadius;
-        if ([fx.effect isKindOfClass:UIBlurEffect.class]) {
+        // R47：静态液态收尾层（3 个 CALayer + 遮罩）只给主面板/侧栏/底栏；设置区块等小控件已有描边+顶高光，
+        // 不再每块都叠 3 层，避免 R43 大面积 applySettingsBlockStyle 后层数/建层成本膨胀。
+        BOOL wantFinish = [fx.effect isKindOfClass:UIBlurEffect.class]
+            && (material == CalenorThemeMaterialStandard || material == CalenorThemeMaterialSidebar
+                || material == CalenorThemeMaterialBar);
+        if (wantFinish) {
             CalenorThemeApplyLiquidFinish(fx.contentView, panel.layer.cornerRadius);
         } else {
             CalenorThemeRemoveLiquidFinish(fx.contentView);
@@ -779,13 +885,11 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     }
     UIView *hi = CalenorDirectSubview(panel, kCalenorTagGlassTopHi);
     if (hi) {
-        CGRect hiFrame = CGRectMake(panel.layer.cornerRadius * 0.5, 0,
-                                     panel.bounds.size.width - panel.layer.cornerRadius, 1.0);
+        CGFloat hiW = MAX(0.0, panel.bounds.size.width - panel.layer.cornerRadius);
+        CGFloat hiX = (panel.bounds.size.width > panel.layer.cornerRadius) ? panel.layer.cornerRadius * 0.5 : 0.0;
+        CGRect hiFrame = CGRectMake(hiX, 0, hiW, 1.0);
         if (!CGRectEqualToRect(hi.frame, hiFrame)) hi.frame = hiFrame;
     }
-    // -43 R16：阴影/层次按材质身份分档；不改面板尺寸/圆角。侧栏贴边、底栏悬浮、主面板标准悬浮。
-    NSNumber *materialNum = objc_getAssociatedObject(panel, &kCalenorPanelMaterialTagKey);
-    CalenorThemeMaterial material = (CalenorThemeMaterial)materialNum.integerValue;
     BOOL padShadow = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
     CGFloat shadowOpacity = padShadow ? 0.14 : 0.13;
     CGFloat shadowRadius = padShadow ? 16.0 : 18.0;
@@ -847,6 +951,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
 // 只清三个关联键，不动已挂载的 UIVisualEffectView——不产生层增删，无重排开销。
 - (void)invalidateAllGlassPanels {
     if (!_glassPanelRefs) return;
+    [self compactGlassPanelRefs];
     for (NSUInteger i = 0; i < _glassPanelRefs.count; i++) {
         UIView *panel = (__bridge UIView *)[_glassPanelRefs pointerAtIndex:i];
         if (!panel) continue;
@@ -886,6 +991,8 @@ void CalenorThemeAnimateMusicWindowOpen(UIView *view) {
 
 void CalenorThemeRemoveLiquidFinish(UIView *view) {
     if (!view) return;
+    // R47：未装过收尾层的面板（绝大多数设置区块）直接返回，避免每次 apply 复制 sublayers 数组扫描。
+    if (!objc_getAssociatedObject(view, &kCalenorLiquidFinishSignatureKey)) return;
     for (CALayer *l in [view.layer.sublayers copy]) {
         if (l.name != nil && [l.name isEqualToString:@"yx_liquid_finish"]) [l removeFromSuperlayer];
     }

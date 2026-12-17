@@ -76,6 +76,12 @@ static UIImage *CalenorVinylDecodeThumbnail(NSData *data, CGFloat pointSize) {
     return image;
 }
 
+// R47：复用音乐面板的核心模式卡构造（实现在 CalenorMusicWorkbench.m），保证黑胶漫游页与
+// 音乐面板漫游页卡片高度、边框、内边距与行距完全一致；只读调用，不改 Workbench 头文件。
+@interface CalenorMusicWorkbench (CalenorRoamCard)
++ (UIButton *)roamCoreCardWithMode:(NSString *)mode frame:(CGRect)frame active:(BOOL)active;
+@end
+
 // 弹窗窗级：主面板(2030)/球(2050)/面板飘雪(2060)之上、系统弹层之下
 #define kCalenorVinylWindowLevel ((UIWindowLevel)(UIWindowLevelAlert + 150.0))
 #define kCalenorVinylBgTag 0x6199 // r14：改独立 tag（0x6103 与主题顶部高光冲突，会被误删）
@@ -167,6 +173,7 @@ static NSString *CalenorVinylQualityFromConfig(void) {
 @property (nonatomic, strong, nullable) UIView *roamPage;
 @property (nonatomic, strong, nullable) UIScrollView *roamScroll;
 @property (nonatomic, strong, nullable) UILabel *roamTitleLabel;
+@property (nonatomic, strong, nullable) UILabel *roamSubLabel;
 // R32B：漫游接口探测结果面板
 @property (nonatomic, copy) NSArray<NSDictionary *> *roamProbeRows;
 @property (nonatomic, strong, nullable) UITableView *roamProbeTable;
@@ -1018,14 +1025,25 @@ static NSString *CalenorVinylQualityFromConfig(void) {
     [_card addSubview:page];
     _roamPage = page;
 
-    // 顶栏：标题居左 + 右上角回退（用户指定的返回位）
-    NSString *cur = [[CalenorConfig shared] objectForKey:@"roam_mode" default:@"默认模式"];
-    UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(18, 12, 220, 24)];
-    t.text = [NSString stringWithFormat:@"私人漫游 · %@ ⌃", cur];
+    // 顶栏（R26 语义）：标题只写「私人漫游」；当前模式放副标题，去掉旧版标题尾部的「⌃」杂乱符号。
+    // 标题/副标题右边界对齐返回键左侧，避免窄屏文字压到返回按钮。
+    CGFloat titleW = MAX(80.0, page.bounds.size.width - 18.0 - 72.0); // 右侧给返回键留 8pt 间距
+    UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(18, 10, titleW, 24)];
+    t.text = @"私人漫游";
     t.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
     t.textColor = CalenorTheme.labelColor;
+    t.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [page addSubview:t];
     self.roamTitleLabel = t;
+
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(18, 33, titleW, 14)];
+    sub.text = @"当前：默认模式 · 点任意模式即播并返回黑胶";
+    sub.font = [UIFont systemFontOfSize:10.5];
+    sub.textColor = CalenorTheme.secondaryLabelColor;
+    sub.lineBreakMode = NSLineBreakByTruncatingTail;
+    sub.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [page addSubview:sub];
+    self.roamSubLabel = sub;
 
     UIButton *back = [UIButton buttonWithType:UIButtonTypeCustom];
     back.frame = CGRectMake(page.bounds.size.width - 46, 8, 34, 30);
@@ -1040,6 +1058,7 @@ static NSString *CalenorVinylQualityFromConfig(void) {
 
     _roamScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
     _roamScroll.showsVerticalScrollIndicator = NO;
+    _roamScroll.alwaysBounceVertical = YES;
     [page addSubview:_roamScroll];
     [self buildRoamContent];
 }
@@ -1049,87 +1068,63 @@ static NSString *CalenorVinylQualityFromConfig(void) {
     CGFloat W = _roamPage.bounds.size.width;
     if (W < 10) W = _card.bounds.size.width;
     NSString *cur = [[CalenorConfig shared] objectForKey:@"roam_mode" default:@"默认模式"];
-    if (self.roamTitleLabel) self.roamTitleLabel.text = [NSString stringWithFormat:@"私人漫游 · %@ ⌃", cur];
+    if (self.roamTitleLabel) self.roamTitleLabel.text = @"私人漫游";
+    if (self.roamSubLabel) {
+        self.roamSubLabel.text = [NSString stringWithFormat:@"当前：%@ · 点任意模式即播并返回黑胶", cur];
+    }
 
+    // R47 布局线：与音乐面板共用核心卡/场景芯片构造；左右边距统一 18、网格间距 10、
+    // 卡片→分区标题 16、分区标题→网格 10、网格→说明 14；移除旧版底部调试探测按钮，回到 R26 清爽结构。
     CGFloat y = 12.0;
     NSArray *cores = [CalenorMusicWorkbench roamCoreModes];
     for (NSString *mode in cores) {
-        UIButton *card = [UIButton buttonWithType:UIButtonTypeCustom];
-        card.frame = CGRectMake(18, y, W - 36, 58);
-        card.layer.cornerRadius = 14;
-        if ([card.layer respondsToSelector:@selector(setCornerCurve:)]) card.layer.cornerCurve = kCACornerCurveContinuous;
-        BOOL active = [cur isEqualToString:mode];
-        card.layer.masksToBounds = YES;
-        [CalenorTheme applySettingsBlockStyle:card];
-        card.backgroundColor = active ? [[[CalenorTheme shared] accentColor] colorWithAlphaComponent:0.18] : UIColor.clearColor;
-        card.layer.borderColor = (active ? [[CalenorTheme shared] accentColor] : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
-        card.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        card.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 12);
-        NSString *title = [NSString stringWithFormat:@"%@\n%@", mode, [CalenorMusicWorkbench roamModeDesc:mode]];
-        NSMutableAttributedString *attr = [[NSMutableAttributedString alloc]
-            initWithString:title attributes:@{
-                NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold],
-                NSForegroundColorAttributeName: CalenorTheme.labelColor }];
-        [attr addAttributes:@{
-                NSFontAttributeName: [UIFont systemFontOfSize:11 weight:UIFontWeightRegular],
-                NSForegroundColorAttributeName: CalenorTheme.secondaryLabelColor }
-                      range:NSMakeRange(mode.length + 1, [CalenorMusicWorkbench roamModeDesc:mode].length)];
-        [card setAttributedTitle:attr forState:UIControlStateNormal];
-        card.titleLabel.numberOfLines = 2;
-        card.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        UIButton *card = [CalenorMusicWorkbench roamCoreCardWithMode:mode
+                                                               frame:CGRectMake(18, y, W - 36, 58)
+                                                              active:[cur isEqualToString:mode]];
         objc_setAssociatedObject(card, "yx_vinyl_roam_mode", mode, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [card addTarget:self action:@selector(roamModeTapped:) forControlEvents:UIControlEventTouchUpInside];
         [_roamScroll addSubview:card];
         y += 66.0;
     }
 
-    UILabel *sec = [[UILabel alloc] initWithFrame:CGRectMake(18, y + 4, W - 36, 16)];
+    y += 8.0; // 末张核心卡底边到分区标题 16pt
+    UILabel *sec = [[UILabel alloc] initWithFrame:CGRectMake(18, y, W - 36, 18)];
     sec.text = @"场景模式";
     sec.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     sec.textColor = CalenorTheme.secondaryLabelColor;
     [_roamScroll addSubview:sec];
-    y += 26.0;
+    y += 18.0 + 10.0;
 
     NSArray *scenes = [CalenorMusicWorkbench roamSceneModes];
     CGFloat pad = 10.0, chipW = (W - 36 - pad * 4) / 5.0, chipH = 56.0;
     for (NSUInteger i = 0; i < scenes.count; i++) {
         NSUInteger row = i / 5, col = i % 5;
-        BOOL active = [cur isEqualToString:scenes[i]];
         UIButton *chip = [CalenorMusicWorkbench roamSceneChipWithMode:scenes[i]
                                                                frame:CGRectMake(18 + (chipW + pad) * col, y + (chipH + pad) * row, chipW, chipH)
-                                                              active:active];
+                                                              active:[cur isEqualToString:scenes[i]]];
         objc_setAssociatedObject(chip, "yx_vinyl_roam_mode", scenes[i], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [chip addTarget:self action:@selector(roamModeTapped:) forControlEvents:UIControlEventTouchUpInside];
         [_roamScroll addSubview:chip];
     }
-    y += ((scenes.count + 4) / 5) * (chipH + pad) + 8.0;
+    NSUInteger rows = (scenes.count + 4) / 5;
+    if (rows > 0) y += rows * chipH + (rows - 1) * pad;
 
-    UILabel *note = [[UILabel alloc] initWithFrame:CGRectMake(18, y, W - 36, 30)];
+    y += 14.0;
+    UILabel *note = [[UILabel alloc] initWithFrame:CGRectMake(18, y, W - 36, 32)];
     note.text = @"点任意模式即以此重新起播并回到黑胶页；场景按关键词匹配官方歌单。";
     note.font = [UIFont systemFontOfSize:10.5];
     note.textColor = CalenorTheme.tertiaryLabelColor;
     note.numberOfLines = 2;
+    note.lineBreakMode = NSLineBreakByWordWrapping;
     [_roamScroll addSubview:note];
-    y += 40.0;
 
-    UIButton *probeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    probeBtn.frame = CGRectMake(18, y, W - 36, 32);
-    probeBtn.layer.cornerRadius = 10;
-    probeBtn.layer.masksToBounds = YES;
-    [CalenorTheme applySettingsBlockStyle:probeBtn];
-    probeBtn.backgroundColor = UIColor.clearColor;
-    probeBtn.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
-    [probeBtn setTitle:@"接口探测（38 项）" forState:UIControlStateNormal];
-    [probeBtn setTitleColor:CalenorTheme.secondaryLabelColor forState:UIControlStateNormal];
-    [probeBtn addTarget:self action:@selector(roamProbeTapped) forControlEvents:UIControlEventTouchUpInside];
-    [_roamScroll addSubview:probeBtn];
-    y += 42.0;
-    _roamScroll.contentSize = CGSizeMake(W, y);
+    CGFloat contentBottom = y + 32.0 + 18.0;
+    _roamScroll.contentSize = CGSizeMake(W, MAX(contentBottom, _roamScroll.bounds.size.height + 1.0));
 }
 
 - (void)layoutRoamContent {
-    _roamScroll.frame = CGRectMake(0, 46, _roamPage.bounds.size.width,
-                                   _roamPage.bounds.size.height - 46);
+    _roamScroll.frame = CGRectMake(0, 52, _roamPage.bounds.size.width,
+                                   MAX(0.0, _roamPage.bounds.size.height - 52));
     [self buildRoamContent]; // 内容按当前宽度重建（chip 网格依赖宽度）
 }
 
