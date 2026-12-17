@@ -40,6 +40,8 @@ typedef NS_ENUM(NSInteger, DgGrab) { // [MAP] MusicScreen.kt:324 enum Grab
 };
 
 @interface DgScreen ()
+- (void)drawRoamPage:(CGRect)area;
+- (void)roamModeChosen:(NSString *)mode;
 @property (nonatomic, strong) DgUi *ui;
 @property (nonatomic, strong) DgSidebar *sidebar;
 @property (nonatomic, strong) DgTracks *tracks;
@@ -771,9 +773,6 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     self.cachedSubPage = (NSInteger)page; self.cachedSubCount = (NSInteger)count; self.cachedSubText = sub;
     return sub;
 }
-- (void)drawRoamPage:(CGRect)area;
-- (void)roamModeChosen:(NSString *)mode;
-
 // R51：R26 私人漫游模式选择页（Dango 原生绘制）——标题/副标题/3 核心模式卡/17 场景纯文字网格/说明。
 // 点任一模式调用 CalenorMusicWorkbench launchRoamMode（与黑胶页/旧工作台共用同一套 R47 API 优化链），
 // 成功后按 R26 行为直接弹黑胶唱片页。
@@ -1816,7 +1815,9 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     h = [self mix:h v:(uint64_t)s.page];
     h = [self mix:h v:(uint64_t)(s.opened.pid)];
     // R51：当前漫游模式变化时刷新高亮（点模式后立即重绘，不等播放状态推送）
-    h = [self mix:h v:(uint64_t)([[CalenorConfig shared] objectForKey:@"roam_mode" default:@"默认模式"].hash)];
+    id roamModeObj = [[CalenorConfig shared] objectForKey:@"roam_mode" default:@"默认模式"];
+    uint64_t roamModeHash = [roamModeObj isKindOfClass:[NSString class]] ? (uint64_t)[(NSString *)roamModeObj hash] : 0;
+    h = [self mix:h v:roamModeHash];
     h = [self mix:h v:(uint64_t)(s.lastQuery ? s.lastQuery.hash : 0)];
     h = [self mix:h v:(uint64_t)(s.artist.aid ? s.artist.aid.hash : (s.artist.name ? s.artist.name.hash : 0))];
     h = [self mix:h v:(uint64_t)s.hasBackPage];
