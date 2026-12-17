@@ -36,7 +36,9 @@ CalenorDangoSettings.m_CFLAGS = -Wno-arc-retain-cycles
 CalenorDangoSidebar.m_CFLAGS = -Wno-arc-retain-cycles
 CalenorDangoTracks.m_CFLAGS = -Wno-arc-retain-cycles
 # [B-merge] 视频/字体 -sectcreate 内嵌 __CLN 段（getsectiondata 运行时取，沙箱可读）；段只读。
-Calenor_LDFLAGS = -lz -Wl,-sectcreate,__CLN,__video,CalenorLaunch.bundle/calenor_launch.mov -Wl,-sectcreate,__CLN,__font1,CalenorLaunch.bundle/CalenorSerif-Black.ttf -Wl,-sectcreate,__CLN,__font2,CalenorLaunch.bundle/CalenorLabel-SemiBold.otf -Wl,-segprot,__CLN,r--,r--
+# R71：内置 3 段高清启动视频与封面预览全部内嵌 __CLN 段——外部安装目录在 App 沙箱里不可读时，
+# 也会从内嵌数据落到 App 缓存目录播放（这才是“自带视频切不了、封面看不见、只有本地视频能切”的根因）。
+Calenor_LDFLAGS = -lz -Wl,-sectcreate,__CLN,__video,CalenorLaunch.bundle/calenor_launch.mov -Wl,-sectcreate,__CLN,__video1,Calenor_resources/LaunchVideos/launch_01.mp4 -Wl,-sectcreate,__CLN,__video2,Calenor_resources/LaunchVideos/launch_02.mp4 -Wl,-sectcreate,__CLN,__video3,Calenor_resources/LaunchVideos/launch_03.mp4 -Wl,-sectcreate,__CLN,__prev1,Calenor_resources/LaunchVideos/launch_01_preview.jpg -Wl,-sectcreate,__CLN,__prev2,Calenor_resources/LaunchVideos/launch_02_preview.jpg -Wl,-sectcreate,__CLN,__prev3,Calenor_resources/LaunchVideos/launch_03_preview.jpg -Wl,-sectcreate,__CLN,__font1,CalenorLaunch.bundle/CalenorSerif-Black.ttf -Wl,-sectcreate,__CLN,__font2,CalenorLaunch.bundle/CalenorLabel-SemiBold.otf -Wl,-segprot,__CLN,r--,r--
 Calenor_CODESIGN_FLAGS = -Sentitlements.plist # [修复-BUILD] 保留交接包私有 API 所需 entitlement 配置
 # R27 追加：CalenorPanelBackdropBlur（面板背景模糊）用 Accelerate 的 vImage 做模糊与 CGImage 互转，
 # R24 的框架清单里没有它 → 链接期 Undefined symbols: _vImageBoxConvolve_ARGB8888 等。补链 Accelerate。
@@ -51,7 +53,7 @@ after-stage::
 	$(ECHO_NOTHING)cp Calenor_resources/DangoLang/zh_cn.tsv "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/CalenorDangoLang/"$(ECHO_END)
 # R58：随 deb 安装 3 段高清启动视频（原始 MP4 字节直拷，不转码、不压缩；dylib 不膨胀）
 	$(ECHO_NOTHING)mkdir -p "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/CalenorLaunchVideos"$(ECHO_END)
-	$(ECHO_NOTHING)cp Calenor_resources/LaunchVideos/*.mp4 "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/CalenorLaunchVideos/"$(ECHO_END)
+	$(ECHO_NOTHING)cp Calenor_resources/LaunchVideos/*.mp4 Calenor_resources/LaunchVideos/*_preview.jpg "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/CalenorLaunchVideos/"$(ECHO_END)
 
 # r6：云盘挂载 umask 全 0777——dm.pl 拒收 DEBIAN 目录 777 权限，打包前统一修正
 before-package::

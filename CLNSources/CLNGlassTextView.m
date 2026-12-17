@@ -53,8 +53,9 @@ static const CGFloat CLNShadowPadding = 24;
         _text = [text copy];
         _font = font;
 
-        // R60：启动页字标/玻璃标统一走最透 Clear + interactive 原生液态玻璃。
-        UIVisualEffect *systemGlass = CLNMakeSystemGlassEffectInteractive(YES, YES);
+        // R71：字标改用 Regular 档原生液态玻璃（更有玻璃体/折射与高光，Clear 在字形蒙版里太透太平），
+        // 再叠更强的镜面高光/棱彩边/内阴影，解决左上角标“没有液态感”。
+        UIVisualEffect *systemGlass = CLNMakeSystemGlassEffectInteractive(NO, YES);
         _usesSystemGlass = systemGlass != nil;
         UIVisualEffect *effect = systemGlass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
 
@@ -75,7 +76,7 @@ static const CGFloat CLNShadowPadding = 24;
         [_contentView addSubview:_effectView];
 
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
-        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.045 : 0.10];
+        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.085 : 0.10];
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
         [_contentView addSubview:_tintView];
@@ -85,7 +86,7 @@ static const CGFloat CLNShadowPadding = 24;
         _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _overlayView.userInteractionEnabled = NO;
         // 系统玻璃自带高光，叠加的收一半
-        _overlayView.alpha = _usesSystemGlass ? 0.55 : 1.0; // R64：恢复液态字标高光/边缘层次，避免看起来像普通实心字
+        _overlayView.alpha = _usesSystemGlass ? 0.74 : 1.0; // R71：强化镜面边/棱彩/厚度，让液态字标有真实玻璃体
         [_contentView addSubview:_overlayView];
 
         // 一道从左扫到右的斜向高光
@@ -202,22 +203,28 @@ static const CGFloat CLNShadowPadding = 24;
     format.scale = scale;
     format.opaque = NO;
 
-    CGFloat edge = MAX(1.0, self.font.pointSize * 0.02);
+    CGFloat edge = MAX(1.5, self.font.pointSize * 0.028);
     UIImage *rimTopLeft = [self rimImageWithOffset:CGPointMake(edge, edge) color:UIColor.whiteColor format:format];
     UIImage *rimBottomRight = [self rimImageWithOffset:CGPointMake(-edge, -edge) color:UIColor.whiteColor format:format];
-    UIImage *bevel = [self rimImageWithOffset:CGPointMake(-edge * 1.8, -edge * 1.8)
-                                        color:[UIColor colorWithWhite:0.0 alpha:0.16]
+    UIImage *rimPrism = [self rimImageWithOffset:CGPointMake(edge * 0.55, -edge * 0.65)
+                                           color:[UIColor colorWithRed:0.72 green:0.88 blue:1.0 alpha:0.9]
+                                          format:format];
+    UIImage *rimWarm = [self rimImageWithOffset:CGPointMake(-edge * 0.55, edge * 0.65)
+                                          color:[UIColor colorWithRed:1.0 green:0.80 blue:0.90 alpha:0.85]
+                                         format:format];
+    UIImage *bevel = [self rimImageWithOffset:CGPointMake(-edge * 1.9, -edge * 1.9)
+                                        color:[UIColor colorWithWhite:0.0 alpha:0.20]
                                        format:format];
 
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
     UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
         CGContextRef cg = context.CGContext;
 
-        // 上亮下暗：顶部一层很淡的白，玻璃看起来有厚度
-        CGFloat components[8] = { 1, 1, 1, 0.14, 1, 1, 1, 0 };
-        CGFloat locations[2] = { 0, 0.6 };
+        // 上亮下暗带一点冷/暖折光：顶部白高光、底部微蓝粉，玻璃有体积与厚度
+        CGFloat components[12] = { 1, 1, 1, 0.26, 1, 1, 1, 0.03, 0.78, 0.86, 1.0, 0.16 };
+        CGFloat locations[3] = { 0, 0.52, 1.0 };
         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-        CGGradientRef gradient = CGGradientCreateWithColorComponents(space, components, locations, 2);
+        CGGradientRef gradient = CGGradientCreateWithColorComponents(space, components, locations, 3);
         CGContextDrawLinearGradient(cg, gradient, CGPointZero, CGPointMake(0, size.height), 0);
         CGGradientRelease(gradient);
         CGColorSpaceRelease(space);
@@ -229,16 +236,20 @@ static const CGFloat CLNShadowPadding = 24;
         [bevel drawInRect:full];
         CGContextRestoreGState(cg);
 
-        // 泛光：把左上那条高光模糊后晕开
+        // 泛光：把左上那条高光模糊后晕开（更亮，液态玻璃边缘的光晕）
         CGContextSaveGState(cg);
-        CGContextSetShadowWithColor(cg, CGSizeZero, self.font.pointSize * 0.055,
-                                    [UIColor colorWithWhite:1.0 alpha:0.62].CGColor);
+        CGContextSetShadowWithColor(cg, CGSizeZero, self.font.pointSize * 0.065,
+                                    [UIColor colorWithWhite:1.0 alpha:0.80].CGColor);
         [rimTopLeft drawInRect:full];
         CGContextRestoreGState(cg);
 
+        // 棱彩折射边：冷蓝 + 暖粉两条错位细边，制造液态玻璃的色散
+        [rimPrism drawInRect:full blendMode:kCGBlendModeNormal alpha:0.42];
+        [rimWarm drawInRect:full blendMode:kCGBlendModeNormal alpha:0.34];
+
         // 锐利的高光边：左上强，右下弱
-        [rimTopLeft drawInRect:full blendMode:kCGBlendModeNormal alpha:0.85];
-        [rimBottomRight drawInRect:full blendMode:kCGBlendModeNormal alpha:0.28];
+        [rimTopLeft drawInRect:full blendMode:kCGBlendModeNormal alpha:1.0];
+        [rimBottomRight drawInRect:full blendMode:kCGBlendModeNormal alpha:0.46];
     }];
     _overlayView.image = image;
 }
@@ -266,7 +277,7 @@ static const CGFloat CLNShadowPadding = 24;
     if (!output) { return; }
 
     _shadowLayer.contents = (__bridge_transfer id)output;
-    _shadowLayer.opacity = 0.34;
+    _shadowLayer.opacity = 0.44;
     _shadowLayer.frame = CGRectOffset(CGRectInset(self.bounds, -pad, -pad), 0, 3);
 }
 

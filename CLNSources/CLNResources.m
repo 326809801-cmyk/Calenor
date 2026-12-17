@@ -68,6 +68,18 @@ static NSData *CLNEmbeddedData(NSString *fileName) {
     const char *section = NULL;
     if ([fileName isEqualToString:@"calenor_launch.mov"]) {
         section = "__video";
+    } else if ([fileName isEqualToString:@"launch_01.mp4"]) {
+        section = "__video1";
+    } else if ([fileName isEqualToString:@"launch_02.mp4"]) {
+        section = "__video2";
+    } else if ([fileName isEqualToString:@"launch_03.mp4"]) {
+        section = "__video3";
+    } else if ([fileName isEqualToString:@"launch_01_preview.jpg"]) {
+        section = "__prev1";
+    } else if ([fileName isEqualToString:@"launch_02_preview.jpg"]) {
+        section = "__prev2";
+    } else if ([fileName isEqualToString:@"launch_03_preview.jpg"]) {
+        section = "__prev3";
     } else if ([fileName isEqualToString:@"CalenorSerif-Black.ttf"]) {
         section = "__font1";
     } else if ([fileName isEqualToString:@"CalenorLabel-SemiBold.otf"]) {
@@ -103,6 +115,29 @@ NSData *CLNResourceData(NSString *name, NSString *extension) {
 
 NSURL *CLNVideoFileURL(NSString *name, NSString *extension) {
     NSString *fileName = extension.length ? [name stringByAppendingPathExtension:extension] : name;
+
+    // R71：内置 launch_01/02/03 优先用内嵌字节落到 App 缓存目录——外部安装目录在沙箱里可能不可读，
+    // 之前只有自定义本地视频能切、自带视频/封面全失败，就是因为直接 AVPlayer 读不到外部路径。
+    BOOL builtin = [fileName hasPrefix:@"launch_0"] && [fileName hasSuffix:@".mp4"];
+    if (builtin) {
+        NSData *emb = CLNEmbeddedData(fileName);
+        if (emb.length > 0) {
+            NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+            if (caches) {
+                NSString *dir = [caches stringByAppendingPathComponent:@"CalenorLaunch"];
+                [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+                NSString *path = [dir stringByAppendingPathComponent:fileName];
+                NSNumber *existing = [NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL][NSFileSize];
+                if (!existing || existing.unsignedLongLongValue != emb.length) {
+                    if ([emb writeToFile:path options:NSDataWritingAtomic error:NULL]) {
+                        return [NSURL fileURLWithPath:path];
+                    }
+                } else {
+                    return [NSURL fileURLWithPath:path];
+                }
+            }
+        }
+    }
 
     // 1) bundle 里的原文件能读就直接用，省一次拷贝
     NSURL *url = CLNResourceURL(name, extension);

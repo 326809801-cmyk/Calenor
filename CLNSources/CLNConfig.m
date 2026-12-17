@@ -57,21 +57,22 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
 #endif
 
         // R49：左上角标改回“精致小标”——旧值按屏高 10.4% 算在 iPad 上是 92pt，视觉像一张大标题贴在黑边上。
-        // R64：恢复 R49 之前的左上角字标尺寸（用户要求回到之前的大尺寸）
-        _wordmarkFontRatio = 0.104;
-        _wordmarkFontMin = 26;
-        _wordmarkFontMax = 120;
-        _wordmarkLeftRatio = 0.034;
-        _wordmarkTopRatio = 0.044;
+        // R71：左上角字标再大一点点（0.104→0.114），并增强液态玻璃质感
+        _wordmarkFontRatio = 0.114;
+        _wordmarkFontMin = 28;
+        _wordmarkFontMax = 136;
+        _wordmarkLeftRatio = 0.032;
+        _wordmarkTopRatio = 0.038;
 
-        _capsuleHeightRatio = 0.094;
-        _capsuleHeightMin = 44;
-        _capsuleHeightMax = 50;
+        // R71：启动游戏胶囊 + 齿轮整体再大 0.2cm（~10pt），齿轮位置再右移 0.2cm
+        _capsuleHeightRatio = 0.108;
+        _capsuleHeightMin = 54;
+        _capsuleHeightMax = 60;
         _capsulePaddingRatio = 0.90;
         _capsuleCornerRatio = 0.33; // R60：比 R57 再方一点（0.40→0.33），仍保持圆润连续圆角
         _capsuleLeftRatio = 0.042;
         _capsuleBottomRatio = 0.044;
-        _capsuleTitleSize = 14; // R57：字号略缩、留白更从容
+        _capsuleTitleSize = 16; // R71：随胶囊放大 0.2cm，字号 14→16
         _capsuleTitleTracking = 2.6;
         _capsuleHaloEnabled = YES;
 
@@ -98,7 +99,7 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _wordmarkFlyDuration = 0.68;   // 阶段 2：字标飞角标 620ms，cubic-bezier(0.333,1,0.667,1)
         _capsuleMorphDuration = 0.44;   // 阶段 2：细线收拢变胶囊 0.50s，一条 CA 关键帧
         _welcomeDelay = 0.50;
-        _revealExpandDuration = 0.64;    // R57：退场总时长 -0.2s 且更利落（原 0.72）
+        _revealExpandDuration = 1.18;    // R71：铺开动画 +0.54s（0.64→1.18），更有仪式感但不冗长
         _revealHold = 0.04;
         _revealFadeDuration = 0.24;
         _revealCollapseDuration = 0.34; // R57：-0.02s
@@ -132,7 +133,7 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _clnFullscreenFallbackControl = YES;
 
         // —— R32C 动效时间轴 ——
-        _clnStage1Duration = 4.6;               // R56：阶段 1 总时长在当前 3.6s 基础上 +1s → 4.6s
+        _clnStage1Duration = 3.1;               // R71：加载总时长缩短 1.5s（4.6→3.1），横条约 2.48s 走完
         _clnGlowBloomDuration = 0.8;
         _clnGlowBloomPeak = 0.18;
         _clnLineGrowDuration = 0.48;
@@ -224,7 +225,7 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
     if (_launchWindowTimeoutSeconds < 5.0) { _launchWindowTimeoutSeconds = 20.0; }
     if (_revealSweepPeakAlpha < 0.0) { _revealSweepPeakAlpha = 0.0; }
     if (_revealSweepPeakAlpha > 0.18) { _revealSweepPeakAlpha = 0.18; }
-    if (_clnStage1Duration < 2.0) { _clnStage1Duration = 4.6; }
+    if (_clnStage1Duration < 2.0) { _clnStage1Duration = 3.1; }
     if (_clnStage1Duration > 5.0) { _clnStage1Duration = 5.0; }
     if (_clnDropFrameInterval <= 0.0) { _clnDropFrameInterval = 1.5 / 60.0; }
 }
