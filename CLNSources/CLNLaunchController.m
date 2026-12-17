@@ -89,6 +89,8 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 - (void)loadThumbForChoice:(NSInteger)choice imageView:(UIImageView *)iv;
 - (void)applyCarouselSelection;
 - (void)updateCarouselSelectionVisual;
+- (void)destroyMediaPanelImmediately;
+- (void)animateMediaPanelIn;
 @end
 
 static NSString *const kCLNMediaVideoPathKey = @"calenor_launch_custom_video";
@@ -160,6 +162,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     UIView *_revealFrostTint;
     CALayer *_expandRing1;               // R71：铺开时的液态玻璃波前环（两道错开）
     CALayer *_expandRing2;
+    BOOL _mediaPanelClosing;             // R74：弹窗收合动画中防重入
     UIView *_buttonSkin;                  // R57：启动胶囊悬浮液态表面（取样粉蓝染色+顶部羽化高光+底部内阴影+迎光描边）
     CAGradientLayer *_skinTintLayer;
     CAGradientLayer *_skinTopHiLayer;
@@ -1688,8 +1691,20 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         UIImageView *iv = (UIImageView *)[_mediaScrollView viewWithTag:7200 + i];
         if (![iv isKindOfClass:[UIImageView class]]) continue;
         BOOL on = (i == sel);
-        iv.layer.borderWidth = on ? 3.0 : 0.0;
-        iv.layer.borderColor = on ? [UIColor colorWithWhite:1.0 alpha:0.95].CGColor : UIColor.clearColor.CGColor;
+        if (iv.layer.borderWidth != (on ? 3.0 : 0.0)) {
+            [CATransaction begin];
+            [CATransaction setAnimationDuration:0.22];
+            [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+            iv.layer.borderWidth = on ? 3.0 : 0.0;
+            iv.layer.borderColor = on ? [UIColor colorWithWhite:1.0 alpha:0.95].CGColor : UIColor.clearColor.CGColor;
+            [CATransaction commit];
+        }
+        if (on) {
+            iv.transform = CGAffineTransformMakeScale(1.035, 1.035);
+            [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.5 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+                iv.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        }
     }
 }
 
@@ -1913,10 +1928,11 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [self refreshMediaStatus];
     CGFloat initX = MAX(0, MIN(2, [self storedVideoChoice] - 1)) * carW;
     sv.contentOffset = CGPointMake(initX, 0);
+    [self animateMediaPanelIn];
 }
 
-- (void)closeMediaPanel {
-    if (!_mediaPanel) return;
+- (void)destroyMediaPanelImmediately {
+    _mediaPanelClosing = NO;
     _mediaScrollView.delegate = nil;
     _mediaScrollView = nil;
     _mediaPageControl = nil;
@@ -1925,6 +1941,57 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _mediaStatusLabel = nil;
     [_mediaPanel removeFromSuperview];
     _mediaPanel = nil;
+}
+
+- (void)closeMediaPanel {
+    if (!_mediaPanel) return;
+    // R74：用户点完成/遮罩时走丝滑收合；退场/拆控制器/非视频页直接立刻清理。
+    if (_mediaPanelClosing || _phase != CLNPhaseVideo || self.view.window == nil) {
+        [self destroyMediaPanelImmediately];
+        return;
+    }
+    _mediaPanelClosing = YES;
+    UIView *panel = _mediaPanel;
+    UIView *card = _mediaCard;
+    UIControl *dim = nil;
+    for (UIView *v in panel.subviews) { if ([v isKindOfClass:[UIControl class]]) { dim = (UIControl *)v; break; } }
+    [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        card.transform = CGAffineTransformMakeScale(0.90, 0.90);
+        card.alpha = 0.0;
+        dim.alpha = 0.0;
+    } completion:^(__unused BOOL finished) {
+        [self destroyMediaPanelImmediately];
+    }];
+}
+
+// R74：液态弹窗入场——玻璃卡片从 0.86 倍带阻尼弹到 1.0（轻微过冲→回落），
+// 同时上浮 26pt、淡入、遮罩柔化，轮播/按钮延迟 70ms 错峰跟上，整体 0.52s 丝滑不拖沓。
+- (void)animateMediaPanelIn {
+    UIView *card = _mediaCard;
+    if (!card) return;
+    UIControl *dim = nil;
+    for (UIView *v in _mediaPanel.subviews) { if ([v isKindOfClass:[UIControl class]]) { dim = (UIControl *)v; break; } }
+    dim.alpha = 0.0;
+    card.alpha = 0.0;
+    card.transform = CGAffineTransformMakeScale(0.86, 0.86);
+    card.center = CGPointMake(card.center.x, card.center.y + 26.0);
+    UIViewPropertyAnimator *spring = [[UIViewPropertyAnimator alloc] initWithDuration:0.52 dampingRatio:0.74 animations:^{
+        card.alpha = 1.0;
+        card.transform = CGAffineTransformIdentity;
+        card.center = CGPointMake(card.center.x, card.center.y - 26.0);
+        dim.alpha = 1.0;
+    }];
+    [spring startAnimation];
+    for (UIView *v in card.subviews) {
+        if (v.tag == 7200 || [v isKindOfClass:[UIScrollView class]] || [v isKindOfClass:[UIPageControl class]] || [v isKindOfClass:[UIButton class]]) {
+            v.alpha = 0.0;
+            v.transform = CGAffineTransformMakeTranslation(0, 10);
+            [UIView animateWithDuration:0.32 delay:0.07 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                v.alpha = 1.0;
+                v.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        }
+    }
 }
 
 - (void)pickVideo:(__unused UIButton *)sender {
