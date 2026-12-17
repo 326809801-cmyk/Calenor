@@ -2691,6 +2691,9 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
             // 否则阴影槽 clipsToBounds=NO 时方形模糊漏出白角。玻璃开关变化时同步重应用（B5）。
             if (realGlass) {
                 if (hostInWindow) {
+                    // R55：音乐面板左侧导航栏的「设置」/搜索胶囊（material 4）与导航液态玻璃同步，
+                    // 只比导航微实一点点（+0.045 veil）；仍是原生液态玻璃，不变成毛玻璃。
+                    if (mat == CalenorThemeMaterialSettingsBlock) [theme markDangoSidebarCapsule:v];
                     // R47：applyGlassToPanel 内部已完成签名/健康判定与失败退避；去掉紧随其后的
                     // retryGlassIfNeeded（同一面板同帧二次 health 检查，属重复开销）。
                     [theme applyGlassToPanel:v material:mat];

@@ -23,6 +23,7 @@ static char kCalenorGlassFailCountKey; // R32 防循环：连续失败次数（�
 static char kCalenorGlassRegisteredKey; // R47：面板已登记进弱引用表（避免每次 apply 线性查重）
 static char kCalenorGlassFxTokenKey;    // R47：FX 生命周期令牌（dealloc 自动回收在册计数）
 static char kCalenorLiquidFinishSignatureKey;
+static char kDangoSettingsCapsuleKey; // R55：音乐面板左侧「设置」/搜索胶囊（与导航液态玻璃同步，只微实一点点）
 
 // R47：UIVisualEffectView 池化不销毁导致 glassActiveCount 只增不减（194 在册 / 19 挂载的假象）。
 // 给每个 fx 挂一个令牌，fx 真正 dealloc 时原子回减在册计数，统计与真实存活层数一致。
@@ -102,16 +103,16 @@ static CalenorGlassTierParams CalenorTierParamsFor(CalenorGlassTier tier) {
 
 // P1-2：设置块/搜索栏玻璃与主面板同源（Standard veil 基准），仅在档位倍率之上叠 1.12 微磨砂，
 // 比主面板厚一点点即可，不再高透；旧值 0.55 把蒙版压到比主面板还薄，是区块“太透”的根因。
-static const CGFloat kCalenorSettingsBlockVeilMul = 1.16; // R43：与左导航同基准，仅微微深一点（约 0.066 vs 0.057）
+static const CGFloat kCalenorSettingsBlockVeilMul = 0.55; // R55：恢复上传版液态玻璃配比（设置块靠原生 UIGlassEffect 出液态感，不靠白雾）
 // 自定义背景生效时：设置区块白底降到 8%~14% 白蒙版（取 0.10），照片可透出来，
 // 轻磨砂层由系统模糊承担；遮罩深度滑杆只管照片暗化，不进这套蒙版。
 static const CGFloat kCalenorSettingsBlockCustomBgVeilAlpha = 0.10;
 // R27 G2：设置块描边宽度（淡白 0.8pt）+ 玻璃关闭时保留的高光圈 alpha。
-static const CGFloat kCalenorSettingsBlockBorderWidth = 0.5; // R43：描边与导航同细，降低白块割裂感
+static const CGFloat kCalenorSettingsBlockBorderWidth = 0.8; // R55：上传版设置块描边（液态高光边）
 static const CGFloat kCalenorSettingsBlockOffHiAlpha  = 0.18;
 // 外圈/区块描边统一纯白（杜绝 accent 青蓝圈）：淡白泛光 α 0.08~0.12，普通层 0.10，设置块 0.12。
 static const CGFloat kCalenorBorderAlphaStandard = 0.10;
-static const CGFloat kCalenorBorderAlphaBlock   = 0.10; // R43：与普通玻璃同一描边强度
+static const CGFloat kCalenorBorderAlphaBlock   = 0.12; // R55：上传版设置块描边 alpha
 
 @implementation CalenorTheme {
     _Atomic NSUInteger _glassFxCreateCount;
@@ -509,27 +510,37 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     [self applyGlassToPanel:panel material:CalenorThemeMaterialStandard];
 }
 
-// R47：主面板/侧栏/底栏/选中胶囊保留 iOS 26 原生 UIGlassEffect 液态玻璃（用户明确开启液态玻璃时不能被降级成普通毛玻璃）；
-// 设置区块/搜索栏等小控件数量多、重建频繁，走 UIBlurEffect + 相同 veil/描边/顶高光（观感与导航一致、成本接近毛玻璃），
-// 避免几十个小面板集中创建/销毁原生折射材质造成 150ms+ 卡顿。可用 ui_glass_native=NO 全局强制毛玻璃。
+// R55：恢复上传版液态玻璃思路——液态玻璃开启时所有真实玻璃面板（含设置块/搜索栏）都用 iOS 26 原生
+// UIGlassEffect 出折射/高光液态感；设置块不再被降级成"白雾毛玻璃"。
+// 性能优化（相对上传版）：① 原生 UIGlassEffect 按档位缓存复用（原来每个面板都 new 一个，几十个设置块
+// 集中重建时创建/销毁很贵）；② 保留 R47 的健康挂载/同帧去重/退避终止，避免反复重建；③ 仅非原生
+// UIBlurEffect 路径叠液态收尾层，原生路径只给非设置面板补一层轻量静态收尾。ui_glass_native=NO 可强制回退。
 - (BOOL)useNativeLiquidGlassForMaterial:(CalenorThemeMaterial)material {
+    (void)material;
     if (!self.liquidGlassEnabled) return NO;
-    if (material == CalenorThemeMaterialSettingsBlock) return NO;
-    // R52：用户实测 UIGlassEffect 实时折射会把帧率砍半；默认回到同成本 UIBlurEffect + 静态液态高光，
-    // 需要原生折射时才显式 ui_glass_native=YES（或后续只给启动页/字标等静态小面积用原生）。
-    return [[CalenorConfig shared] boolForKey:kCalenorGlassNativeKey default:NO];
+    if (CalenorSystemGlassClass() == Nil) return NO;
+    return [[CalenorConfig shared] boolForKey:kCalenorGlassNativeKey default:YES];
 }
 
 - (UIVisualEffect *)backgroundGlassEffectForMaterial:(CalenorThemeMaterial)material {
     if (!self.glassEnabled) return nil;
-    Class<CalenorSystemGlassEffect> glassClass = [self useNativeLiquidGlassForMaterial:material] ? CalenorSystemGlassClass() : Nil;
-    if (!glassClass) return [UIBlurEffect effectWithStyle:CalenorTierParamsFor(self.glassTier).style];
+    if (![self useNativeLiquidGlassForMaterial:material]) {
+        return [UIBlurEffect effectWithStyle:CalenorTierParamsFor(self.glassTier).style];
+    }
     NSInteger style = self.glassTier == CalenorGlassTierClear ? 1 : 0;
-    UIVisualEffect *effect = [glassClass effectWithStyle:style];
-    [(id<CalenorSystemGlassEffect>)effect setInteractive:NO];
-    [(id<CalenorSystemGlassEffect>)effect setTintColor:
-        [UIColor colorWithWhite:1.0 alpha:self.glassTier == CalenorGlassTierClear ? 0.08 : 0.16]];
-    return effect;
+    static UIVisualEffect *gNativeGlass[2] = { nil, nil };
+    @synchronized ([CalenorTheme class]) {
+        if (gNativeGlass[style] == nil) {
+            Class<CalenorSystemGlassEffect> glassClass = CalenorSystemGlassClass();
+            if (glassClass == Nil) return [UIBlurEffect effectWithStyle:CalenorTierParamsFor(self.glassTier).style];
+            UIVisualEffect *effect = [glassClass effectWithStyle:style];
+            [(id<CalenorSystemGlassEffect>)effect setInteractive:NO];
+            [(id<CalenorSystemGlassEffect>)effect setTintColor:
+                [UIColor colorWithWhite:1.0 alpha:(style == 1 ? 0.08 : 0.16)]];
+            gNativeGlass[style] = effect;
+        }
+        return gNativeGlass[style];
+    }
 }
 
 - (UIVisualEffect *)backgroundGlassEffect {
@@ -543,9 +554,8 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         case CalenorThemeMaterialSelection: return [CalenorTheme musicSelectionVeilAlpha];
         case CalenorThemeMaterialBar: return [CalenorTheme musicBarVeilAlpha];
         case CalenorThemeMaterialStandard: return [CalenorTheme musicWindowVeilAlpha];
-        // R43：设置块/搜索栏与左导航同基准（musicSidebarVeilAlpha），再叠 1.16 微磨砂：
-        // 通透度跟导航一致，只微微深一点点做层次，不再像独立白块一样跳出来。
-        case CalenorThemeMaterialSettingsBlock: return [CalenorTheme musicSidebarVeilAlpha];
+        // R55：恢复上传版液态玻璃：设置块以窗口 token 为基准再乘 0.55；液态感来自原生 UIGlassEffect，不靠厚白蒙版。
+        case CalenorThemeMaterialSettingsBlock: return [CalenorTheme musicWindowVeilAlpha];
     }
     return [CalenorTheme musicWindowVeilAlpha];
 }
@@ -763,14 +773,20 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     }
     if (fx.layer.cornerRadius != panel.layer.cornerRadius) fx.layer.cornerRadius = panel.layer.cornerRadius;
     CGFloat veilAlpha = veil;
-    // R54：R43 把设置块压到跟导航一样透（约 6.6% 白蒙版），在花哨游戏背景上卡片直接“消失”、字看不清。
-    // 恢复为可读的浅色磨砂卡片（仍保留玻璃/液态描边与通透底，但白底足以托住文字）；自定义背景仍走 10% 让图透出。
+    // R55：恢复上传版配比（设置块 ×0.55 薄蒙版，靠原生 UIGlassEffect 出液态感）。
+    // 兜底：当原生 UIGlassEffect 不可用（回退普通 UIBlurEffect）时，设置块需要可读白底，避免平透看不清。
     if (material == CalenorThemeMaterialSettingsBlock) {
         if (self.customBackgroundActive) {
             veilAlpha = kCalenorSettingsBlockCustomBgVeilAlpha;
+        } else if (!glassClass) {
+            CGFloat base = (self.glassTier == CalenorGlassTierClear) ? 0.38 : 0.48;
+            veilAlpha = base * MAX(0.78, self.glassStrength);
         } else {
-            CGFloat base = (self.glassTier == CalenorGlassTierClear) ? 0.46 : 0.56;
-            veilAlpha = base * MAX(0.72, self.glassStrength);
+            veilAlpha = veilAlpha * tp.veilMul * kCalenorSettingsBlockVeilMul;
+            veilAlpha *= self.glassStrength;
+            // R55：音乐面板左侧「设置」/搜索胶囊：与导航液态玻璃同步，只微微多一点点实度（+0.045），
+            // 仍是原生液态玻璃，绝不加厚成毛玻璃。
+            if (objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey)) veilAlpha += 0.045;
         }
     } else {
         veilAlpha *= tp.veilMul;
@@ -835,6 +851,11 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
 
 // R20：非必要层（选中胶囊 / chip / 次级面板）替代方案——不建 UIVisualEffectView，
 // 浅 frost 半透明填充 + 现有描边，零实时模糊采样；观感主体（保留的三层磨砂）不受影响。
+- (void)markDangoSidebarCapsule:(UIView *)panel {
+    if (!panel) return;
+    objc_setAssociatedObject(panel, &kDangoSettingsCapsuleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 - (void)applyVeilToPanel:(UIView *)panel material:(CalenorThemeMaterial)material {
     if (!panel) return;
     objc_setAssociatedObject(panel, &kCalenorPanelMaterialTagKey, @(material), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -878,10 +899,12 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         // r7：frame/圆角未变时不写 layer，避免每次面板开合触发一次背景层重排与重新光栅化。
         if (!CGRectEqualToRect(fx.frame, panel.bounds)) fx.frame = panel.bounds;
         if (fx.layer.cornerRadius != panel.layer.cornerRadius) fx.layer.cornerRadius = panel.layer.cornerRadius;
-        // R47：静态液态收尾层（3 个 CALayer + 遮罩）只给主面板/侧栏/底栏；设置区块等小控件已有描边+顶高光，
-        // 不再每块都叠 3 层，避免 R43 大面积 applySettingsBlockStyle 后层数/建层成本膨胀。
-        BOOL wantFinish = [fx.effect isKindOfClass:UIBlurEffect.class]
-            && (material == CalenorThemeMaterialStandard || material == CalenorThemeMaterialSidebar
+        // R55：非原生回退路径叠静态液态收尾层；原生 UIGlassEffect 面板除设置块外也叠一层轻量静态收尾
+        // （上传版非设置面板只有边缘有液态感——静态高光/底阴影很便宜，可补足内部液态观感，零每帧成本）。
+        BOOL wantFinish = ([fx.effect isKindOfClass:UIBlurEffect.class]
+                           && (material == CalenorThemeMaterialStandard || material == CalenorThemeMaterialSidebar
+                               || material == CalenorThemeMaterialBar))
+            || (material == CalenorThemeMaterialStandard || material == CalenorThemeMaterialSidebar
                 || material == CalenorThemeMaterialBar);
         if (wantFinish) {
             CalenorThemeApplyLiquidFinish(fx.contentView, panel.layer.cornerRadius);

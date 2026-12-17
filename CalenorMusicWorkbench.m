@@ -456,7 +456,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R54·REVIEW";
+        fpLabel.text = @"R55·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -1292,6 +1292,20 @@ static NSString *const kCalenorWbNavTag = @"nav";
     [self.lyricsSettingsView detachFromSuperview];
     [_content.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
     self.trackTable = nil;
+}
+
+// R55：液态玻璃/毛玻璃开关变化后，音乐 HUD 设置（左侧「歌词显示/灵动岛」两枚分类卡 + 右侧全部设置块）
+// 必须按上传版逻辑重新走 applySettingsBlockStyle/原生 UIGlassEffect 同步，不能停留在旧材质。
+// 控制台 liquidGlassToggled: → refreshMusicWorkbenchR10 → 这里；只重建设置页，不动其它页滚动位置。
+- (void)refreshThemeAppearance {
+    if (!_didInitialBuild) return;
+    if (_tab == CalenorWbTabSettings) {
+        [self showTab:CalenorWbTabSettings];
+    } else {
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+        [_content setNeedsDisplay];
+    }
 }
 
 - (void)showTab:(CalenorWbTab)tab {

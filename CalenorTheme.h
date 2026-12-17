@@ -147,6 +147,8 @@ typedef NS_ENUM(NSInteger, CalenorThemeMaterial) {
 + (void)applySettingsBlockStyle:(UIView *)view;
 // R20：非必要层替代方案——不建 UIVisualEffectView，浅 frost 半透明填充 + 描边（零实时模糊采样）。
 - (void)applyVeilToPanel:(UIView *)panel material:(CalenorThemeMaterial)material;
+// R55：标记音乐面板左侧导航栏的「设置」/搜索胶囊：保持原生液态玻璃，仅比导航玻璃微实一点点（+0.045 veil）。
+- (void)markDangoSidebarCapsule:(UIView *)panel;
 // R20-P0：面板当前玻璃是否已健康挂载；未验证时由 layout/入窗时机调用 retryGlassIfNeeded: 兜底重试。
 // R32：retry 入口带冷却（最小间隔）+ 收敛终止（连续失败达上限进 giveup 终态，显式失效才复位）；
 // applyGlassToPanel: 另带同一帧去重标量门禁。
