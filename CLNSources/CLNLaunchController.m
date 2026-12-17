@@ -8,6 +8,8 @@
 #import "CLNResources.h"
 #import "CLNGlassBridge.h"
 #import "CLNLog.h"
+#import <AVFoundation/AVFoundation.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 typedef NS_ENUM(NSInteger, CLNPhase) {
     CLNPhaseLoading,
@@ -21,6 +23,8 @@ typedef struct {
     CGFloat barRadius;
     CGRect capsule;
     CGFloat capsuleRadius;
+    CGRect mediaSettings;         // R57：启动游戏右侧设置按钮（约 0.9cm 间距，同胶囊高度）
+    CGFloat mediaSettingsRadius;
     CGRect wordmarkBig;
     CGRect wordmarkSmall;
     CGFloat wordmarkScale;
@@ -62,9 +66,19 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 #pragma clang diagnostic pop
 }
 
-@interface CLNLaunchController ()
+@interface CLNLaunchController () <UIDocumentPickerDelegate>
 @property (nonatomic, readwrite) BOOL isFinished;
+- (void)buildButtonSkin;
+- (void)layoutButtonSkin;
+- (void)mediaSettingsTapped;
+- (void)startCustomAudioIfNeeded;
+- (void)stopCustomAudio;
 @end
+
+static NSString *const kCLNMediaVideoPathKey = @"calenor_launch_custom_video";
+static NSString *const kCLNMediaAudioPathKey = @"calenor_launch_custom_audio";
+static NSString *const kCLNMediaVideoNameKey = @"calenor_launch_custom_video_name";
+static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_name";
 
 @implementation CLNLaunchController {
     CLNConfig *_cfg;
@@ -125,6 +139,20 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     UIView *_flashView;                   // 阶段 3 全屏 flash
     UIView *_assemblyLine;                // 阶段 1 字标组装：1px 细线（R56 已废弃，不再创建/显示）
     UIView *_barHaloView;                 // R56：加载条外层柔光泛光
+    UIView *_buttonSkin;                  // R57：启动胶囊悬浮液态表面（取样粉蓝染色+顶部羽化高光+底部内阴影+迎光描边）
+    CAGradientLayer *_skinTintLayer;
+    CAGradientLayer *_skinTopHiLayer;
+    CAGradientLayer *_skinBottomShadeLayer;
+    CAGradientLayer *_skinRimGradient;
+    CAShapeLayer *_skinRimShape;
+    CLNGlassView *_mediaSettingsButton;   // R57：启动游戏右侧「启动画面/声音」设置按钮（液态玻璃）
+    UIImageView *_mediaGearIcon;
+    UIView *_mediaPanel;                  // R57：设置浮层
+    UILabel *_mediaStatusLabel;
+    AVAudioPlayer *_customAudioPlayer;
+    NSString *_customVideoPath;
+    NSString *_customAudioPath;
+    BOOL _pickingAudio;
     CALayer *_assemblyMask;               // 阶段 1 字标组装：上推露出 mask
     UIView *_dustHost;                    // R40：加载段漂浮微光粒子容器
     NSMutableArray<CALayer *> *_dustLayers;
@@ -278,6 +306,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    if (_buttonSkin && !_buttonSkin.hidden) [self layoutButtonSkin];
     // 视图挂上窗口后也尝试启动阶段时钟（覆盖 didAppear 因场景/宿主时序没走到的情况）
     if (self.view.window != nil) { [self beginPhaseClock]; }
     CGSize size = self.view.bounds.size;
@@ -411,6 +440,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     _fillView.layer.cornerCurve = kCACornerCurveContinuous;
     _fillView.userInteractionEnabled = NO;
     [_capsule.contentView addSubview:_fillView];
+    [self buildButtonSkin]; // R57：在标题之上/玻璃之上叠悬浮液态表面
 
     _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     _titleLabel.textAlignment = NSTextAlignmentCenter;
@@ -418,8 +448,8 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     _titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _titleLabel.font = [self titleFont];
     _titleLabel.attributedText = [self titleAttributedText];
-    // 深色烟熏/系统玻璃上白字：压一点黑投影提升可读性
-    _titleLabel.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.45];
+    // R57：浅蓝白同色系字 + 极淡蓝粉柔光，不用纯白硬字/纯黑硬阴影
+    _titleLabel.shadowColor = [UIColor colorWithRed:0.30 green:0.34 blue:0.66 alpha:0.52];
     _titleLabel.shadowOffset = CGSizeMake(0, 1);
     _titleLabel.alpha = 0;
     [_capsule addSubview:_titleLabel];
@@ -450,6 +480,21 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     }
     [self.view addSubview:_capsule];
 
+    // R57：启动游戏右侧液态玻璃设置按钮（实心齿轮，clear+interactive 原生玻璃 + 悬浮阴影）。
+    _mediaSettingsButton = [[CLNGlassView alloc] initWithFrame:CGRectZero];
+    _mediaSettingsButton.tintAlpha = 0.0;
+    _mediaSettingsButton.hidden = YES;
+    _mediaSettingsButton.alpha = 0.0;
+    _mediaSettingsButton.userInteractionEnabled = YES;
+    [_mediaSettingsButton addTarget:self action:@selector(mediaSettingsTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIImage *gearImg = [UIImage systemImageNamed:@"gearshape.fill"] ?: [UIImage systemImageNamed:@"gearshape"];
+    _mediaGearIcon = [[UIImageView alloc] initWithImage:gearImg];
+    _mediaGearIcon.tintColor = [UIColor colorWithRed:0.95 green:0.96 blue:1.0 alpha:0.96];
+    _mediaGearIcon.contentMode = UIViewContentModeScaleAspectFit;
+    _mediaGearIcon.userInteractionEnabled = NO;
+    [_mediaSettingsButton addSubview:_mediaGearIcon];
+    [self.view addSubview:_mediaSettingsButton];
+
     // R32：兜底 tap 已上移到窗口级（见 CLNLaunchPresenter），控制器视图不再挂手势。
 
     _wordmarkBig = [[CLNGlassTextView alloc] initWithText:@"" font:[UIFont systemFontOfSize:12]];
@@ -471,7 +516,102 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     // R39：左上角代码状诊断小字已移除；调试信息只写日志，不再上屏。
 }
 
+#pragma mark - R57 启动胶囊悬浮液态表面
+
+// 只用静态 CALayer 叠出“浮在画面之上”的液态层次（零逐帧开销）：
+// ① 底层蓝紫环境色落地影在 CLNGlassView.shadowLayer；② 系统 UIGlassEffect(clear, interactive) 真折射；
+// ③ 取景粉蓝染色；④ 顶部羽化高光（与插画右上主光同向）；⑤ 底部蓝紫内阴影；⑥ 迎光侧亮/背光侧淡的细描边。
+- (void)buildButtonSkin {
+    if (_buttonSkin || !_capsule) return;
+    _buttonSkin = [[UIView alloc] initWithFrame:CGRectZero];
+    _buttonSkin.userInteractionEnabled = NO;
+    _buttonSkin.backgroundColor = UIColor.clearColor;
+    _buttonSkin.layer.cornerCurve = kCACornerCurveContinuous;
+    _buttonSkin.layer.masksToBounds = YES;
+    _buttonSkin.hidden = YES;
+
+    _skinTintLayer = [CAGradientLayer layer];
+    _skinTintLayer.startPoint = CGPointMake(0.92, 0.0);
+    _skinTintLayer.endPoint = CGPointMake(0.08, 1.0);
+    _skinTintLayer.colors = @[
+        (id)[UIColor colorWithRed:1.0 green:0.90 blue:0.95 alpha:0.20].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.025].CGColor,
+        (id)[UIColor colorWithRed:0.64 green:0.74 blue:1.0 alpha:0.22].CGColor
+    ];
+    _skinTintLayer.locations = @[@0.0, @0.48, @1.0];
+    [_buttonSkin.layer addSublayer:_skinTintLayer];
+
+    _skinTopHiLayer = [CAGradientLayer layer];
+    _skinTopHiLayer.startPoint = CGPointMake(0.86, 0.0);
+    _skinTopHiLayer.endPoint = CGPointMake(0.14, 1.0);
+    _skinTopHiLayer.colors = @[
+        (id)[UIColor colorWithRed:1.0 green:0.94 blue:0.97 alpha:0.66].CGColor,
+        (id)[UIColor colorWithRed:1.0 green:0.92 blue:0.96 alpha:0.10].CGColor,
+        (id)[UIColor clearColor].CGColor
+    ];
+    _skinTopHiLayer.locations = @[@0.0, @0.26, @0.64];
+    [_buttonSkin.layer addSublayer:_skinTopHiLayer];
+
+    _skinBottomShadeLayer = [CAGradientLayer layer];
+    _skinBottomShadeLayer.startPoint = CGPointMake(0.5, 0.0);
+    _skinBottomShadeLayer.endPoint = CGPointMake(0.5, 1.0);
+    _skinBottomShadeLayer.colors = @[
+        (id)[UIColor clearColor].CGColor,
+        (id)[UIColor clearColor].CGColor,
+        (id)[UIColor colorWithRed:0.23 green:0.27 blue:0.58 alpha:0.34].CGColor
+    ];
+    _skinBottomShadeLayer.locations = @[@0.0, @0.68, @1.0];
+    [_buttonSkin.layer addSublayer:_skinBottomShadeLayer];
+
+    _skinRimShape = [CAShapeLayer layer];
+    _skinRimShape.fillColor = nil;
+    _skinRimShape.strokeColor = UIColor.whiteColor.CGColor;
+    _skinRimShape.lineWidth = 1.1;
+    _skinRimGradient = [CAGradientLayer layer];
+    _skinRimGradient.startPoint = CGPointMake(1.0, 0.0);
+    _skinRimGradient.endPoint = CGPointMake(0.0, 1.0);
+    _skinRimGradient.colors = @[
+        (id)[UIColor colorWithRed:1.0 green:0.95 blue:0.98 alpha:0.82].CGColor,
+        (id)[UIColor colorWithRed:1.0 green:0.94 blue:0.98 alpha:0.20].CGColor,
+        (id)[UIColor colorWithRed:0.62 green:0.74 blue:1.0 alpha:0.28].CGColor
+    ];
+    _skinRimGradient.locations = @[@0.0, @0.48, @1.0];
+    _skinRimGradient.mask = _skinRimShape;
+    [_buttonSkin.layer addSublayer:_skinRimGradient];
+
+    [_capsule insertSubview:_buttonSkin aboveSubview:_fillView];
+}
+
+- (void)layoutButtonSkin {
+    if (!_buttonSkin || !_capsule) return;
+    CGRect b = _capsule.bounds;
+    if (b.size.width < 2.0 || b.size.height < 2.0) return;
+    CGFloat r = MIN(_capsule.cornerRadius, b.size.height * 0.5);
+    _buttonSkin.frame = b;
+    _buttonSkin.layer.cornerRadius = r;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _skinTintLayer.frame = b;
+    _skinTopHiLayer.frame = b;
+    _skinBottomShadeLayer.frame = b;
+    _skinRimGradient.frame = b;
+    _skinRimShape.frame = b;
+    _skinRimShape.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.55, 0.55)
+                                                   cornerRadius:MAX(0.0, r - 0.55)].CGPath;
+    [CATransaction commit];
+}
+
 - (void)prepareVideo {
+    // R57：优先播放用户在「启动画面与声音」里选择的本地高清视频（原文件字节复制、不转码不压缩）；
+    // 若另选了声音，则静音视频原声并单独播放所选音频。
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSString *customVideo = [ud stringForKey:kCLNMediaVideoPathKey];
+    NSString *customAudio = [ud stringForKey:kCLNMediaAudioPathKey];
+    BOOL videoOK = customVideo.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:customVideo];
+    BOOL audioOK = customAudio.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:customAudio];
+    _customVideoPath = videoOK ? customVideo : nil;
+    _customAudioPath = audioOK ? customAudio : nil;
+    _videoView.muted = audioOK ? YES : _cfg.videoIsMuted;
     // 资源解析可能要往沙箱缓存写几十兆视频，绝不能放在主线程，
     // 否则启动页第一秒就被这个同步 IO 卡住。
     NSString *resource = _cfg.videoResource;
@@ -479,8 +619,8 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     NSTimeInterval startAt = _cfg.videoStartTime;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSURL *url = CLNVideoFileURL(resource, extension);
-        NSString *error = CLNLastResourceError();
+        NSURL *url = videoOK ? [NSURL fileURLWithPath:customVideo] : CLNVideoFileURL(resource, extension);
+        NSString *error = videoOK ? nil : CLNLastResourceError();
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) self = weakSelf;
             if (!self) { return; }
@@ -539,7 +679,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     return [[NSAttributedString alloc] initWithString:_cfg.launchTitle attributes:@{
         NSFontAttributeName: [self titleFont],
         NSKernAttributeName: @(_cfg.capsuleTitleTracking),
-        NSForegroundColorAttributeName: [_cfg.clnWarmWhite colorWithAlphaComponent:0.98]
+        NSForegroundColorAttributeName: [UIColor colorWithRed:0.95 green:0.96 blue:1.0 alpha:0.97]
     }];
 }
 
@@ -572,6 +712,11 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     CGFloat capY = height - capGap - capHeight;
     _frames.capsule = CGRectMake(capX, MAX(capY, safe.top + 8.0), capWidth, capHeight);
     _frames.capsuleRadius = capHeight * _cfg.capsuleCornerRatio;
+    // R57：启动游戏胶囊右侧约 0.9cm（~24pt）处放同高度液态玻璃设置按钮：调启动视频与声音。
+    CGFloat gearGap = 24.0;
+    _frames.mediaSettings = CGRectMake(CGRectGetMaxX(_frames.capsule) + gearGap,
+                                       _frames.capsule.origin.y, capHeight, capHeight);
+    _frames.mediaSettingsRadius = capHeight * 0.40;
 
     CGFloat smallFontSize = phone ? MIN(MAX(MIN(width, height) * 0.058, 19.0), 28.0)
                                   : MIN(MAX(_cfg.wordmarkFontRatio * height, _cfg.wordmarkFontMin), _cfg.wordmarkFontMax);
@@ -682,6 +827,8 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.bar;
             _capsule.cornerRadius = frames.barRadius;
+            _buttonSkin.hidden = YES;
+            _mediaSettingsButton.hidden = YES;
             _barHaloView.hidden = NO;
             _barHaloView.alpha = 1.0;
             _barHaloView.frame = CGRectInset(frames.bar, -2.0, -2.0);
@@ -713,8 +860,18 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.capsule;
             _capsule.cornerRadius = frames.capsuleRadius;
+            _capsule.tintAlpha = 0.0;
+            _buttonSkin.hidden = NO;
+            _buttonSkin.alpha = 1.0;
+            [self layoutButtonSkin];
             _titleLabel.alpha = 1;
             _titleLabel.frame = _capsule.bounds;
+            _mediaSettingsButton.hidden = NO;
+            _mediaSettingsButton.alpha = 1.0;
+            _mediaSettingsButton.frame = frames.mediaSettings;
+            _mediaSettingsButton.cornerRadius = frames.mediaSettingsRadius;
+            _mediaGearIcon.frame = CGRectInset(_mediaSettingsButton.bounds, 12.0, 12.0);
+            _mediaSettingsButton.userInteractionEnabled = YES;
             // 进入视频页即开交互：不依赖 morph 动画 completion（根因 C）
             _capsule.userInteractionEnabled = YES;
             break;
@@ -926,6 +1083,13 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     }
     // 根因 C：进入视频页立刻开胶囊交互，不等 morph 动画 completion；applyFrames Video 分支再补一次。
     _capsule.userInteractionEnabled = YES;
+    _mediaSettingsButton.hidden = NO;
+    _mediaSettingsButton.alpha = 1.0;
+    _mediaSettingsButton.frame = _frames.mediaSettings;
+    _mediaSettingsButton.cornerRadius = _frames.mediaSettingsRadius;
+    _mediaGearIcon.frame = CGRectInset(_mediaSettingsButton.bounds, 12.0, 12.0);
+    _mediaSettingsButton.userInteractionEnabled = YES;
+    [self startCustomAudioIfNeeded];
     [self refreshDiag];
     [self startDropProbe];
 
@@ -1074,6 +1238,8 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     __weak typeof(self) weakSelf = self;
     // 细条收拢变胶囊：bounds / center / cornerRadius 一次连续插值，easeOut 无回弹；藏掉边缘细节层。
     [_capsule beginMorph];
+    _capsule.tintAlpha = 0.0;
+    _buttonSkin.hidden = YES;
     _barHaloView.hidden = YES;
     [UIView animateWithDuration:_cfg.capsuleMorphDuration delay:0.05
          options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
@@ -1091,6 +1257,13 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
         self->_titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self->_titleLabel.frame = self->_capsule.bounds;
         self->_titleLabel.alpha = 1;
+        // R57：胶囊成型后液态表面淡入（不弹跳；只做透明度+高光就位）
+        self->_buttonSkin.hidden = NO;
+        self->_buttonSkin.alpha = 0.0;
+        [self layoutButtonSkin];
+        [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            self->_buttonSkin.alpha = 1.0;
+        } completion:nil];
         [self->_lightHaptic prepare];
         [self->_softHaptic prepare];
         [self startHalo];
@@ -1388,8 +1561,227 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     return inside;
 }
 
+#pragma mark - R57 启动视频/声音设置（齿轮按钮 + 液态玻璃面板）
+
+- (void)startCustomAudioIfNeeded {
+    [self stopCustomAudio];
+    if (_customAudioPath.length == 0) return;
+    NSURL *u = [NSURL fileURLWithPath:_customAudioPath];
+    NSError *err = nil;
+    AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithContentsOfURL:u error:&err];
+    if (!pl) { CLNLog(@"自定义启动声音失败：%@", err.localizedDescription); return; }
+    pl.volume = MAX(0.0f, MIN(1.0f, (float)_cfg.videoVolume));
+    pl.numberOfLoops = 0;
+    if ([pl prepareToPlay]) { _customAudioPlayer = pl; [pl play]; }
+}
+
+- (void)stopCustomAudio {
+    [_customAudioPlayer stop];
+    _customAudioPlayer = nil;
+}
+
+- (void)mediaSettingsTapped {
+    if (_phase != CLNPhaseVideo || _mediaPanel) return;
+    [self showMediaPanel];
+}
+
+- (void)refreshMediaStatus {
+    if (!_mediaStatusLabel) return;
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSString *vn = [ud stringForKey:kCLNMediaVideoNameKey];
+    NSString *an = [ud stringForKey:kCLNMediaAudioNameKey];
+    NSString *vp = [ud stringForKey:kCLNMediaVideoPathKey];
+    NSString *ap = [ud stringForKey:kCLNMediaAudioPathKey];
+    if (vp.length && ![[NSFileManager defaultManager] fileExistsAtPath:vp]) vn = nil;
+    if (ap.length && ![[NSFileManager defaultManager] fileExistsAtPath:ap]) an = nil;
+    NSString *vLine = vn.length ? [NSString stringWithFormat:@"启动视频：%@（原画质直读）", vn] : @"启动视频：内置默认视频";
+    NSString *aLine = an.length ? [NSString stringWithFormat:@"启动声音：%@", an] : @"启动声音：视频原声";
+    _mediaStatusLabel.text = [NSString stringWithFormat:@"%@\n%@", vLine, aLine];
+}
+
+- (void)showMediaPanel {
+    if (_mediaPanel) return;
+    UIView *panel = [[UIView alloc] initWithFrame:self.view.bounds];
+    panel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    panel.backgroundColor = UIColor.clearColor;
+    panel.userInteractionEnabled = YES;
+
+    UIControl *dim = [[UIControl alloc] initWithFrame:panel.bounds];
+    dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    dim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.32];
+    [dim addTarget:self action:@selector(closeMediaPanel) forControlEvents:UIControlEventTouchUpInside];
+    [panel addSubview:dim];
+
+    CGFloat W = MIN(400.0, CGRectGetWidth(panel.bounds) - 48.0);
+    CGFloat H = 336.0;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((CGRectGetWidth(panel.bounds) - W) * 0.5,
+                                                          (CGRectGetHeight(panel.bounds) - H) * 0.5, W, H)];
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    card.layer.cornerRadius = 26.0;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.masksToBounds = YES;
+    UIVisualEffect *glass = CLNMakeSystemGlassEffectInteractive(YES, YES);
+    UIVisualEffectView *fx = [[UIVisualEffectView alloc] initWithEffect:glass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
+    fx.frame = card.bounds;
+    fx.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    fx.userInteractionEnabled = NO;
+    [card addSubview:fx];
+    UIView *scrim = [[UIView alloc] initWithFrame:card.bounds];
+    scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    scrim.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.34];
+    scrim.userInteractionEnabled = NO;
+    [card addSubview:scrim];
+    card.layer.borderWidth = 0.8;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.32].CGColor;
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(22, 20, W - 44, 26)];
+    title.text = @"启动画面与声音";
+    title.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
+    title.textColor = [UIColor colorWithWhite:1.0 alpha:0.96];
+    [card addSubview:title];
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(22, 48, W - 44, 18)];
+    sub.text = @"选择本地高清视频/音频：原文件直接复制，不转码、不压缩。";
+    sub.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    sub.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+    [card addSubview:sub];
+
+    _mediaStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(22, 76, W - 44, 46)];
+    _mediaStatusLabel.numberOfLines = 2;
+    _mediaStatusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    _mediaStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+    [card addSubview:_mediaStatusLabel];
+    [self refreshMediaStatus];
+
+    NSArray<NSString *> *titles = @[@"选择启动视频（高清原文件）", @"选择启动声音（音频文件）", @"恢复默认视频与原声"];
+    NSArray<NSString *> *sels = @[@"pickVideo:", @"pickAudio:", @"resetMedia:"];
+    for (NSInteger i = 0; i < titles.count; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(20, 132 + i * 54, W - 40, 44);
+        b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        b.layer.cornerRadius = 13.0;
+        b.layer.cornerCurve = kCACornerCurveContinuous;
+        b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(i == 2 ? 0.10 : 0.16)];
+        b.layer.borderWidth = 0.7;
+        b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+        [b setTitle:titles[i] forState:UIControlStateNormal];
+        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.95] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+        [b addTarget:self action:NSSelectorFromString(sels[i]) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:b];
+    }
+    UIButton *done = [UIButton buttonWithType:UIButtonTypeCustom];
+    done.frame = CGRectMake(W - 92, 20, 70, 32);
+    done.layer.cornerRadius = 10.0;
+    done.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+    [done setTitle:@"完成" forState:UIControlStateNormal];
+    [done setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    done.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    [done addTarget:self action:@selector(closeMediaPanel) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:done];
+
+    [panel addSubview:card];
+    [self.view addSubview:panel];
+    _mediaPanel = panel;
+}
+
+- (void)closeMediaPanel {
+    if (!_mediaPanel) return;
+    [_mediaPanel removeFromSuperview];
+    _mediaPanel = nil;
+    _mediaStatusLabel = nil;
+}
+
+- (void)pickVideo:(__unused UIButton *)sender {
+    [self presentMediaPickerAudio:NO];
+}
+
+- (void)pickAudio:(__unused UIButton *)sender {
+    [self presentMediaPickerAudio:YES];
+}
+
+- (void)presentMediaPickerAudio:(BOOL)audio {
+    _pickingAudio = audio;
+    UIDocumentPickerViewController *picker = nil;
+    if (audio) {
+        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeAudio] asCopy:YES];
+    } else {
+        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeMovie] asCopy:YES];
+    }
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    UIViewController *presenter = self;
+    while (presenter.presentedViewController) presenter = presenter.presentedViewController;
+    if (presenter.view.window == nil) {
+        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            if (w.isKeyWindow && w.rootViewController) { presenter = w.rootViewController; break; }
+        }
+    }
+    [presenter presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)controller;
+    NSURL *src = urls.firstObject;
+    if (!src) { _pickingAudio = NO; return; }
+    BOOL audio = _pickingAudio;
+    _pickingAudio = NO;
+    [src startAccessingSecurityScopedResource];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = [[CalenorConfig shared] configDir];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *ext = src.pathExtension.length ? src.pathExtension : (audio ? @"m4a" : @"mov");
+    NSString *name = audio ? [NSString stringWithFormat:@"launch_custom_audio.%@", ext]
+                           : [NSString stringWithFormat:@"launch_custom_video.%@", ext];
+    NSURL *dst = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:name]];
+    NSError *err = nil;
+    BOOL ok = YES;
+    if ([fm fileExistsAtPath:dst.path]) { [fm removeItemAtURL:dst error:NULL]; }
+    if (![fm copyItemAtURL:src toURL:dst error:&err]) ok = NO;
+    [src stopAccessingSecurityScopedResource];
+    if (ok) {
+        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+        NSString *disp = src.lastPathComponent.length ? src.lastPathComponent : name;
+        if (audio) {
+            [ud setObject:dst.path forKey:kCLNMediaAudioPathKey];
+            [ud setObject:disp forKey:kCLNMediaAudioNameKey];
+        } else {
+            [ud setObject:dst.path forKey:kCLNMediaVideoPathKey];
+            [ud setObject:disp forKey:kCLNMediaVideoNameKey];
+        }
+        [ud synchronize];
+        CLNLog(@"已保存自定义启动%@：%@（原文件复制，不压缩）", audio ? @"声音" : @"视频", dst.path);
+    } else {
+        CLNLog(@"保存自定义启动媒体失败：%@", err.localizedDescription);
+    }
+    [self refreshMediaStatus];
+    if (ok && _mediaStatusLabel) {
+        _mediaStatusLabel.text = [_mediaStatusLabel.text stringByAppendingString:@"\n✓ 已保存，下次启动生效"];
+    }
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    (void)controller;
+    _pickingAudio = NO;
+}
+
+- (void)resetMedia:(__unused UIButton *)sender {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSString *key in @[kCLNMediaVideoPathKey, kCLNMediaAudioPathKey]) {
+        NSString *p = [ud stringForKey:key];
+        if (p.length) [fm removeItemAtPath:p error:NULL];
+    }
+    for (NSString *key in @[kCLNMediaVideoPathKey, kCLNMediaAudioPathKey, kCLNMediaVideoNameKey, kCLNMediaAudioNameKey]) {
+        [ud removeObjectForKey:key];
+    }
+    [ud synchronize];
+    [self refreshMediaStatus];
+}
+
 /// 拆窗口前的清理：停播放器、断兜底手势/动画/挂起闭包；不触发 onFinish。
 - (void)clnPrepareTeardown {
+    [self stopCustomAudio];
+    [self closeMediaPanel];
     _teardownToken += 1;
     _fallbackArmed = NO;
     [self stopDropProbe];
@@ -1437,7 +1829,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     // 角标在铺开中段缩成一点淡出：让视线自然从左上收回到屏幕中央
     NSInteger shrinkToken = _teardownToken;
     __weak typeof(self) shrinkWeak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.48 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         __strong typeof(shrinkWeak) self = shrinkWeak;
         if (!self || shrinkToken != self->_teardownToken) { return; }
@@ -1453,6 +1845,10 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
         self->_haloLayer.opacity = 0;
     } completion:nil];
 
+    _buttonSkin.hidden = YES; // R57：铺开成整屏玻璃前摘掉按钮专属液态表面
+    _mediaSettingsButton.hidden = YES;
+    _mediaSettingsButton.userInteractionEnabled = NO;
+    [self stopCustomAudio];
     // 铺开后的玻璃比屏幕大一圈，圆角落在屏幕外
     CGRect full = CGRectInset(self.view.bounds, -60, -60);
     CGSize visual = _capsule.bounds.size;
@@ -1464,7 +1860,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     [_capsule beginMorph];
     [_capsule adoptFullBounds:full keepingVisual:visual visualRadius:visualRadius];
     _capsule.glassStrength = 1;
-    _capsule.tintAlpha = 0.10;
+    _capsule.tintAlpha = 0.0; // R57：最透，不压黑罩
 
     // 铺开：时长走配置（0.8~1.2s），先快后慢；UIView 暴露曲线中 CurveEaseOut 最接近 easeOutQuint
     [UIView animateWithDuration:_cfg.revealExpandDuration delay:_cfg.transitionOverlap
@@ -1472,9 +1868,9 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
         self->_capsule.transform = CGAffineTransformIdentity;
-        self->_capsule.cornerRadius = 44;
-        // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感
-        self->_videoView.transform = CGAffineTransformMakeScale(1.045, 1.045);
+        self->_capsule.cornerRadius = 32;
+        // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感（R57 更有动感）
+        self->_videoView.transform = CGAffineTransformMakeScale(1.075, 1.075);
     } completion:^(BOOL finished) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
@@ -1484,7 +1880,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
         [self runExitWordmarkWithCompletion:^{
             __strong typeof(weakSelf) self2 = weakSelf;
             if (!self2) { return; }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 __strong typeof(weakSelf) self3 = weakSelf;
                 if (!self3 || self3->_phase != CLNPhaseRevealing) { return; }
@@ -1510,12 +1906,12 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     [layer removeAllAnimations];
     _wordmarkBig.alpha = 0;
     _wordmarkBig.hidden = NO;
-    _wordmarkBig.transform = CGAffineTransformMakeScale(0.90, 0.90);
+    _wordmarkBig.transform = CGAffineTransformMakeScale(0.84, 0.84);
     [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:_frames.wordmarkBigFontSize]];
     _wordmarkBig.frame = _frames.wordmarkBig;
     NSInteger token = _teardownToken;
     __weak typeof(self) weakSelf = self;
-    [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
         self->_wordmarkBig.alpha = 1.0;
@@ -1524,13 +1920,13 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
         __strong typeof(weakSelf) self = weakSelf;
         if (!self || token != self->_teardownToken) { return; }
         if (self->_cfg.wordmarkSheenEnabled) { [self->_wordmarkBig playSheen]; }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self2 = weakSelf;
             if (!self2 || token != self2->_teardownToken) { return; }
-            [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
                 self2->_wordmarkBig.alpha = 0.0;
-                self2->_wordmarkBig.transform = CGAffineTransformMakeScale(1.06, 1.06);
+                self2->_wordmarkBig.transform = CGAffineTransformMakeScale(1.09, 1.09);
             } completion:^(BOOL done) {
                 __strong typeof(weakSelf) self3 = weakSelf;
                 if (!self3 || token != self3->_teardownToken) { return; }
@@ -1719,7 +2115,7 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
     _capsule.tintAlpha = 0;
 
     [UIView animateWithDuration:_cfg.revealCollapseDuration delay:hold + 0.10
-         usingSpringWithDamping:0.86 initialSpringVelocity:0.3
+         usingSpringWithDamping:0.90 initialSpringVelocity:0.45
                         options:UIViewAnimationOptionAllowUserInteraction animations:^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }

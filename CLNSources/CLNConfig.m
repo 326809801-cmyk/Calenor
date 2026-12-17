@@ -67,11 +67,11 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _capsuleHeightMin = 44;
         _capsuleHeightMax = 50;
         _capsulePaddingRatio = 0.90;
-        _capsuleCornerRatio = 0.50;
+        _capsuleCornerRatio = 0.40; // R57：按高宽比例的圆润矩形（非机械半圆胶囊）
         _capsuleLeftRatio = 0.042;
         _capsuleBottomRatio = 0.044;
-        _capsuleTitleSize = 15;
-        _capsuleTitleTracking = 2.2;
+        _capsuleTitleSize = 14; // R57：字号略缩、留白更从容
+        _capsuleTitleTracking = 2.6;
         _capsuleHaloEnabled = YES;
 
         _welcomeCenterXRatio = 0.50;
@@ -97,10 +97,10 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
         _wordmarkFlyDuration = 0.68;   // 阶段 2：字标飞角标 620ms，cubic-bezier(0.333,1,0.667,1)
         _capsuleMorphDuration = 0.44;   // 阶段 2：细线收拢变胶囊 0.50s，一条 CA 关键帧
         _welcomeDelay = 0.50;
-        _revealExpandDuration = 0.72;    // 阶段 3：玻璃铺开 1.0s，easeOutQuint
+        _revealExpandDuration = 0.64;    // R57：退场总时长 -0.2s 且更利落（原 0.72）
         _revealHold = 0.04;
         _revealFadeDuration = 0.24;
-        _revealCollapseDuration = 0.36;
+        _revealCollapseDuration = 0.34; // R57：-0.02s
 
         // —— R32 触控保险 / 超时强拆 ——
         _launchWindowTimeoutSeconds = 20.0;
@@ -118,8 +118,8 @@ static NSString *const CLNConfigPrefPrefix = @"CLNConfig_";
 
         // —— R32 铺开扫光 ——
         _revealSweepEnabled = YES;
-        _revealSweepDuration = 0.58;         // 阶段 3：整屏扫光 900ms
-        _revealSweepPeakAlpha = 0.16;       // ≤0.18
+        _revealSweepDuration = 0.46;         // R57：扫光更快更有动感（原 0.58）
+        _revealSweepPeakAlpha = 0.18;       // R57：峰值略抬，仍克制（≤0.18）
         _revealSweepDelay = 0.04;
 
         // —— R32C 阶段机硬超时 / 诊断 / 后台模糊 ——

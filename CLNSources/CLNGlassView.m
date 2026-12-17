@@ -27,18 +27,19 @@
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         _glassStrength = 1.0;
-        _tintAlpha = 0.08;
+        _tintAlpha = 0.0; // R57：不压黑罩，透出背景；液态感靠系统玻璃+高光/折射
 
-        UIVisualEffect *systemGlass = CLNSystemGlassEnabled ? CLNMakeSystemGlassEffect(YES) : nil;
+        UIVisualEffect *systemGlass = CLNSystemGlassEnabled ? CLNMakeSystemGlassEffectInteractive(YES, YES) : nil;
         _usesSystemGlass = systemGlass != nil;
         UIVisualEffect *effect = systemGlass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
 
         _shadowLayer = [CALayer layer];
         _shadowLayer.backgroundColor = UIColor.clearColor.CGColor;
-        _shadowLayer.shadowColor = UIColor.blackColor.CGColor;
-        _shadowLayer.shadowOpacity = 0.32;
-        _shadowLayer.shadowRadius = 16;
-        _shadowLayer.shadowOffset = CGSizeMake(0, 8);
+        // R57：大范围蓝紫环境色落地影（非纯黑硬阴影），让胶囊真正“浮”在画面上。
+        _shadowLayer.shadowColor = [UIColor colorWithRed:0.29 green:0.33 blue:0.72 alpha:1.0].CGColor;
+        _shadowLayer.shadowOpacity = 0.42;
+        _shadowLayer.shadowRadius = 24;
+        _shadowLayer.shadowOffset = CGSizeMake(0, 11);
         [self.layer addSublayer:_shadowLayer];
 
         _contentView = [[UIView alloc] initWithFrame:self.bounds];
@@ -174,7 +175,7 @@
     _morphing = NO;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _shadowLayer.shadowOpacity = _expanded ? 0 : 0.32;
+    _shadowLayer.shadowOpacity = _expanded ? 0 : 0.42;
     _rimGradientLayer.opacity = _expanded ? 0 : 1;
     [CATransaction commit];
     [self setNeedsLayout];

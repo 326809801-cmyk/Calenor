@@ -6,6 +6,10 @@
 BOOL CLNSystemGlassEnabled = YES;
 
 UIVisualEffect *CLNMakeSystemGlassEffect(BOOL clear) {
+    return CLNMakeSystemGlassEffectInteractive(clear, NO);
+}
+
+UIVisualEffect *CLNMakeSystemGlassEffectInteractive(BOOL clear, BOOL interactive) {
     if (!CLNSystemGlassEnabled) { return nil; }
     // 不用 @available：UIGlassEffect 这个类本身只在 iOS 26+ 存在，
     // 运行时找不到就说明系统没有液态玻璃，直接回退自绘。
@@ -31,15 +35,16 @@ UIVisualEffect *CLNMakeSystemGlassEffect(BOOL clear) {
         return nil;
     }
 
-    // iOS 26 的 setter，有就都设一遍；缺哪个跳过哪个，不会崩
+    // iOS 26 的 setter，有就都设一遍；缺哪个跳过哪个，不会崩。
+    // R57：interactive=YES 时触摸/相邻玻璃会产生液态高光反馈；悬浮胶囊用 YES。
     SEL setInteractive = NSSelectorFromString(@"setInteractive:");
     if ([effect respondsToSelector:setInteractive]) {
         void (*msgSend)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))objc_msgSend;
-        msgSend(effect, setInteractive, NO);
+        msgSend(effect, setInteractive, interactive ? YES : NO);
     }
     // 不给 tint：系统默认的玻璃最能体现折射和高光，染色反而会变灰
     NSInteger major = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
-    CLNLog(@"UIGlassEffect 就绪（系统 %ld, style=%ld）", (long)major, (long)style);
+    CLNLog(@"UIGlassEffect 就绪（系统 %ld, style=%ld clear=%d interactive=%d）", (long)major, (long)style, clear, interactive);
     return (UIVisualEffect *)effect;
 }
 

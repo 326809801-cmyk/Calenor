@@ -527,16 +527,17 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     if (![self useNativeLiquidGlassForMaterial:material]) {
         return [UIBlurEffect effectWithStyle:CalenorTierParamsFor(self.glassTier).style];
     }
-    NSInteger style = self.glassTier == CalenorGlassTierClear ? 1 : 0;
+    // R57：所有玻璃面板统一用最透的 UIGlassEffectStyleClear(1) + interactive 触摸液态反馈；
+    // 不再按档位换 Regular/厚 tint（旧做法只透一点、像磨砂塑料，没有液态感）。
+    NSInteger style = 1;
     static UIVisualEffect *gNativeGlass[2] = { nil, nil };
     @synchronized ([CalenorTheme class]) {
         if (gNativeGlass[style] == nil) {
             Class<CalenorSystemGlassEffect> glassClass = CalenorSystemGlassClass();
             if (glassClass == Nil) return [UIBlurEffect effectWithStyle:CalenorTierParamsFor(self.glassTier).style];
             UIVisualEffect *effect = [glassClass effectWithStyle:style];
-            [(id<CalenorSystemGlassEffect>)effect setInteractive:NO];
-            [(id<CalenorSystemGlassEffect>)effect setTintColor:
-                [UIColor colorWithWhite:1.0 alpha:(style == 1 ? 0.08 : 0.16)]];
+            [(id<CalenorSystemGlassEffect>)effect setInteractive:YES];
+            [(id<CalenorSystemGlassEffect>)effect setTintColor:[UIColor colorWithWhite:1.0 alpha:0.035]];
             gNativeGlass[style] = effect;
         }
         return gNativeGlass[style];
@@ -762,8 +763,8 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     fx.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
     CalenorGlassTierParams tp = CalenorTierParamsFor(self.glassTier);
     Class<CalenorSystemGlassEffect> glassClass = [self useNativeLiquidGlassForMaterial:material] ? CalenorSystemGlassClass() : Nil;
-    // UIGlassEffectStyleRegular = 0，UIGlassEffectStyleClear = 1。
-    NSInteger nativeStyle = self.glassTier == CalenorGlassTierClear ? 1 : 0;
+    // R57：原生液态玻璃统一走 UIGlassEffectStyleClear = 1（最透档），不再随质感档变 Regular。
+    NSInteger nativeStyle = 1;
     NSInteger effectStyle = glassClass ? 10000 + nativeStyle : tp.style;
     NSNumber *appliedStyle = objc_getAssociatedObject(fx, &kCalenorAppliedGlassStyleKey);
     BOOL current = glassClass ? [fx.effect isKindOfClass:glassClass] : [fx.effect isKindOfClass:UIBlurEffect.class];
