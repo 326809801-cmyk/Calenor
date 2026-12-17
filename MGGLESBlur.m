@@ -453,9 +453,10 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
         return;
     }
 
-    __unsafe_unretained EAGLContext *ctx = nil;
+    EAGLContext *ctx = nil;
     if (sContextIMP && sContextSEL) {
-        ctx = ((__unsafe_unretained EAGLContext *(*)(id, SEL))sContextIMP)(self, sContextSEL);
+        void *ctxRaw = ((void *(*)(id, SEL))sContextIMP)(self, sContextSEL);
+        if (ctxRaw) ctx = (__bridge EAGLContext *)ctxRaw;
     }
 
     // 卸载请求：在渲染线程持有上下文时释放 GL 并还原 IMP（主线程不碰 GL 删除）。

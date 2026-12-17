@@ -1,9 +1,0 @@
-name: Probe Ubuntu
-on:
-  workflow_dispatch:
-jobs:
-  probe:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Hello
-        run: echo probe-ok && uname -a
