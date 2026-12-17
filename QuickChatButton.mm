@@ -157,7 +157,12 @@
             _suppressTap = YES;
             __weak typeof(self) ws = self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ ws->_suppressTap = NO; ws->_didDrag = NO; });
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(ws) strong = ws;
+                if (!strong) return;
+                strong->_suppressTap = NO;
+                strong->_didDrag = NO;
+            });
             break;
         }
         default: break;

@@ -684,7 +684,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
             if (nowApply - [self glassLastApplyAtForPanel:panel] < kGlassFrameDedupSec) {
                 atomic_fetch_add(&_glassRefreshSkippedCount, 1);
                 CalenorPerfGlassRecord(CalenorGlassPhaseSignature, glassMat,
-                    (self.useNativeLiquidGlassForMaterial ? CalenorGlassNative : CalenorGlassBlurFallback),
+                    ([self useNativeLiquidGlassForMaterial:material] ? CalenorGlassNative : CalenorGlassBlurFallback),
                     (CACurrentMediaTime() - glassT0) * 1000.0, glassW, glassH);
                 CalenorPanelPerfScopeExit(CalenorPanelPerfTagGlassApply);
                 return;
@@ -692,7 +692,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
             CFAbsoluteTime sigT = CACurrentMediaTime();
             sig = [self glassSignatureForPanel:panel material:material on:on pad:pad veil:veil];
             CalenorPerfGlassRecord(CalenorGlassPhaseSignature, glassMat,
-                (self.useNativeLiquidGlassForMaterial ? CalenorGlassNative : CalenorGlassBlurFallback),
+                ([self useNativeLiquidGlassForMaterial:material] ? CalenorGlassNative : CalenorGlassBlurFallback),
                 (CACurrentMediaTime() - sigT) * 1000.0, glassW, glassH);
             if ([lastSig isEqualToString:sig]) {
                 CFAbsoluteTime hT = CACurrentMediaTime();
@@ -712,7 +712,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         CFAbsoluteTime sigT = CACurrentMediaTime();
         sig = [self glassSignatureForPanel:panel material:material on:on pad:pad veil:veil];
         CalenorPerfGlassRecord(CalenorGlassPhaseSignature, glassMat,
-            (self.useNativeLiquidGlassForMaterial ? CalenorGlassNative : CalenorGlassBlurFallback),
+            ([self useNativeLiquidGlassForMaterial:material] ? CalenorGlassNative : CalenorGlassBlurFallback),
             (CACurrentMediaTime() - sigT) * 1000.0, glassW, glassH);
     }
 

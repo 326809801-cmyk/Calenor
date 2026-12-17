@@ -51,6 +51,10 @@ static const double kMinAngularSpeed = 0.05;
 static const double kAttackRate = 26.0;
 static const double kReleaseRate = 9.0;
 // 合成上限：背景模糊最高 0.55 / 聚焦最高 0.60；拖影纹理最高 0.48。均非实色蒙版，不压白。
+// R67：紧急停用覆盖层“动态模糊”——UIVisualEffectView 全屏模糊会造成白雾/马赛克观感 + 全屏合成卡顿，
+// 且无法做到世界模糊/HUD 清晰；真正的动态模糊必须走游戏渲染管线后处理（半分辨率方向模糊 + 合成），
+// 在管线方案落地前先彻底停用覆盖层，零白雾、零额外合成/全屏模糊开销。
+static const BOOL kMGOverlayRetired = YES;
 static const double kMotionMaxBlurAlpha = 0.92;   // R52：真模糊（深色系高斯），不再用低 alpha 叠加出“白雾”
 static const double kFocusMaxBlurAlpha = 0.90;
 static const double kMotionMaxStreakAlpha = 0.0;  // R52：白色拖影层已移除（它才是白雾/假动态模糊的来源）
@@ -218,6 +222,10 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 }
 
 - (void)start {
+    if (kMGOverlayRetired) {
+        MGRenderStateSetStatus(@"动态模糊：覆盖层方案已停用，待渲染管线后处理（无白雾/零开销）");
+        return;
+    }
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self start]; });
         return;
@@ -496,6 +504,13 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
         CalenorPerfSubsysEnd(CalenorPerfSubsysBlur);
         return;
     }
+    if (kMGOverlayRetired) { // R67：整条覆盖层模糊/聚焦路径停用，零合成、零白雾
+        [self hideOverlay];
+        MGRenderStatePublish(0.0, 0.0, 0.0, -1.0);
+        MGRenderStateSetStatus(@"动态模糊：覆盖层方案已停用，待渲染管线后处理（无白雾/零开销）");
+        CalenorPerfSubsysEnd(CalenorPerfSubsysBlur);
+        return;
+    }
     double dt = link.timestamp - _lastFrameTimestamp;
     _lastFrameTimestamp = link.timestamp;
     if (!isfinite(dt) || dt <= 0.0 || dt > 0.5) dt = 1.0 / 60.0;
@@ -510,7 +525,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     CGRect bounds = [self currentOverlayBounds];
     BOOL boundsValid = isfinite(bounds.size.width) && isfinite(bounds.size.height) &&
                        bounds.size.width >= 2.0 && bounds.size.height >= 2.0;
-    BOOL active = boundsValid && _applicationActive && !_keyboardVisible && settings.masterEnabled;
+    BOOL active = !kMGOverlayRetired && boundsValid && _applicationActive && !_keyboardVisible && settings.masterEnabled;
     if (!active) _cameraPoseValid = NO;
 
     // ---- 3 秒视觉测试状态推进 ----
@@ -592,6 +607,12 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     _velocityMaxPx = velPx;
     MGRenderStateSetEncoderDispatched(NO);
     MGRenderStateSetCameraDriven(cameraDriven);
+    if (kMGOverlayRetired) {
+        [self hideOverlay];
+        MGRenderStatePublish(0.0, 0.0, 0.0, -1.0);
+        MGRenderStateSetStatus(@"动态模糊：覆盖层方案已停用，待渲染管线后处理（无白雾/零开销）");
+        return;
+    }
     MGRenderStatePublishRotation(dYaw, dPitch, focalX, focalY, aspect, dtNorm, velPx);
     MGRenderStateSetVelocityFlow(flowX, flowY, 0.0, 0.0);
     MGRenderStateSetTriggerSource(triggerSource);
@@ -860,6 +881,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 }
 
 - (BOOL)ensureOverlayWindow {
+    if (kMGOverlayRetired) return NO; // R67：覆盖层方案退役，不再创建全屏模糊窗
     if (![NSThread isMainThread]) return NO;
     if (_overlayWindow) {
         [self applyOverlayWindowLevel];
