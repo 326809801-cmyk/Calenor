@@ -133,6 +133,7 @@ static UIImage *CalenorIslandDecodeThumbnail(NSData *data, CGFloat pointSize) {
     BOOL _observingStore;
     BOOL _observingDefaults;
     BOOL _suppressedByMenu; // v1.8.0：主面板打开期间抑制显示
+    BOOL _islandLiquidStyle; // R53：液态玻璃开启=浅色玻璃岛；关闭=原始系统深色岛
     BOOL _userClosed;      // P1-3：仅在用户主动关闭（setEnabled NO）时置 YES；其余隐藏态不得 latch 成终态
     NSString *_lastClockKey;
 
@@ -142,6 +143,11 @@ static UIImage *CalenorIslandDecodeThumbnail(NSData *data, CGFloat pointSize) {
     CGFloat _contrastGateDelta;     // 最近一次实测亮度差（诊断可截图）
     NSInteger _contrastBumpSteps;   // 本次布局为达标追加的加深/提亮档数
 }
+- (BOOL)islandLiquidOn;
+- (UIColor *)islandPrimaryTextColor;
+- (UIColor *)islandSecondaryTextColor;
+- (UIColor *)islandHairlineColor;
+- (void)applyFloatingAvatarCover;
 
 + (void)load {
     // 启动恢复：注入时机早，延迟到 scene 就绪后按配置恢复一次（与 CalenorVisualFXCenter 同一时机策略）。
@@ -345,24 +351,15 @@ static UIWindow *CalenorIslandHostWindow(void) {
     }
 }
 
-// 对比度闸：填充与背景平均亮度差 <5% 时自动加深/提亮一档（最多 3 档），达标值写诊断缓存。
+// R53：旧对比度闸会在亮背景上把浅色液态玻璃岛自动压成黑色，且每次重建都 renderInContext 抓主窗
+// （又慢又抓不到 Metal 画面）。现在颜色严格跟随液态玻璃开关：开=浅玻璃，关=原始深色，不再自动改色。
 - (UIColor *)islandGateFillForBase:(UIColor *)base dark:(BOOL)dark frame:(CGRect)frame {
-    CGFloat bgLum = [self sampleBackgroundLuminanceInFrame:frame];
-    _cachedBackgroundLum = bgLum;
-    CGFloat barLum = CalenorIslandColorLuminance(base);
-    CGFloat diff = (bgLum < 0) ? 1.0 : fabs(barLum - bgLum);
-    _contrastGateDelta = diff;
+    (void)dark; (void)frame;
+    _cachedBackgroundLum = -1.0;
+    _contrastGateDelta = 1.0;
+    _contrastGatePassed = YES;
     _contrastBumpSteps = 0;
-    UIColor *out = base;
-    while (bgLum >= 0 && diff < kIslandContrastMinDiff && _contrastBumpSteps < 3) {
-        BOOL towardDark = bgLum > 0.5; // 背景偏亮 → 压深；背景偏暗 → 提亮
-        out = [self islandFillDark:towardDark alpha:towardDark ? kIslandCFillDark : kIslandBFillLight];
-        _contrastBumpSteps++;
-        barLum = CalenorIslandColorLuminance(out);
-        diff = fabs(barLum - bgLum);
-    }
-    _contrastGatePassed = (diff >= kIslandContrastMinDiff);
-    return out;
+    return base;
 }
 
 // 诊断快照：对比度闸实测值（背景亮度 / 亮度差 / 是否达标 / 追加档数 / 推荐内容底距），供取证页截图核对。
@@ -376,28 +373,45 @@ static UIWindow *CalenorIslandHostWindow(void) {
     };
 }
 
+// R53：灵动岛颜色只跟「液态玻璃」总开关走：
+//   开 → 浅色液态玻璃（不再被深色模式/对比度闸压成黑块）；
+//   关 → 原始系统状态（黑色胶囊、白字）。
+- (BOOL)islandLiquidOn {
+    CalenorTheme *t = [CalenorTheme shared];
+    return t.glassEnabled && t.liquidGlassEnabled;
+}
+- (UIColor *)islandPrimaryTextColor {
+    return _islandLiquidStyle ? CalenorTheme.labelColor : UIColor.whiteColor;
+}
+- (UIColor *)islandSecondaryTextColor {
+    return _islandLiquidStyle ? CalenorTheme.secondaryLabelColor : [UIColor colorWithWhite:1.0 alpha:0.74];
+}
+- (UIColor *)islandHairlineColor {
+    return _islandLiquidStyle ? CalenorTheme.hairlineColor : [UIColor colorWithWhite:1.0 alpha:0.16];
+}
+
 // 胶囊与主题共用玻璃开关、液态样式和质感档位。返回外层投影壳；内层内容宿主打 kCalenorIslandContentTag。
 - (UIView *)makeCapsuleWithFrame:(CGRect)frame radius:(CGFloat)radius {
     CalenorTheme *theme = [CalenorTheme shared];
-    BOOL dark = ([UIScreen mainScreen].traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    BOOL glassOn = theme.glassEnabled;
-    UIVisualEffect *themeEffect = [theme backgroundGlassEffect];
+    // R53：颜色只跟随「液态玻璃」开关，不跟随系统深色/浅色：
+    //   液态玻璃开 → 浅色玻璃岛（A/B 路径，浅填充 + 白高光）；
+    //   液态玻璃关 → 原始系统状态（C 路径：深色胶囊 + 白字 + 无玻璃高光）。
+    BOOL liquidOn = self.islandLiquidOn;
+    _islandLiquidStyle = liquidOn;
+    BOOL dark = liquidOn ? NO : YES;
+    UIVisualEffect *themeEffect = liquidOn ? [theme backgroundGlassEffect] : nil;
     BOOL giveup = (theme.glassRetryGiveupCount > 0);
 
-    // 路径判定：A 玻璃正常 / B 降级·健康失败 / C 极端兜底。
     NSInteger path;
-    if (glassOn && themeEffect != nil && !giveup) path = 0;
-    else if (glassOn || themeEffect != nil) path = 1;
+    if (liquidOn && themeEffect != nil && !giveup) path = 0;
+    else if (liquidOn) path = 1;
     else path = 2;
 
-    // 路径对应材质：A 主题材质；B 轻模糊（radius 档）；C 无材质纯实底。
     UIVisualEffect *pathEffect = nil;
     if (path == 0) {
         pathEffect = themeEffect;
     } else if (path == 1) {
-        UIBlurEffectStyle style = dark ? UIBlurEffectStyleSystemUltraThinMaterialDark
-                                       : UIBlurEffectStyleSystemUltraThinMaterialLight;
-        pathEffect = [UIBlurEffect effectWithStyle:style];
+        pathEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
     }
 
     // 外层壳：只负责投影；clipsToBounds=NO，投影不被自己裁掉（原 masksToBounds=YES 同层裁投影是第一硬原因）。
@@ -483,7 +497,7 @@ static UIWindow *CalenorIslandHostWindow(void) {
 
 - (UIView *)makeIslandHairline:(CGRect)frame on:(UIView *)host {
     UIView *v = [[UIView alloc] initWithFrame:frame];
-    v.backgroundColor = CalenorTheme.hairlineColor;
+    v.backgroundColor = [self islandHairlineColor];
     [host addSubview:v];
     return v;
 }
@@ -491,72 +505,77 @@ static UIWindow *CalenorIslandHostWindow(void) {
 // D2：按 SPEC.md 1.5 实测表建空闲行。坐标均由 island.png @2x 实测 px ÷ 2 得 pt，
 // 再按胶囊高 H 相对参考高 H0=34.5pt 等比缩放；排布：头像 | 🌐 FPS | 🔗 ms | 🕒 时钟。
 - (void)buildIdleRowInHost:(UIView *)host hostWidth:(CGFloat)hostW H:(CGFloat)H scale:(CGFloat)s {
+    (void)hostW;
     _idleRow = [[UIView alloc] initWithFrame:host.bounds];
     _idleRow.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [host addSubview:_idleRow];
 
-    CGFloat refW = 244.5 * s;             // 参考内容宽；胶囊实际宽由长度系数决定
-    CGFloat ox = MAX(0.0, (hostW - refW) / 2.0);
-    CGFloat iconSize = 10.0 * s;          // 图标直径（≈0.29H）
-    CGFloat iconY = (H - iconSize) / 2.0;
-    CGFloat numFont = 8.5 * s;           // I-2 紧凑：数字字号收一档
-    CGFloat unitFont = 6.0 * s;          // 单位字号（原 4.5 过小不可读，提到 6.0 仍紧凑）
-    CGFloat clockFont = 9.5 * s;          // 时间字号
+    // R53：空闲行改自适应横向 Stack（旧实现按 244.5pt 死坐标摆位，胶囊缩短后会溢出/空一大截）。
+    UIStackView *st = [[UIStackView alloc] init];
+    st.axis = UILayoutConstraintAxisHorizontal;
+    st.alignment = UIStackViewAlignmentCenter;
+    st.spacing = 4.0 * s;
+    st.translatesAutoresizingMaskIntoConstraints = NO;
+    [_idleRow addSubview:st];
 
-    // 🌐/速度盘图标（蓝）：iOS16 起有 gauge.medium；旧系统回退 globe，再回退 waveform。
+    CGFloat iconSize = 9.5 * s;
+    CGFloat numFont = 9.0 * s;
+    CGFloat unitFont = 6.5 * s;
+    CGFloat clockFont = 9.5 * s;
+
     NSString *fpsSym = [UIImage systemImageNamed:@"gauge.medium"] ? @"gauge.medium"
                         : ([UIImage systemImageNamed:@"globe"] ? @"globe" : @"waveform");
-    _fpsIcon = [[UIImageView alloc] initWithFrame:CGRectMake(ox + 55.5 * s, iconY, iconSize, iconSize)];
-    _fpsIcon.image = [UIImage systemImageNamed:fpsSym];
-    _fpsIcon.tintColor = [[CalenorTheme shared] accentColor]; // 接主题强调色 token，不再写死 systemBlue
+    _fpsIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:fpsSym]];
+    _fpsIcon.tintColor = [[CalenorTheme shared] accentColor];
     _fpsIcon.contentMode = UIViewContentModeScaleAspectFit;
-    [_idleRow addSubview:_fpsIcon];
+    [_fpsIcon.widthAnchor constraintEqualToConstant:iconSize].active = YES;
+    [_fpsIcon.heightAnchor constraintEqualToConstant:iconSize].active = YES;
 
-    _fpsNumber = [self makeTextLabel:CGRectMake(ox + 74.5 * s, 0, 22.0 * s, H)
-                               text:@"--" font:[UIFont systemFontOfSize:numFont weight:UIFontWeightSemibold]
-                              color:CalenorTheme.labelColor];
-    [_idleRow addSubview:_fpsNumber];
+    _fpsNumber = [self makeTextLabel:CGRectZero text:@"--" font:[UIFont systemFontOfSize:numFont weight:UIFontWeightSemibold] color:[self islandPrimaryTextColor]];
+    _fpsUnit = [self makeTextLabel:CGRectZero text:@"FPS" font:[UIFont systemFontOfSize:unitFont weight:UIFontWeightRegular] color:[self islandSecondaryTextColor]];
 
-    _fpsUnit = [self makeTextLabel:CGRectMake(ox + 93.0 * s, 0, 18.0 * s, H)
-                              text:@"FPS" font:[UIFont systemFontOfSize:unitFont weight:UIFontWeightRegular]
-                             color:CalenorTheme.secondaryLabelColor];
-    [_idleRow addSubview:_fpsUnit];
+    UIView *sep1 = [[UIView alloc] init];
+    sep1.backgroundColor = [self islandHairlineColor];
+    [sep1.widthAnchor constraintEqualToConstant:1.0].active = YES;
+    [sep1.heightAnchor constraintEqualToConstant:10.0 * s].active = YES;
+    _hairline1 = sep1;
 
-    // 竖线 1：参考 x 934..936（宽 3px）y 231..250（高 20px），很淡
-    _hairline1 = [self makeIslandHairline:CGRectMake(ox + 112.0 * s, 13.5 * s, 1.5 * s, 10.0 * s) on:_idleRow];
-
-    _latencyIcon = [[UIImageView alloc] initWithFrame:CGRectMake(ox + 119.5 * s, iconY, iconSize, iconSize)];
-    _latencyIcon.image = [UIImage systemImageNamed:@"link"];
-    _latencyIcon.tintColor = CalenorTheme.secondaryLabelColor;
+    _latencyIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"link"]];
+    _latencyIcon.tintColor = [self islandSecondaryTextColor];
     _latencyIcon.contentMode = UIViewContentModeScaleAspectFit;
-    [_idleRow addSubview:_latencyIcon];
+    [_latencyIcon.widthAnchor constraintEqualToConstant:iconSize].active = YES;
+    [_latencyIcon.heightAnchor constraintEqualToConstant:iconSize].active = YES;
 
-    _latNumber = [self makeTextLabel:CGRectMake(ox + 144.5 * s, 0, 22.0 * s, H)
-                              text:@"--" font:[UIFont systemFontOfSize:numFont weight:UIFontWeightSemibold]
-                             color:CalenorTheme.labelColor];
-    [_idleRow addSubview:_latNumber];
+    _latNumber = [self makeTextLabel:CGRectZero text:@"--" font:[UIFont systemFontOfSize:numFont weight:UIFontWeightSemibold] color:[self islandPrimaryTextColor]];
+    _latUnit = [self makeTextLabel:CGRectZero text:@"ms" font:[UIFont systemFontOfSize:unitFont weight:UIFontWeightRegular] color:[self islandSecondaryTextColor]];
 
-    _latUnit = [self makeTextLabel:CGRectMake(ox + 162.0 * s, 0, 18.0 * s, H)
-                             text:@"ms" font:[UIFont systemFontOfSize:unitFont weight:UIFontWeightRegular]
-                            color:CalenorTheme.secondaryLabelColor];
-    [_idleRow addSubview:_latUnit];
+    UIView *sep2 = [[UIView alloc] init];
+    sep2.backgroundColor = [self islandHairlineColor];
+    [sep2.widthAnchor constraintEqualToConstant:1.0].active = YES;
+    [sep2.heightAnchor constraintEqualToConstant:10.0 * s].active = YES;
+    _hairline2 = sep2;
 
-    // 竖线 2：参考 x 1068..1071（宽 3~4px）y 230..255（高 26px）
-    _hairline2 = [self makeIslandHairline:CGRectMake(ox + 179.0 * s, 13.0 * s, 1.75 * s, 13.0 * s) on:_idleRow];
-
-    _clockIcon = [[UIImageView alloc] initWithFrame:CGRectMake(ox + 186.5 * s, iconY, iconSize, iconSize)];
-    _clockIcon.image = [UIImage systemImageNamed:@"clock"];
-    _clockIcon.tintColor = CalenorTheme.secondaryLabelColor;
+    _clockIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"clock"]];
+    _clockIcon.tintColor = [self islandSecondaryTextColor];
     _clockIcon.contentMode = UIViewContentModeScaleAspectFit;
-    [_idleRow addSubview:_clockIcon];
+    [_clockIcon.widthAnchor constraintEqualToConstant:iconSize].active = YES;
+    [_clockIcon.heightAnchor constraintEqualToConstant:iconSize].active = YES;
 
-    _clockLabel = [self makeTextLabel:CGRectMake(ox + 203.0 * s, 0, 26.0 * s, H)
-                               text:@"--:--" font:[UIFont systemFontOfSize:clockFont weight:UIFontWeightSemibold]
-                              color:CalenorTheme.labelColor];
-    [_idleRow addSubview:_clockLabel];
+    _clockLabel = [self makeTextLabel:CGRectZero text:@"--:--" font:[UIFont monospacedDigitSystemFontOfSize:clockFont weight:UIFontWeightSemibold] color:[self islandPrimaryTextColor]];
+    _clockLabel.textAlignment = NSTextAlignmentCenter;
+
+    for (UIView *v in @[_fpsIcon, _fpsNumber, _fpsUnit, sep1, _latencyIcon, _latNumber, _latUnit, sep2, _clockIcon, _clockLabel]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [st addArrangedSubview:v];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [st.centerXAnchor constraintEqualToAnchor:_idleRow.centerXAnchor],
+        [st.centerYAnchor constraintEqualToAnchor:_idleRow.centerYAnchor],
+        [st.leadingAnchor constraintGreaterThanOrEqualToAnchor:_idleRow.leadingAnchor constant:6.0],
+        [st.trailingAnchor constraintLessThanOrEqualToAnchor:_idleRow.trailingAnchor constant:-6.0],
+    ]];
 }
 
-// D1：播放行在整体胶囊与分体右胶囊中同源（左圆分体只放封面，其余信息都在这一行组里）。
 - (void)buildPlayRowInHost:(UIView *)host leftPad:(CGFloat)leftPad rightPad:(CGFloat)rightPad {
     _playRow = [[UIView alloc] initWithFrame:host.bounds];
     _playRow.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -566,13 +585,13 @@ static UIWindow *CalenorIslandHostWindow(void) {
     _titleLabel = [self makeTextLabel:CGRectMake(leftPad, 5.0, rowW, 17.0)
                                 text:@"Calenor 音乐" // -37 J12/G2 D-TITLE-ZH
                                 font:[UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium]
-                               color:CalenorTheme.labelColor];
+                               color:[self islandPrimaryTextColor]];
     [_playRow addSubview:_titleLabel];
 
     _subtitleLabel = [self makeTextLabel:CGRectMake(leftPad, 22.0, rowW, 14.0)
                                   text:@""
                                   font:[UIFont monospacedSystemFontOfSize:12.0 weight:UIFontWeightRegular]
-                                 color:CalenorTheme.secondaryLabelColor];
+                                 color:[self islandSecondaryTextColor]];
     _subtitleLabel.textAlignment = NSTextAlignmentLeft; // D4：跑马灯按左对齐排版，禁止继承空闲时钟的右对齐
     [_playRow addSubview:_subtitleLabel];
 }
@@ -599,6 +618,7 @@ static UIWindow *CalenorIslandHostWindow(void) {
     container.layer.zPosition = 100;    // 高于面板内容层
     [root addSubview:container];
     _capsule = container;
+    _islandLiquidStyle = [self islandLiquidOn];
     UITapGestureRecognizer *capTap = [[UITapGestureRecognizer alloc] initWithTarget:self
                                                                               action:@selector(capsuleTapped)];
     [container addGestureRecognizer:capTap];
@@ -619,14 +639,15 @@ static UIWindow *CalenorIslandHostWindow(void) {
     NSInteger style = [[CalenorConfig shared] integerForKey:kCalenorIslandStyleKey default:0];
 
     // I-3：长度可调——信息胶囊宽度乘系数（越界钳制回默认），重建时取值一次。
+    // R53：灵动岛整体缩短（244.5→190 基准），长度系数仍可 0.70–1.35 横调；信息胶囊/整体胶囊都跟着收窄。
     CGFloat lengthFactor = [[CalenorConfig shared] floatForKey:kCalenorIslandLengthKey default:1.0];
-    lengthFactor = isfinite(lengthFactor) ? MAX(0.75, MIN(1.35, lengthFactor)) : 1.0;
-    CGFloat rowW = 244.5 * s * lengthFactor;
+    lengthFactor = isfinite(lengthFactor) ? MAX(0.70, MIN(1.35, lengthFactor)) : 1.0;
+    CGFloat rowW = 190.0 * s * lengthFactor;
 
     UIView *infoHost = nil;
     if (style == 1) {
         // 整体胶囊：左封面 + 同一信息宿主（空闲行 / 播放行切换）
-        CGFloat W = MAX(rowW + 40.0, iPad ? 300.0 : 280.0);
+        CGFloat W = MAX(rowW + 44.0, iPad ? 232.0 : 220.0);
         W = MIN(W, regionW);
         CGFloat x = regionX + MAX(0.0, (regionW - W) / 2.0);
         container.frame = CGRectMake(x, barY, W, H);
@@ -646,7 +667,7 @@ static UIWindow *CalenorIslandHostWindow(void) {
     } else {
         // D1：分离双胶囊——左圆胶囊只放封面；右长条信息胶囊与整体胶囊信息同源（空闲行/播放行）。
         CGFloat d = H, gap = 10.0;
-        CGFloat barW = MAX(rowW + 24.0, iPad ? 240.0 : 224.0);
+        CGFloat barW = MAX(rowW + 16.0, iPad ? 194.0 : 184.0);
         CGFloat totalW = d + gap + barW;
         totalW = MIN(totalW, regionW);
         CGFloat x0 = regionX + MAX(0.0, (regionW - totalW) / 2.0);
@@ -703,7 +724,8 @@ static UIWindow *CalenorIslandHostWindow(void) {
     CalenorPerfScopeEnter(CalenorPerfModuleIsland, "island.refresh");
     CalenorPerfSubsysBegin(CalenorPerfSubsysHUD); // DeepDiag：HUD 子系统预算
     CalenorPlaybackStore *st = [CalenorPlaybackStore shared];
-    BOOL playing = (st.trackId > 0 && st.title.length > 0);
+    // R53：只有真正处于 Playing 才显示音乐封面/歌名；暂停/停止/空闲都回到空闲行 + 悬浮球头像。
+    BOOL playing = (st.state == CalenorPlaybackStatePlaying && st.trackId > 0 && st.title.length > 0);
     // D5：强制空闲——即使正在播放歌词，岛也保持空闲态（时间 / 延迟 / 帧率）。
     if (playing && ![self forceIdleEnabled]) {
         _idleRow.hidden = YES;
@@ -763,7 +785,7 @@ static UIWindow *CalenorIslandHostWindow(void) {
 }
 
 - (void)loadCoverIfNeeded:(NSString *)url {
-    if (url.length == 0) { [self clearCover]; return; }
+    if (url.length == 0) { [self applyFloatingAvatarCover]; return; }
     if ([_loadedCoverURL isEqualToString:url]) return; // 已是该封面
     _coverGeneration++;
     NSUInteger gen = _coverGeneration;
@@ -781,7 +803,7 @@ static UIWindow *CalenorIslandHostWindow(void) {
                         self->_loadedCoverURL = nil;
                         self->_coverImg.image = [UIImage systemImageNamed:@"exclamationmark.triangle"];
                         self->_coverImg.backgroundColor = [UIColor colorWithWhite:0.92 alpha:0.55];
-                        self->_coverImg.tintColor = CalenorTheme.secondaryLabelColor;
+                        self->_coverImg.tintColor = [self islandSecondaryTextColor];
                         self->_coverImg.alpha = 1.0;
                         return;
                     }
@@ -800,9 +822,8 @@ static UIWindow *CalenorIslandHostWindow(void) {
     [_coverTask cancel];
     _coverTask = nil;
     _coverGeneration++;
-    _coverImg.image = nil;
     _loadedCoverURL = nil;
-    _coverImg.alpha = 0.0;
+    [self applyFloatingAvatarCover]; // R53：清封面时回到悬浮球头像，不再露默认音符占位
 }
 
 #pragma mark - 时钟（1s；本机时区，HH:mm 24 小时制）
@@ -812,15 +833,19 @@ static UIWindow *CalenorIslandHostWindow(void) {
     _idleRow.hidden = NO;
     _playRow.hidden = YES;
     [_subtitleLabel.layer removeAnimationForKey:@"yx_island_marquee"];
-    UIImage *avatar = CalenorSharedAvatarImage();
-    if (avatar != nil && _coverImg != nil) {
-        if (_coverImg.image != avatar) {
-            _coverImg.image = avatar;
-            _loadedCoverURL = nil; // 头像不占封面缓存标记，下次播放照常加载真实封面
-        }
-        _coverImg.alpha = 1.0;
-    }
+    [self applyFloatingAvatarCover];
     [self tickClock]; // FPS 文本 + 当前时间（HH:mm）在此刷新，随秒更新
+}
+
+// R53：未播放/无封面时左侧固定用悬浮球头像（与灵动岛外悬浮窗同一张图）。
+- (void)applyFloatingAvatarCover {
+    UIImage *avatar = CalenorSharedAvatarImage();
+    if (avatar == nil || _coverImg == nil) return;
+    if (_coverImg.image != avatar) {
+        _coverImg.image = avatar;
+        _loadedCoverURL = nil; // 头像不占封面缓存标记，下次播放照常加载真实封面
+    }
+    _coverImg.alpha = 1.0;
 }
 
 - (void)startClock {

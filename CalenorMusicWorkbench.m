@@ -456,7 +456,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R52·REVIEW";
+        fpLabel.text = @"R53·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -3779,14 +3779,8 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
             [sv addSubview:row];
             y += 66;
         }
-        y += 6;
-        UILabel *cr = [[UILabel alloc] initWithFrame:CGRectMake(20, y, W - 40, 44)];
-        cr.numberOfLines = 2;
-        cr.font = [UIFont systemFontOfSize:10.5];
-        cr.textColor = CalenorTheme.secondaryLabelColor;
-        cr.text = @"音乐内容来源于网易云音乐，相关版权归网易云音乐所有。\n本插件仅供个人学习测试：不分发、不绕过付费、无版权曲目如实提示。";
-        [sv addSubview:cr];
-        y += 56;
+        // R53：删除底部“版权/仅供学习”注释小字（用户明确要求，AI 味太重）；页面到分类行/底部留白即止。
+        y += 18;
         sv.contentSize = CGSizeMake(W, y);
     }
     // R44：返回键必须在所有内容（尤其右侧滚动区）添加完之后再置顶；

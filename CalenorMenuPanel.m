@@ -308,8 +308,8 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
     [CATransaction commit];
     // R52：只模糊“面板以外”的留白区域；面板内部挖空，面板本体改静态材质（不再实时模糊，
     // 也不再把面板后面的画面糊掉）——既符合观感，又省掉整屏实时模糊/原生玻璃的双重 GPU 开销。
-    [self updateBackdropBlurMask];
-    [self applyBackdropStaticPanel];
+    [p updateBackdropBlurMask];
+    [p applyBackdropStaticPanel];
 
     // [P8] 淡入只用一次 0.2s CABasicAnimation，播完就是最终态（presentation 之外 layer.opacity 已是 1）
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
