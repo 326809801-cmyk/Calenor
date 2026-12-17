@@ -988,7 +988,7 @@ static char kCalenorAssistSectionKwKey;
     [self assistTagSection:sv keywords:@"轮廓 选中 方块 线框 颜色 边框 HEX"];
     UIView *g5 = [self cardIn:sv y:&y width:w height:r10Beauty ? 204.0 : 196.0];
     g5.tag = 0x7101;
-    [self switchRowIn:g5 y:8 title:@"启用选中轮廓" subtitle:@"默认关闭 · 克隆就绪且有选中绘制后显示已适配"
+    [self switchRowIn:g5 y:8 title:@"启用选中轮廓" subtitle:nil
                    on:[cfg boolForKey:@"outline_enabled" default:NO]
                action:@selector(outlineEnabledToggled:)];
 

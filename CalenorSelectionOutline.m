@@ -1,16 +1,14 @@
-// CalenorSelectionOutline.m — R32 路线B：WireframeQueue vtable 函数级 hook（换色 + 加粗）。
+// CalenorSelectionOutline.m — R86 方块选中轮廓（真实 HitResult 驱动 + 12 边自绘）。
 //
 // 架构口径（覆盖 R20–R30 的 GLES program 克隆旁路）：
 //   - 不再 hook glShaderSource/glLinkProgram/glUseProgram/glDraw*，不克隆 shader/program，
 //     不另画一套 GLES 线框；保留原版白色半透明高亮的原始几何与渲染路径（O-4）。
-//   - 原版选中高亮渲染链 = SelectionOverlayObject（MFC 帧对象，见 dragon::frameobject::Frame<…>
-//     模板清单）+ WireframeQueue（批量线框/选中盒渲染队列）。RTTI 扫描中 SelectionOverlayObject
-//     仅以模板类型出现、无独立虚表；可定位的具体 C++ 虚表为 WireframeQueue。
-//   - 函数级 hook：替换 WireframeQueue 虚表候选渲染槽位；只写 __DATA_CONST 的槽（vm_protect
-//     COW），不改 __TEXT；thunk 尾调原函数，热路径零多余循环。
-//
-// 红线：不写实体字段、不写游戏共享内存、不绕反作弊；任一步校验不过就跳过该槽，最坏 = 不生效，
-// 绝不闪退。
+//   - R86 主路线：只读 Level+0x4B8 → HitResult*（_pick 的真实输出，见下方静态链注释），
+//     仅当 type=0（方块命中）时在该方块位置画 AABB 12 边；空气/实体/读取失败不出框。
+//     R84 的 ClientInstance+0xB30 是镜像类上的同名槽偏移误配，不是 _pick 的目标，已废弃。
+//   - 旁路（诊断保留）：WireframeQueue vtable 槽函数级 hook（R47 已证明与方块选中无关）。
+//   - 红线：不写实体字段、不写游戏共享内存、不绕反作弊；任一步校验不过就跳过该槽，
+//     最坏 = 不生效，绝不闪退。
 //
 // 静态地址来源：04_逆向证据/大体积原始dump/08_rtti_scan.json（probe08 RTTI 全量扫描，
 // chained fixup 已解链；记录值为未加 slide 的静态 VA）。
@@ -74,10 +72,12 @@ static NSArray<NSString *> *CalenorOutlinePresetHexes(void) {
 #define kOutlineMinWidthPx 1
 #define kOutlineMaxWidthPx 12
 
-// 可达距离钳制（格；1 格 = 1 世界单位）；DDA 步进硬上限，保证热路径有界。
+// 可达距离钳制（格；1 格 = 1 世界单位）。R86 起只作配置兼容/诊断保留，
+// 目标方块一律来自游戏真实 HitResult，不再沿准星做空气 DDA。
 #define kOutlineReachMin   1
 #define kOutlineReachMax   16
-#define kOutlineMaxSteps   96
+// 真实 HitResult 合法性上界：正常选中距离 < 10 格，这里仅用于挡坏指针/旧数据。
+#define kOutlineHitMaxDist 64.0f
 
 static BOOL CalenorOutlineParseHex(NSString *hex, CGFloat *r, CGFloat *g, CGFloat *b) {
     NSString *s = [hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -139,17 +139,27 @@ static void OutlineOverlayStop(void);
 static BOOL sOverlayActive = NO;
 static NSString *sCameraStatusText = @"unknown";
 // 目标方块诊断：热路径只写纯 C 坐标/状态码；字符串在 Snapshot 按需拼装，避免每帧堆分配。
-static volatile int sTargetBlockKind = 0; // 0=none 1=block 2=dda_failed
+static volatile int sTargetBlockKind = 0; // 0=none 1=block 2=hit_read_failed
 static volatile int sTargetBlockX = 0, sTargetBlockY = 0, sTargetBlockZ = 0;
 static NSString *sTargetBlockText = @"none";
-// 调试固定世界坐标 "x,y,z"（真机验证投影/配色/线宽链路；非 DDA 命中）。
+// R86 真实选中诊断（只读）：Level+0x4B8 → HitResult 指针/类型/面/距离/原因码/原始字节。
+// 原因码：0=未判定 1=ok 2=world_null 3=ptr_read_fail 4=ptr_bad 5=body_read_fail
+//         6=not_block 7=bad_face 8=bad_pos 9=too_far 10=bad_hitvec 11=hitvec_outside
+static volatile int sHitWhy = 0;
+static volatile uint64_t sHitPtr = 0;
+static volatile int sHitReadOK = 0;
+static volatile int sHitType = -1;
+static volatile int sHitFace = -1;
+static volatile float sHitDist = -1.0f;
+static uint8_t sHitRaw[0x38];
+static volatile int sHitRawValid = 0;
+// 调试固定世界坐标 "x,y,z"（真机验证投影/配色/线宽链路；非游戏命中）。
 static BOOL sDebugPosValid = NO;
 static simd_float3 sDebugCenter = {0, 0, 0};
 static NSString *sCfgDebugPos = @"";
 
-// DDA 射线求交：可达格数（世界单位=格）与最近一次步进次数（诊断快照）。
+// 可达格数（配置兼容/诊断快照；不再驱动 DDA）。
 static int sReachBlocks = 5;
-static volatile int sDdaSteps = 0;
 
 // 全链路自诊断浮层（outline_diag_overlay，默认关）：纯 C 帧态，热路径零分配，Snapshot 回读。
 static BOOL sDiagOverlay = NO;
@@ -164,7 +174,6 @@ static volatile float diagCornerMinX = 0, diagCornerMinY = 0;
 static volatile float diagCornerMaxX = 0, diagCornerMaxY = 0;
 static volatile long long diagFrameCount = 0;
 static volatile int     diagDrawCalls = 0;
-static volatile int    diagHitSolid = 0;     // 占用谓词当前恒 NO（块源偏移未映射）
 
 // 槽位补丁状态（thunk 命中/守卫计数由 asm 写入 gCalenorOutlineHits / GuardTrips，见下）
 static volatile int       sHookReady = 0;
@@ -402,13 +411,13 @@ static void OutlineInstallLocked(void) {
     }
 
     sInstallTries++;
-    // R63：恢复 R46/R42 的 8B 自绘轮廓（准星 DDA + 真实 AABB 12 边投影；颜色/线宽 1–12px 可调）。
-    // 停用 R32 的 WireframeQueue vtable hook：R47 已证明它是 IStructureWireframeQueue（结构方块线框），
-    // 与方块选中无关，且写入无关 vtable 槽只会增加崩溃面；覆盖层不依赖该 hook，独立运行。
+    // R86：自绘轮廓改读游戏真实选中 HitResult（Level+0x4B8 → 主 HitResult），
+    // 仅在实际选中方块时按该方块画 AABB 12 边；不再用准星空气 DDA 终点格冒充选中。
+    // 停用 R32 的 WireframeQueue vtable hook（R47 已证明它是结构方块线框，与方块选中无关）。
     sHookReady = 0;
-    sActiveRoute = @"self_overlay";
-    sFailReason = @"已适配（8B 自绘轮廓；已停用误判的 WireframeQueue vtable hook）";
-    sDescriptor = @"self_overlay:dda_aabb12";
+    sActiveRoute = @"self_overlay_real_hit";
+    sFailReason = @"已适配（真实 HitResult：Level+0x4B8 → 方块 AABB 12 边；空气 DDA 已停用）";
+    sDescriptor = @"self_overlay:hitresult_aabb12";
     // 注意：Install 可能在 constructor 加载线程（非主线程）执行，此处不触碰 UIKit/渲染；
     // 覆盖层启停一律走 OutlineOverlayStart/Stop，由其收敛到主线程（见下方）。
 }
@@ -438,7 +447,7 @@ static void OutlineRefreshConfigLocked(void) {
     if (reach > kOutlineReachMax) reach = kOutlineReachMax;
     sReachBlocks = (int)roundf(reach);
 
-    // 调试固定世界坐标（可选手动覆盖；缺省为空，走 DDA 自算射线求交）。
+    // 调试固定世界坐标（可选手动覆盖；缺省为空，走真实 HitResult）。
     NSString *dbgPos = [cfg objectForKey:@"outline_debug_world_pos" default:nil];
     sCfgDebugPos = [dbgPos isKindOfClass:[NSString class]] ? dbgPos : @"";
     sDebugPosValid = OutlineParseWorldPos(dbgPos, &sDebugCenter);
@@ -578,66 +587,70 @@ static NSString *OutlineCameraStatusText(CalenorGameCameraStatus st) {
     return @"unknown";
 }
 
-// 块源占用谓词：level 内方块类型/区块偏移尚未映射；当前恒 NO（DDA 走到 reach 终端格）。
-// 映射后在此读对应区块方块类型，实心返回 YES，DDA 在首个实心格停止（首个命中方块）。
-static BOOL OutlineBlockIsSolid(int bx, int by, int bz) {
-    (void)bx; (void)by; (void)bz;
-    return NO;
-}
-
 // 准星方向：相机本地 -Z（cameraToWorld.columns[2] 为本地 +Z 背向，取反即前向）。
 static simd_float3 OutlineCameraForward(CalenorWLCamera camera) {
     return simd_normalize(-camera.cameraToWorld.columns[2].xyz);
 }
 
-// Amanatides–Woo 体素网格 DDA：从眼位沿前向步进方块网格，返回终点格坐标与步进次数。
-// 每轴仅一次 tMax/tDelta 比较；步进 ≤ kOutlineMaxSteps，无世界对象遍历、无动态分配。
-static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach,
-                       int *outX, int *outY, int *outZ, int *outSteps) {
-    if (!isfinite(eye.x) || !isfinite(eye.y) || !isfinite(eye.z) ||
-        !isfinite(reach) || reach <= 0) return NO;
-    simd_float3 d = simd_normalize(dir);
-    if (!isfinite(d.x) || !isfinite(d.y) || !isfinite(d.z)) return NO;
-    float dLen2 = d.x * d.x + d.y * d.y + d.z * d.z;
-    if (!isfinite(dLen2) || dLen2 < 1e-8f) return NO; // 零向量/退化方向（点积，免 sqrt）。
+// R86：读取游戏真实选中结果（只读）。静态链：
+//   InGamePlayScreen::_pick (0x1010B5418) 通过 [client vtable+0x5A0] 取 Level，
+//   再调用 Level vtable+0xDF0 / +0xDF8：
+//     MultiPlayerLevel/Level vtable+0xDF0 → 0x10742D060: ldr x0,[x0,#0x4B8]; ret
+//     MultiPlayerLevel/Level vtable+0xDF8 → 0x10742D068: ldr x0,[x0,#0x4B8]; add x0,#0x88; ret
+//   _pick 把主 HitResult 复制到 *(Level+0x4B8)，次结果复制到 *(Level+0x4B8)+0x88。
+//   主 HitResult 偏移（block ctor 0x1082270E8 复核）：+0x18 type(0=block) / +0x1C face /
+//   +0x20 BlockPos(3×int32) / +0x2C 命中点 Vec3。R84 误读 ClientInstance+0xB30，故永远对不上。
+// 返回原因码（1=成功）；只读 2 次 vm_read_overwrite，无分配、无循环。
+static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
+                                   int *outX, int *outY, int *outZ) {
+    sHitPtr = 0; sHitReadOK = 0; sHitType = -1; sHitFace = -1;
+    sHitDist = -1.0f; sHitRawValid = 0;
+    if (world < 0x1000ULL) return 2;
 
-    int x = (int)floorf(eye.x), y = (int)floorf(eye.y), z = (int)floorf(eye.z);
-    int stepX = d.x > 0 ? 1 : -1, stepY = d.y > 0 ? 1 : -1, stepZ = d.z > 0 ? 1 : -1;
+    uint64_t hrp = 0;
+    if (!OutlineSafeReadMem((uint64_t)world + 0x4B8ULL, &hrp, sizeof(hrp))) return 3;
+    sHitPtr = hrp;
+    if (hrp < 0x1000ULL || (hrp & 7ULL) != 0) return 4;
 
-    const float kInf = 1e30f;
-    float ax = fabsf(d.x), ay = fabsf(d.y), az = fabsf(d.z); // 绝对值外提，避免每轴重复 fabsf。
-    float tDeltaX = ax > 1e-8f ? 1.0f / ax : kInf;
-    float tDeltaY = ay > 1e-8f ? 1.0f / ay : kInf;
-    float tDeltaZ = az > 1e-8f ? 1.0f / az : kInf;
-    float tMaxX = ax > 1e-8f
-                  ? (stepX > 0 ? ((float)(x + 1) - eye.x) / d.x : (eye.x - (float)x) / (-d.x))
-                  : kInf;
-    float tMaxY = ay > 1e-8f
-                  ? (stepY > 0 ? ((float)(y + 1) - eye.y) / d.y : (eye.y - (float)y) / (-d.y))
-                  : kInf;
-    float tMaxZ = az > 1e-8f
-                  ? (stepZ > 0 ? ((float)(z + 1) - eye.z) / d.z : (eye.z - (float)z) / (-d.z))
-                  : kInf;
-    if (!isfinite(tMaxX)) tMaxX = kInf;
-    if (!isfinite(tMaxY)) tMaxY = kInf;
-    if (!isfinite(tMaxZ)) tMaxZ = kInf;
+    uint8_t hrb[0x38];
+    memset(hrb, 0, sizeof(hrb));
+    if (!OutlineSafeReadMem(hrp, hrb, sizeof(hrb))) return 5;
+    sHitReadOK = 1;
+    memcpy(sHitRaw, hrb, sizeof(hrb));
+    sHitRawValid = 1;
 
-    int steps = 0;
-    float t = 0.0f;
-    while (steps < kOutlineMaxSteps && t < reach) {
-        if (OutlineBlockIsSolid(x, y, z)) break;
-        if (tMaxX < tMaxY && tMaxX < tMaxZ) {
-            x += stepX; t = tMaxX; tMaxX += tDeltaX;
-        } else if (tMaxY < tMaxZ) {
-            y += stepY; t = tMaxY; tMaxY += tDeltaY;
-        } else {
-            z += stepZ; t = tMaxZ; tMaxZ += tDeltaZ;
-        }
-        if (!isfinite(tMaxX) || !isfinite(tMaxY) || !isfinite(tMaxZ) || !isfinite(t)) break;
-        steps++;
-    }
-    *outX = x; *outY = y; *outZ = z; *outSteps = steps;
-    return YES;
+    int32_t type = 0, bx = 0, by = 0, bz = 0;
+    memcpy(&type, hrb + 0x18, 4);
+    uint8_t face = hrb[0x1C];
+    memcpy(&bx, hrb + 0x20, 4);
+    memcpy(&by, hrb + 0x24, 4);
+    memcpy(&bz, hrb + 0x28, 4);
+    float hx = 0, hy = 0, hz = 0;
+    memcpy(&hx, hrb + 0x2C, 4);
+    memcpy(&hy, hrb + 0x30, 4);
+    memcpy(&hz, hrb + 0x34, 4);
+    sHitType = type;
+    sHitFace = (int)face;
+
+    float dx = ((float)bx + 0.5f) - eye.x;
+    float dy = ((float)by + 0.5f) - eye.y;
+    float dz = ((float)bz + 0.5f) - eye.z;
+    float dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (isfinite(dist)) sHitDist = dist;
+
+    if (type != 0) return 6;
+    if (face > 5) return 7;
+    if (!isfinite(dist) || fabsf((float)bx) >= 3.0e7f || fabsf((float)by) >= 3.0e7f ||
+        fabsf((float)bz) >= 3.0e7f) return 8;
+    if (dist < 0.0f || dist > kOutlineHitMaxDist) return 9;
+    if (!isfinite(hx) || !isfinite(hy) || !isfinite(hz)) return 10;
+    // 命中点应落在目标方块附近；放宽到 ±3 格挡坏指针/错位，不拦正常命中。
+    if (hx < (float)bx - 3.0f || hx > (float)bx + 4.0f ||
+        hy < (float)by - 3.0f || hy > (float)by + 4.0f ||
+        hz < (float)bz - 3.0f || hz > (float)bz + 4.0f) return 11;
+
+    *outX = bx; *outY = by; *outZ = bz;
+    return 1;
 }
 
 @interface OutlineOverlayController : NSObject
@@ -794,7 +807,9 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
         diagProjSX = camera.projection.columns[0].x;
         diagProjSY = camera.projection.columns[1].y;
 
-        // 目标方块解析：主路径为准星射线 DDA 自算；调试固定坐标仅作手动覆盖。热路径只写纯 C 坐标。
+        // 目标方块解析：R86 只认游戏真实 HitResult（Level+0x4B8 → 主 HitResult），
+        // 指向方块才画；指向空气/实体/未读到 → 一律不出框（彻底停用空气 DDA 终点框）。
+        // 调试固定坐标仍作手动覆盖（outline_debug_world_pos，默认空）。
         if (sDebugPosValid) {
             int bx = (int)roundf(sDebugCenter.x);
             int by = (int)roundf(sDebugCenter.y);
@@ -804,63 +819,25 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
             hasTarget = YES;
             sTargetBlockKind = 1;
             sTargetBlockX = bx; sTargetBlockY = by; sTargetBlockZ = bz;
+            sHitWhy = 1;
         } else {
-            // R84：优先读游戏真实选中结果（ClientInstance+0xB30 → HitResult）：
-            //   HitResult+0x18 type(0=block,1=entity,3=none)、+0x1C face、+0x20 BlockPos(3×int32)。
-            // 指向方块 → 轮廓画在真正选中的方块上；指向空气/实体 → 不出框（不再在空气里画 DDA 终点框）。
-            // 若整条读取链不可用 → 才回退旧 DDA，保证不彻底丢功能。
-            BOOL hrRead = NO, hrBlock = NO;
             int hbx = 0, hby = 0, hbz = 0;
-            if (client != 0) {
-                uint64_t hrp = 0;
-                if (OutlineSafeReadMem((uint64_t)client + 0xB30ULL, &hrp, sizeof(hrp)) &&
-                    hrp > 0x1000ULL && (hrp & 7ULL) == 0) {
-                    uint8_t hrb[0x2C];
-                    memset(hrb, 0, sizeof(hrb));
-                    if (OutlineSafeReadMem(hrp, hrb, sizeof(hrb))) {
-                        hrRead = YES;
-                        int32_t type = 0, bx = 0, by = 0, bz = 0;
-                        memcpy(&type, hrb + 0x18, 4);
-                        uint8_t face = hrb[0x1C];
-                        memcpy(&bx, hrb + 0x20, 4);
-                        memcpy(&by, hrb + 0x24, 4);
-                        memcpy(&bz, hrb + 0x28, 4);
-                        float dx = ((float)bx + 0.5f) - eye.x;
-                        float dy = ((float)by + 0.5f) - eye.y;
-                        float dz = ((float)bz + 0.5f) - eye.z;
-                        float dist = sqrtf(dx * dx + dy * dy + dz * dz);
-                        BOOL finiteOk = isfinite(dist) && fabsf((float)bx) < 3.0e7f && fabsf((float)by) < 3.0e7f && fabsf((float)bz) < 3.0e7f;
-                        if (type == 0 && face <= 5 && finiteOk && dist <= (float)sReachBlocks + 2.5f) {
-                            hrBlock = YES;
-                            hbx = bx; hby = by; hbz = bz;
-                        }
-                    }
-                }
-            }
-            if (hrBlock) {
+            int hitRes = OutlineReadLiveBlockHit(world, eye, &hbx, &hby, &hbz);
+            sHitWhy = hitRes;
+            if (hitRes == 1) {
                 min = simd_make_float3((float)hbx, (float)hby, (float)hbz);
                 max = min + simd_make_float3(1.0f, 1.0f, 1.0f);
                 hasTarget = YES;
                 sTargetBlockKind = 1;
                 sTargetBlockX = hbx; sTargetBlockY = hby; sTargetBlockZ = hbz;
-                sDdaSteps = 0;
-            } else if (!hrRead) {
-                int bx = 0, by = 0, bz = 0, steps = 0;
-                if (OutlineDDA(eye, fwd, (float)sReachBlocks, &bx, &by, &bz, &steps)) {
-                    sDdaSteps = steps;
-                    min = simd_make_float3((float)bx, (float)by, (float)bz);
-                    max = min + simd_make_float3(1.0f, 1.0f, 1.0f);
-                    hasTarget = YES;
-                    sTargetBlockKind = 1;
-                    sTargetBlockX = bx; sTargetBlockY = by; sTargetBlockZ = bz;
-                } else {
-                    sTargetBlockKind = 2;
-                    sDdaSteps = 0;
-                }
-            } else {
-                // HitResult 可读但不是方块命中（空气/实体/超距）→ 不画空气框
+            } else if (hitRes == 6) {
+                // 真实 HitResult 可读，但不是方块命中（空气/实体）→ 本就不该出框。
                 sTargetBlockKind = 0;
-                sDdaSteps = 0;
+                sTargetBlockX = 0; sTargetBlockY = 0; sTargetBlockZ = 0;
+            } else {
+                // 链断了/指针无效/字段异常 → 标读失败；不拿空气 DDA 冒充选中框。
+                sTargetBlockKind = 2;
+                sTargetBlockX = 0; sTargetBlockY = 0; sTargetBlockZ = 0;
             }
         }
 
@@ -922,18 +899,19 @@ static BOOL OutlineDDA(const simd_float3 eye, const simd_float3 dir, float reach
     snprintf(buf, sizeof(buf),
              "link=%d attach=%d frame=%lld draws=%d\n"
              "cam=%s valid=%d projSX=%.2f projSY=%.2f\n"
-             "eye=%.1f,%.1f,%.1f\n"
-             "fwd=%.2f,%.2f,%.2f\n"
-             "dda=%d solid=%d target=%d,%d,%d\n"
+             "eye=%.1f,%.1f,%.1f fwd=%.2f,%.2f,%.2f\n"
+             "hit why=%d read=%d type=%d face=%d dist=%.1f\n"
+             "target=%d,%d,%d ptr=0x%llX\n"
              "corners X[%.0f,%.0f] Y[%.0f,%.0f]",
              diagLinkAlive, diagAttachOk, diagFrameCount, diagDrawCalls,
              [sCameraStatusText UTF8String], diagCamValid, diagProjSX, diagProjSY,
              diagEye[0], diagEye[1], diagEye[2],
              diagFwd[0], diagFwd[1], diagFwd[2],
-             sDdaSteps, diagHitSolid, sTargetBlockX, sTargetBlockY, sTargetBlockZ,
+             sHitWhy, sHitReadOK, sHitType, sHitFace, sHitDist,
+             sTargetBlockX, sTargetBlockY, sTargetBlockZ, (unsigned long long)sHitPtr,
              diagCornerMinX, diagCornerMaxX, diagCornerMinY, diagCornerMaxY);
     self.diagText.string = [NSString stringWithUTF8String:buf];
-    self.diagText.frame = CGRectMake(8.0, 8.0, viewport.width - 16.0, 116.0);
+    self.diagText.frame = CGRectMake(8.0, 8.0, viewport.width - 16.0, 132.0);
     self.diagText.hidden = NO;
 }
 
@@ -968,12 +946,12 @@ static void OutlineOverlayStop(void) {
 NSDictionary *CalenorSelectionOutlineSnapshot(void) {
     CalenorSelectionOutlineInstall();
     @synchronized(sLock) {
-        // 目标方块字符串按需拼装（热路径不分配）：1=block "x,y,z"，2=dda_failed，0=none。
+        // 目标方块字符串按需拼装（热路径不分配）：1=block "x,y,z"，2=hit_read_failed，0=none。
         if (sTargetBlockKind == 1) {
             sTargetBlockText = [NSString stringWithFormat:@"%d,%d,%d",
                                 sTargetBlockX, sTargetBlockY, sTargetBlockZ];
         } else if (sTargetBlockKind == 2) {
-            sTargetBlockText = @"dda_failed";
+            sTargetBlockText = @"hit_read_failed";
         } else {
             sTargetBlockText = @"none";
         }
@@ -989,12 +967,21 @@ NSDictionary *CalenorSelectionOutlineSnapshot(void) {
             // 标准方块选中描边框（颜色 + 粗细可调；直接绑定配置项）
             @"outline_style": @"selection_box",
             @"outline_color_hex": sCfgHex,
-            // 8B 自绘覆盖层状态
-            @"outline_route": sOverlayActive ? @"self_overlay" : @"vtable_bypass",
+            // 自绘覆盖层状态
+            @"outline_route": sOverlayActive ? @"self_overlay_real_hit" : @"vtable_bypass",
             @"outline_overlay_active": @(sOverlayActive ? 1 : 0),
             @"outline_camera_status": sCameraStatusText,
             @"outline_target_block": sTargetBlockText ?: @"none",
-            @"outline_dda_steps": @(sDdaSteps),
+            @"outline_target_source": sDebugPosValid ? @"debug_pos" : @"level+0x4B8",
+            // R86 真实选中 HitResult 只读诊断（Level+0x4B8 → HitResult*）
+            @"outline_hit_why": @(sHitWhy),
+            @"outline_hit_read_ok": @(sHitReadOK),
+            @"outline_hit_type": @(sHitType),
+            @"outline_hit_face": @(sHitFace),
+            @"outline_hit_ptr": [NSString stringWithFormat:@"0x%llX", (unsigned long long)sHitPtr],
+            @"outline_hit_dist": [NSString stringWithFormat:@"%.2f", sHitDist],
+            @"outline_hit_hex": sHitRawValid ? OutlineHexDump(sHitRaw, sizeof(sHitRaw)) : @"none",
+            @"outline_dda_steps": @(0),
             @"outline_reach": @(sReachBlocks),
             // 全链路自诊断（只读回读；与 diag 浮层同源）
             @"outline_diag_link_alive": @(diagLinkAlive),
@@ -1002,8 +989,8 @@ NSDictionary *CalenorSelectionOutlineSnapshot(void) {
             @"outline_diag_cam_valid": @(diagCamValid),
             @"outline_diag_frame": @(diagFrameCount),
             @"outline_diag_draws": @(diagDrawCalls),
-            @"outline_diag_dda": @(sDdaSteps),
-            @"outline_diag_solid": @(diagHitSolid),
+            @"outline_diag_dda": @(0),
+            @"outline_diag_solid": @(0),
             @"outline_diag_corner_x": [NSString stringWithFormat:@"%.0f..%.0f", diagCornerMinX, diagCornerMaxX],
             @"outline_diag_corner_y": [NSString stringWithFormat:@"%.0f..%.0f", diagCornerMinY, diagCornerMaxY],
             @"outline_debug_world_pos": sCfgDebugPos ?: @"",
