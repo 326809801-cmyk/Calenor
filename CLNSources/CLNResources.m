@@ -38,10 +38,19 @@ NSURL *CLNResourceURL(NSString *name, NSString *extension) {
     // bundle 没有 Info.plist 时 NSBundle 可能认不出来，直接按路径拼一次
     NSString *fileName = extension.length ? [name stringByAppendingPathExtension:extension] : name;
     const char *dylibPath = CLNDylibPath();
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
     if (dylibPath) {
         NSString *dir = [[NSString stringWithUTF8String:dylibPath] stringByDeletingLastPathComponent];
-        NSString *direct = [dir stringByAppendingPathComponent:
-                            [@"CalenorLaunch.bundle" stringByAppendingPathComponent:fileName]];
+        [dirs addObject:[dir stringByAppendingPathComponent:@"CalenorLaunch.bundle"]];
+        // R58：随 deb 安装的高清启动视频（原始 MP4 字节，安装目录直读，不占 dylib、不拷贝解压）
+        [dirs addObject:[dir stringByAppendingPathComponent:@"CalenorLaunchVideos"]];
+    }
+    [dirs addObject:@"/Library/MobileSubstrate/DynamicLibraries/CalenorLaunch.bundle"];
+    [dirs addObject:@"/Library/MobileSubstrate/DynamicLibraries/CalenorLaunchVideos"];
+    [dirs addObject:@"/var/jb/Library/MobileSubstrate/DynamicLibraries/CalenorLaunch.bundle"];
+    [dirs addObject:@"/var/jb/Library/MobileSubstrate/DynamicLibraries/CalenorLaunchVideos"];
+    for (NSString *dir in dirs) {
+        NSString *direct = [dir stringByAppendingPathComponent:fileName];
         if ([NSFileManager.defaultManager fileExistsAtPath:direct]) {
             return [NSURL fileURLWithPath:direct];
         }

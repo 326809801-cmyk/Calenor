@@ -49,6 +49,9 @@ after-stage::
 	$(ECHO_NOTHING)cp Calenor_resources/CalenorFonts/*.ttf "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/CalenorFonts/"$(ECHO_END)
 	$(ECHO_NOTHING)mkdir -p "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/CalenorDangoLang"$(ECHO_END)
 	$(ECHO_NOTHING)cp Calenor_resources/DangoLang/zh_cn.tsv "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/CalenorDangoLang/"$(ECHO_END)
+# R58：随 deb 安装 3 段高清启动视频（原始 MP4 字节直拷，不转码、不压缩；dylib 不膨胀）
+	$(ECHO_NOTHING)mkdir -p "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/CalenorLaunchVideos"$(ECHO_END)
+	$(ECHO_NOTHING)cp Calenor_resources/LaunchVideos/*.mp4 "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/CalenorLaunchVideos/"$(ECHO_END)
 
 # r6：云盘挂载 umask 全 0777——dm.pl 拒收 DEBIAN 目录 777 权限，打包前统一修正
 before-package::

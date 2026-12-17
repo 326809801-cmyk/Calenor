@@ -73,12 +73,21 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 - (void)mediaSettingsTapped;
 - (void)startCustomAudioIfNeeded;
 - (void)stopCustomAudio;
+- (void)showMediaPanel;
+- (void)closeMediaPanel;
+- (void)refreshMediaStatus;
+- (void)pickVideo:(UIButton *)sender;
+- (void)pickAudio:(UIButton *)sender;
+- (void)pickBuiltinVideo:(UIButton *)sender;
+- (void)resetMedia:(UIButton *)sender;
+- (void)presentMediaPickerAudio:(BOOL)audio;
 @end
 
 static NSString *const kCLNMediaVideoPathKey = @"calenor_launch_custom_video";
 static NSString *const kCLNMediaAudioPathKey = @"calenor_launch_custom_audio";
 static NSString *const kCLNMediaVideoNameKey = @"calenor_launch_custom_video_name";
 static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_name";
+static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice"; // 1..3=内置高清视频; 0=旧默认
 
 @implementation CLNLaunchController {
     CLNConfig *_cfg;
@@ -152,6 +161,7 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     AVAudioPlayer *_customAudioPlayer;
     NSString *_customVideoPath;
     NSString *_customAudioPath;
+    NSArray<UIButton *> *_mediaBuiltinButtons;
     BOOL _pickingAudio;
     CALayer *_assemblyMask;               // 阶段 1 字标组装：上推露出 mask
     UIView *_dustHost;                    // R40：加载段漂浮微光粒子容器
@@ -612,6 +622,17 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     _customVideoPath = videoOK ? customVideo : nil;
     _customAudioPath = audioOK ? customAudio : nil;
     _videoView.muted = audioOK ? YES : _cfg.videoIsMuted;
+    // R58：默认启用第 1 段新高清视频（4:3 2892×2160@60，原画质直读、不转码不压缩）；1..3 可切，0=旧默认。
+    NSInteger videoChoice = 1;
+    id storedChoice = [ud objectForKey:kCLNMediaVideoChoiceKey];
+    if (storedChoice != nil) videoChoice = [storedChoice integerValue];
+    if (videoChoice < 0 || videoChoice > 3) videoChoice = 1;
+    NSURL *builtinURL = nil;
+    if (videoChoice >= 1 && videoChoice <= 3) {
+        builtinURL = CLNVideoFileURL([NSString stringWithFormat:@"launch_%02ld", (long)videoChoice], @"mp4");
+    }
+    BOOL useBuiltin = (!videoOK && builtinURL != nil);
+    BOOL useCustomStart = (videoOK || useBuiltin);
     // 资源解析可能要往沙箱缓存写几十兆视频，绝不能放在主线程，
     // 否则启动页第一秒就被这个同步 IO 卡住。
     NSString *resource = _cfg.videoResource;
@@ -619,8 +640,10 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     NSTimeInterval startAt = _cfg.videoStartTime;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSURL *url = videoOK ? [NSURL fileURLWithPath:customVideo] : CLNVideoFileURL(resource, extension);
-        NSString *error = videoOK ? nil : CLNLastResourceError();
+        NSURL *url = videoOK ? [NSURL fileURLWithPath:customVideo]
+                             : (useBuiltin ? builtinURL : CLNVideoFileURL(resource, extension));
+        NSString *error = (videoOK || useBuiltin) ? nil : CLNLastResourceError();
+        NSTimeInterval effectiveStart = useCustomStart ? 0.0 : startAt;
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) self = weakSelf;
             if (!self) { return; }
@@ -633,7 +656,7 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
                 CLNLog(@"视频：%@", message);
                 [weakSelf noteProblem:message];
             };
-            [self->_videoView prepareWithURL:url startAt:startAt completion:^(UIImage *image) {
+            [self->_videoView prepareWithURL:url startAt:effectiveStart completion:^(UIImage *image) {
                 __strong typeof(weakSelf) self = weakSelf;
                 if (!self) { return; }
                 self->_snapshot = image;
@@ -1594,9 +1617,25 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     NSString *ap = [ud stringForKey:kCLNMediaAudioPathKey];
     if (vp.length && ![[NSFileManager defaultManager] fileExistsAtPath:vp]) vn = nil;
     if (ap.length && ![[NSFileManager defaultManager] fileExistsAtPath:ap]) an = nil;
-    NSString *vLine = vn.length ? [NSString stringWithFormat:@"启动视频：%@（原画质直读）", vn] : @"启动视频：内置默认视频";
+    NSInteger choice = 1;
+    id stored = [ud objectForKey:kCLNMediaVideoChoiceKey];
+    if (stored != nil) choice = [stored integerValue];
+    if (choice < 0 || choice > 3) choice = 1;
+    NSString *vLine;
+    if (vn.length) vLine = [NSString stringWithFormat:@"启动视频：%@（自定义原画质直读）", vn];
+    else if (choice >= 1 && choice <= 3) vLine = [NSString stringWithFormat:@"启动视频：内置高清视频 %ld（2892×2160·60fps 原画质）", (long)choice];
+    else vLine = @"启动视频：内置默认视频";
     NSString *aLine = an.length ? [NSString stringWithFormat:@"启动声音：%@", an] : @"启动声音：视频原声";
     _mediaStatusLabel.text = [NSString stringWithFormat:@"%@\n%@", vLine, aLine];
+    // 更新三枚内置高清视频按钮的选中态
+    for (UIButton *b in _mediaBuiltinButtons) {
+        BOOL on = (!vn.length && b.tag == choice);
+        b.backgroundColor = on ? [UIColor colorWithRed:0.64 green:0.74 blue:1.0 alpha:0.34]
+                               : [UIColor colorWithWhite:1.0 alpha:0.12];
+        b.layer.borderColor = (on ? [UIColor colorWithWhite:1.0 alpha:0.85]
+                                  : [UIColor colorWithWhite:1.0 alpha:0.24]).CGColor;
+        b.layer.borderWidth = on ? 1.0 : 0.7;
+    }
 }
 
 - (void)showMediaPanel {
@@ -1612,8 +1651,8 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     [dim addTarget:self action:@selector(closeMediaPanel) forControlEvents:UIControlEventTouchUpInside];
     [panel addSubview:dim];
 
-    CGFloat W = MIN(400.0, CGRectGetWidth(panel.bounds) - 48.0);
-    CGFloat H = 336.0;
+    CGFloat W = MIN(420.0, CGRectGetWidth(panel.bounds) - 48.0);
+    CGFloat H = 368.0;
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake((CGRectGetWidth(panel.bounds) - W) * 0.5,
                                                           (CGRectGetHeight(panel.bounds) - H) * 0.5, W, H)];
     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
@@ -1634,29 +1673,52 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     card.layer.borderWidth = 0.8;
     card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.32].CGColor;
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(22, 20, W - 44, 26)];
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(22, 20, W - 120, 26)];
     title.text = @"启动画面与声音";
     title.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
     title.textColor = [UIColor colorWithWhite:1.0 alpha:0.96];
     [card addSubview:title];
     UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(22, 48, W - 44, 18)];
-    sub.text = @"选择本地高清视频/音频：原文件直接复制，不转码、不压缩。";
+    sub.text = @"高清原文件直读不压缩；自适应铺满整屏，不留黑边。";
     sub.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
     sub.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
     [card addSubview:sub];
 
-    _mediaStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(22, 76, W - 44, 46)];
+    _mediaStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(22, 72, W - 44, 42)];
     _mediaStatusLabel.numberOfLines = 2;
-    _mediaStatusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    _mediaStatusLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
     _mediaStatusLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.92];
     [card addSubview:_mediaStatusLabel];
-    [self refreshMediaStatus];
 
-    NSArray<NSString *> *titles = @[@"选择启动视频（高清原文件）", @"选择启动声音（音频文件）", @"恢复默认视频与原声"];
+    UILabel *builtinTitle = [[UILabel alloc] initWithFrame:CGRectMake(22, 120, W - 44, 16)];
+    builtinTitle.text = @"内置高清启动视频（可点选，原画质）";
+    builtinTitle.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+    builtinTitle.textColor = [UIColor colorWithWhite:1.0 alpha:0.68];
+    [card addSubview:builtinTitle];
+
+    NSMutableArray<UIButton *> *builtinBtns = [NSMutableArray array];
+    CGFloat bw = (W - 44.0 - 16.0) / 3.0;
+    for (NSInteger i = 1; i <= 3; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.tag = i;
+        b.frame = CGRectMake(22 + (i - 1) * (bw + 8.0), 140, bw, 36);
+        b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        b.layer.cornerRadius = 11.0;
+        b.layer.cornerCurve = kCACornerCurveContinuous;
+        [b setTitle:[NSString stringWithFormat:@"高清 %ld", (long)i] forState:UIControlStateNormal];
+        [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.95] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
+        [b addTarget:self action:@selector(pickBuiltinVideo:) forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:b];
+        [builtinBtns addObject:b];
+    }
+    _mediaBuiltinButtons = builtinBtns;
+
+    NSArray<NSString *> *titles = @[@"从文件选择启动视频（原文件复制）", @"从文件选择启动声音（音频）", @"恢复默认（高清 1 + 原声）"];
     NSArray<NSString *> *sels = @[@"pickVideo:", @"pickAudio:", @"resetMedia:"];
     for (NSInteger i = 0; i < titles.count; i++) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-        b.frame = CGRectMake(20, 132 + i * 54, W - 40, 44);
+        b.frame = CGRectMake(20, 188 + i * 50, W - 40, 42);
         b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         b.layer.cornerRadius = 13.0;
         b.layer.cornerCurve = kCACornerCurveContinuous;
@@ -1665,12 +1727,12 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
         b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
         [b setTitle:titles[i] forState:UIControlStateNormal];
         [b setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.95] forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+        b.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium];
         [b addTarget:self action:NSSelectorFromString(sels[i]) forControlEvents:UIControlEventTouchUpInside];
         [card addSubview:b];
     }
     UIButton *done = [UIButton buttonWithType:UIButtonTypeCustom];
-    done.frame = CGRectMake(W - 92, 20, 70, 32);
+    done.frame = CGRectMake(W - 88, 20, 66, 32);
     done.layer.cornerRadius = 10.0;
     done.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
     [done setTitle:@"完成" forState:UIControlStateNormal];
@@ -1682,6 +1744,7 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     [panel addSubview:card];
     [self.view addSubview:panel];
     _mediaPanel = panel;
+    [self refreshMediaStatus];
 }
 
 - (void)closeMediaPanel {
@@ -1689,6 +1752,7 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     [_mediaPanel removeFromSuperview];
     _mediaPanel = nil;
     _mediaStatusLabel = nil;
+    _mediaBuiltinButtons = nil;
 }
 
 - (void)pickVideo:(__unused UIButton *)sender {
@@ -1764,6 +1828,20 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     _pickingAudio = NO;
 }
 
+- (void)pickBuiltinVideo:(UIButton *)sender {
+    NSInteger choice = sender.tag;
+    if (choice < 1 || choice > 3) choice = 1;
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSString *old = [ud stringForKey:kCLNMediaVideoPathKey];
+    if (old.length) [[NSFileManager defaultManager] removeItemAtPath:old error:NULL];
+    [ud removeObjectForKey:kCLNMediaVideoPathKey];
+    [ud removeObjectForKey:kCLNMediaVideoNameKey];
+    [ud setInteger:choice forKey:kCLNMediaVideoChoiceKey];
+    [ud synchronize];
+    [self refreshMediaStatus];
+    if (_mediaStatusLabel) _mediaStatusLabel.text = [_mediaStatusLabel.text stringByAppendingString:@"\n✓ 已切换，下次启动生效"];
+}
+
 - (void)resetMedia:(__unused UIButton *)sender {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -1774,6 +1852,7 @@ static NSString *const kCLNMediaAudioNameKey = @"calenor_launch_custom_audio_nam
     for (NSString *key in @[kCLNMediaVideoPathKey, kCLNMediaAudioPathKey, kCLNMediaVideoNameKey, kCLNMediaAudioNameKey]) {
         [ud removeObjectForKey:key];
     }
+    [ud setInteger:1 forKey:kCLNMediaVideoChoiceKey];
     [ud synchronize];
     [self refreshMediaStatus];
 }

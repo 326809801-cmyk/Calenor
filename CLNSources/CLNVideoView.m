@@ -67,10 +67,9 @@
         _backdropDimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self addSubview:_backdropDimView];
 
-        // 前景清晰画面（AspectFit 居中，与底图保持同一播放器时间轴）。
+        // R58：前景改为 AspectFill 铺满整屏（按“不能留黑边”最高优先级；4:3 视频在 4:3 iPad 上几乎 1:1 铺满）。
         _playerLayer = [AVPlayerLayer playerLayerWithPlayer:_player];
-        // 图层自己的 frame 已经是正确比例，这里直接填满，不再拉伸
-        _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
+        _playerLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
         [self.layer addSublayer:_playerLayer];
 
         [NSNotificationCenter.defaultCenter addObserver:self
@@ -306,7 +305,7 @@
     }
     if (!self.posterView) {
         self.posterView = [[UIImageView alloc] initWithFrame:self.bounds];
-        self.posterView.contentMode = UIViewContentModeScaleAspectFit;
+        self.posterView.contentMode = UIViewContentModeScaleAspectFill;
         self.posterView.userInteractionEnabled = NO;
         self.posterView.backgroundColor = UIColor.clearColor;
         // R49：静态兜底图必须在模糊底之上，否则会被背景层盖住。
@@ -390,17 +389,10 @@
         self.posterView.frame = bounds;
         return;
     }
-    // R40：改为 aspect-fit（完整画面居中，四周由启动页模糊底图填充）。
-    // 旧版 aspect-fill 在 4:3 iPad 上把 16:9 视频放大 2.37 倍再裁掉左右，人物被怼到脸上、
-    // 4K 源也被放大到发糊；现在整幅画面等比缩小到 94% 宽高内，不裁切、不额外放大。
-    CGFloat fit = MIN(bounds.size.width / size.width, bounds.size.height / size.height) * 0.94;
-    CGFloat width = size.width * fit;
-    CGFloat height = size.height * fit;
-    CGFloat y = (bounds.size.height - height) * 0.5 + (self.anchorY - 0.5) * (bounds.size.height - height);
-
+    // R58：AspectFill 铺满整屏，任何比例都不留黑边（4:3 新视频在 iPad 上几乎满幅；过宽/过窄时居中裁边）。
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _playerLayer.frame = CGRectMake((bounds.size.width - width) * 0.5, y, width, height);
+    _playerLayer.frame = bounds;
     self.posterView.frame = self.bounds;
     [CATransaction commit];
 }
