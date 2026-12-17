@@ -1871,6 +1871,20 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [self hidePickerWindow];
 }
 
+- (void)pickBuiltinVideo:(UIButton *)sender {
+    NSInteger choice = sender.tag;
+    if (choice < 1 || choice > 3) choice = 1;
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSString *old = [ud stringForKey:kCLNMediaVideoPathKey];
+    if (old.length) [[NSFileManager defaultManager] removeItemAtPath:old error:NULL];
+    [ud removeObjectForKey:kCLNMediaVideoPathKey];
+    [ud removeObjectForKey:kCLNMediaVideoNameKey];
+    [ud setInteger:choice forKey:kCLNMediaVideoChoiceKey];
+    [ud synchronize];
+    [self refreshMediaStatus];
+    if (_mediaStatusLabel) _mediaStatusLabel.text = [_mediaStatusLabel.text stringByAppendingString:@"\n✓ 已切换，下次启动生效"];
+}
+
 - (void)resetMedia:(__unused UIButton *)sender {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     NSFileManager *fm = NSFileManager.defaultManager;

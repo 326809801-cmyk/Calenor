@@ -129,15 +129,19 @@ static int FHReadUnalignedU64(uint64_t addr, uint64_t *out) {
     return 1;
 }
 
-// 读钩子位置三元组（+0x6F4 x / +0x6F8 y / +0x6FC z，float）。返回 1=三帧均读到。
+// R61：读钩子真实位置——P=*(hook+0x288)，位置在 P+0（Vec3）；旧的 +0x6F4/+0x6F8/+0x6FC 是
+// 物理调参字段 0.4/1.5/int5，不是位置，导致 F0 扫掠恒为 0。只读，不写游戏内存。
 static int FHReadHookPos(uint64_t hook, float out[3]) {
     if (!FHReadablePointer(hook)) return 0;
+    uint64_t p = 0;
+    if (!FHSafeReadU64(hook + 0x288ULL, &p) || !FHReadablePointer(p)) return 0;
     uint64_t xy = 0, z = 0;
-    if (!FHReadUnalignedU64(hook + 0x6F4ULL, &xy)) return 0;
-    if (!FHReadUnalignedU64(hook + 0x6FCULL, &z)) return 0;
+    if (!FHReadUnalignedU64(p, &xy)) return 0;
+    if (!FHReadUnalignedU64(p + 8ULL, &z)) return 0;
     memcpy(&out[0], &xy, 4);
     memcpy(&out[1], (char *)&xy + 4, 4);
     memcpy(&out[2], &z, 4);
+    if (!isfinite(out[0]) || !isfinite(out[1]) || !isfinite(out[2])) return 0;
     return 1;
 }
 
@@ -458,8 +462,9 @@ static void *FHFetchBoxLogic(void *level, void *hookActor, void *box, uint64_t r
     // 查询盒只由「碰撞箱增强」开关和宽/高控制。
     float queryHalfW = 0.0f, queryHalfH = 0.0f;
     if (gF0BoxOn) {
-        queryHalfW = gF0BoxW;
-        queryHalfH = gF0BoxH;
+        // R61：宽相候选查询盒封顶 6 格（R36 教训：32 格候选爆炸会拖死帧；窄相 pad 仍按 W/H 生效）。
+        queryHalfW = fminf(gF0BoxW, 6.0f);
+        queryHalfH = fminf(gF0BoxH, 6.0f);
     }
     if (lrHit && (queryHalfW > 0.0f || queryHalfH > 0.0f)) {
         long long seq = ++gBoxFitSeq;
@@ -977,7 +982,7 @@ __asm__(
 "    ldr   x17, [x17, _gP3FilterLR@PAGEOFF]\n"
 "    cmp   x30, x17\n"
 "    b.ne  2f\n"
-"    stp   x0, x30, [sp, #-16]!\n"
+"    str   x30, [sp, #-16]!\n"
 "    adrp  x17, _gP3LastId@PAGE\n"
 "    str   x24, [x17, _gP3LastId@PAGEOFF]\n"
 "    ldr   x16, [x21]\n"
@@ -991,19 +996,20 @@ __asm__(
 "    ldr   x16, [x16, _gP3Orig@PAGEOFF]\n"
 "    cbz   x16, 3f\n"
 "    blr   x16\n"
-"    adrp  x16, _gP3RadiusNeg@PAGE\n"
-"    ldr   s16, [x16, _gP3RadiusNeg@PAGEOFF]\n"
-"    adrp  x17, _gP3RadiusPos@PAGE\n"
-"    ldr   s17, [x17, _gP3RadiusPos@PAGEOFF]\n"
-"    fmov  w17, s17\n"
+"    adrp  x16, _gPadEnable@PAGE\n"
+"    ldr   w17, [x16, _gPadEnable@PAGEOFF]\n"
 "    cbz   w17, 1f\n"
-"    dup   v9.2s, v16.s[0]\n"
-"    fmov  s11, s16\n"
-"    dup   v10.2s, v17.s[0]\n"
-"    fmov  s12, s17\n"
-"1:  ldp   x0, x30, [sp], #16\n"
+"    adrp  x16, _gPadNegXY@PAGE\n"
+"    ldr   d9, [x16, _gPadNegXY@PAGEOFF]\n"
+"    adrp  x17, _gPadPosXY@PAGE\n"
+"    ldr   d10, [x17, _gPadPosXY@PAGEOFF]\n"
+"    adrp  x16, _gPadNegZ@PAGE\n"
+"    ldr   s11, [x16, _gPadNegZ@PAGEOFF]\n"
+"    adrp  x17, _gPadPosZ@PAGE\n"
+"    ldr   s12, [x17, _gPadPosZ@PAGEOFF]\n"
+"1:  ldr   x30, [sp], #16\n"
 "    ret\n"
-"3:  ldp   x0, x30, [sp], #16\n"
+"3:  ldr   x30, [sp], #16\n"
 "    mov   w0, #0\n"
 "    ret\n"
 "2:  adrp  x16, _gP3Orig@PAGE\n"
@@ -2815,7 +2821,8 @@ void FHGameHookInstall(void) {
 
     // 三个槽位互相独立：任一自检/安装失败只跳过该槽，不影响其它
     BOOL ok91  = FHInstallSlot91(slide);
-    BOOL okD60 = FHInstallRestoreD60(slide);
+    BOOL okD60 = NO; // R61：旧 +0xD60 落在 LeashKnot(0x10EF0B160)+0x2E0，非 FishingHook，停用以避免误写 vtable；恢复逻辑暂不需要
+    (void)FHInstallRestoreD60;
     BOOL ok89  = FHInstallSlot89(slide);
 
     gInstalled = ok91 || okD60 || ok89;
