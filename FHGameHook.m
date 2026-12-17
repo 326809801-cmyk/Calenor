@@ -1909,13 +1909,13 @@ static void FHF19Update(void *hookThis) {
     const char *srcName = NULL;
     FHTargetClass tierClass = FH_TGT_OTHER;
     if (gF18TargetPlayer != NULL) {
-        tgt = gF18TargetPlayer; srcCenter = gF18TargetCenter; srcName = gF18TargetName;
+        tgt = (void *)(uintptr_t)gF18TargetPlayer; srcCenter = gF18TargetCenter; srcName = gF18TargetName;
         tierClass = FH_TGT_PLAYER;
     } else if (gF18TargetMob != NULL) {
-        tgt = gF18TargetMob; srcCenter = gF18MobCenter; srcName = gF18MobName;
+        tgt = (void *)(uintptr_t)gF18TargetMob; srcCenter = gF18MobCenter; srcName = gF18MobName;
         tierClass = FH_TGT_MOB;
     } else if (gF18TargetItem != NULL) {
-        tgt = gF18TargetItem; srcCenter = gF18ItemCenter; srcName = gF18ItemName;
+        tgt = (void *)(uintptr_t)gF18TargetItem; srcCenter = gF18ItemCenter; srcName = gF18ItemName;
         tierClass = FH_TGT_ITEM;
     }
     // 闸② 目标存活：vptr/typeinfo 可读才采用；失效/悬挂指针不当目标。
