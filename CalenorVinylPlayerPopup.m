@@ -119,6 +119,7 @@ static NSString *CalenorVinylQualityFromConfig(void) {
 @end
 
 @interface CalenorVinylPlayerPopup () <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic) BOOL parentHiddenForVinyl; // R85：黑胶整页打开时隐藏上一级主面板
 @property (nonatomic, strong, nullable) CalenorVinylWindow *window;
 @property (nonatomic, strong, nullable) UIView *card;
 // 顶栏
@@ -868,6 +869,8 @@ static NSString *CalenorVinylQualityFromConfig(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self->_visible) return; // r7 状态锁：重复 show 不再重复刷新/重建
         self->_visible = YES;
+        // R85：黑胶整页独立显示——先隐藏上一级主面板，避免两层液态玻璃透视叠内容；返回/关闭时恢复。
+        self.parentHiddenForVinyl = [CalenorMenuPanel hideForVinylPage];
         [self ensureWindow];
         [self reloadGlassAppearance];
         [self reloadBackground];
@@ -912,6 +915,10 @@ static NSString *CalenorVinylQualityFromConfig(void) {
         void (^finishDismiss)(void) = ^{
             self.window.hidden = YES;
             [self hideRoamPageInstant];
+            if (self.parentHiddenForVinyl) {
+                self.parentHiddenForVinyl = NO;
+                [CalenorMenuPanel restoreAfterVinylPage];
+            }
             // r7：关闭即释放封面位图与歌词标签（长期运行内存回收；下次 show 按需重建）
             self->_coverImg.image = nil;
             self->_loadedCoverURL = nil;
@@ -955,8 +962,10 @@ static NSString *CalenorVinylQualityFromConfig(void) {
 
 // ← 回退：回音乐面板（面板在屏则只关弹窗；从灵动岛直达时补开面板并落到音乐页）
 - (void)backTapped {
+    BOOL willRestoreParent = self.parentHiddenForVinyl;
     BOOL panelShowing = [CalenorMenuPanel isShowing];
     [self dismiss];
+    if (willRestoreParent) return; // R85：上一级主面板由 dismiss 恢复（原页面直接回来）
     if (!panelShowing) {
         [CalenorMenuPanel setMusicMode:YES animated:NO];
         [CalenorMenuPanel show];

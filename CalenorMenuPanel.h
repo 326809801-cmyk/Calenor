@@ -8,6 +8,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)warmUpIfNeeded;
 + (void)dismiss;
 + (BOOL)isShowing; // v1.9.3：黑胶页回退链判断面板是否在屏（供 CalenorVinylPlayerPopup）
++ (BOOL)hideForVinylPage;       // R85：打开黑胶整页时隐藏上一级主面板，避免两层液态玻璃透视叠内容
++ (void)restoreAfterVinylPage;  // R85：黑胶页返回/关闭时恢复主面板原页面
 
 // 供 CalenorConsoleUI 调用的类方法包装（避免新内容层触碰面板私有成员）：
 + (void)setPanelSnowEnabled:(BOOL)on; // v1.9.0：面板飘雪=全屏含面板上方柔光雪（独立于全屏飘雪）

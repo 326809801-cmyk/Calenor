@@ -69,7 +69,8 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
 @property (nonatomic, strong) CalenorSnowView *snowView;
 // R27 追加1：面板背后背景轻模糊的静态承载层（静态 UIImageView，非 UIVisualEffectView，零每帧模糊开销）
 @property (nonatomic, strong) UIImageView *backdropBlurView;
-@property (nonatomic, assign) BOOL backdropStaticPanel; // R52：背景模糊开启时面板本体用静态材质（不再实时模糊/不糊面板后面）
+@property (nonatomic, assign) BOOL backdropStaticPanel;
+@property (nonatomic, assign) BOOL hiddenForVinyl; // R85 // R52：背景模糊开启时面板本体用静态材质（不再实时模糊/不糊面板后面）
 @property (nonatomic, strong) UIView *musicResizeHandle; // R10：iPad 横屏音乐窗右下角缩放手柄
 @property (nonatomic, strong) UIView *musicFloatingBackContainer; // R10：左下角悬浮返回键容器
 @property (nonatomic, strong) UIButton *musicFloatingBackButton;
@@ -200,6 +201,25 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
             IMP imp = [v methodForSelector:sel];
             if (imp) { ((void (*)(id, SEL))imp)(v, sel); }
         }
+    }
+}
+
++ (BOOL)hideForVinylPage {
+    CalenorMenuPanel *p = [CalenorMenuPanel shared];
+    if (!p.window || p.window.hidden) return NO;
+    p.hiddenForVinyl = YES;
+    CalenorMenuPanelSetDangoSuspended(p.window, YES);
+    p.window.hidden = YES;
+    return YES;
+}
+
++ (void)restoreAfterVinylPage {
+    CalenorMenuPanel *p = [CalenorMenuPanel shared];
+    if (!p.hiddenForVinyl) return;
+    p.hiddenForVinyl = NO;
+    if (p.window) {
+        p.window.hidden = NO;
+        CalenorMenuPanelSetDangoSuspended(p.window, NO);
     }
 }
 

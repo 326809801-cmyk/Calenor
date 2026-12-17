@@ -455,7 +455,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R84·REVIEW";
+        fpLabel.text = @"R85·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -3689,6 +3689,29 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
 
 #pragma mark - HUD 设置（v1.7.0 图3 布局：左分类 / 右设置项 + 搜索 + 恢复默认；窄屏回退分类行→二级页）
 
+
+// R85：全插件注释小字清理——递归隐藏/清空设置页里的小号说明文字（10.5pt 左右 + tertiary 色），保留标题/值/按钮。
+static void CalenorWbStripAnnotationLabels(UIView *root) {
+    if (!root) return;
+    if ([root isKindOfClass:[UILabel class]]) {
+        UILabel *l = (UILabel *)root;
+        CGFloat ps = l.font.pointSize;
+        if (ps > 8.0 && ps <= 11.2 && l.text.length > 0) {
+            CGFloat r=0,g=0,b=0,a=0;
+            if ([l.textColor getRed:&r green:&g blue:&b alpha:&a]) {
+                UIColor *ter = CalenorTheme.tertiaryLabelColor;
+                CGFloat tr=0,tg=0,tb=0,ta=0;
+                if ([ter getRed:&tr green:&tg blue:&tb alpha:&ta] &&
+                    fabs(r-tr)<0.08 && fabs(g-tg)<0.08 && fabs(b-tb)<0.08) {
+                    l.hidden = YES; l.text = @"";
+                }
+            }
+        }
+        return;
+    }
+    for (UIView *v in [root.subviews copy]) CalenorWbStripAnnotationLabels(v);
+}
+
 - (void)buildSettings {
     CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     CGFloat W = _content.bounds.size.width;
@@ -3782,7 +3805,8 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
             t.textColor = CalenorTheme.labelColor;
             [row addSubview:t];
             UILabel *s = [[UILabel alloc] initWithFrame:CGRectMake(48, 32, W - 120, 14)];
-            s.text = c[@"s"];
+            s.text = @""; // R85：去掉注释小字
+            s.hidden = YES;
             s.font = [UIFont systemFontOfSize:10.5];
             s.textColor = CalenorTheme.tertiaryLabelColor;
             [row addSubview:s];
@@ -3803,6 +3827,7 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     // R44：返回键必须在所有内容（尤其右侧滚动区）添加完之后再置顶；
     // 之前在前半段 bringSubviewToFront，随后创建的 right 滚动区盖住右上角返回键 → 点不到/点不动。
     if (settingsBack) [_content bringSubviewToFront:settingsBack];
+    CalenorWbStripAnnotationLabels(_content);
     CalenorPerfAreaRecord(CalenorPerfAreaMusicTab, "buildSettings", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 

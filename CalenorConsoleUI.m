@@ -326,6 +326,26 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
     if ([wb respondsToSelector:@selector(refreshThemeAppearance)]) [wb refreshThemeAppearance];
 }
 
+
+// R85：主页控制台/设置页注释小字清理（与工作台同一口径：小号 tertiary 说明文字隐藏清空）。
+static void CalenorConsoleStripAnnotationLabels(UIView *root) {
+    if (!root) return;
+    if ([root isKindOfClass:[UILabel class]]) {
+        UILabel *l = (UILabel *)root;
+        CGFloat ps = l.font.pointSize;
+        if (ps > 8.0 && ps <= 11.2 && l.text.length > 0) {
+            CGFloat r=0,g=0,b=0,a=0,tr=0,tg=0,tb=0,ta=0;
+            UIColor *ter = CalenorTheme.tertiaryLabelColor;
+            if ([l.textColor getRed:&r green:&g blue:&b alpha:&a] && [ter getRed:&tr green:&tg blue:&tb alpha:&ta] &&
+                fabs(r-tr)<0.08 && fabs(g-tg)<0.08 && fabs(b-tb)<0.08) {
+                l.hidden = YES; l.text = @"";
+            }
+        }
+        return;
+    }
+    for (UIView *v in [root.subviews copy]) CalenorConsoleStripAnnotationLabels(v);
+}
+
 - (void)rebuildCurrentPageAnimated:(BOOL)animated {
     CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     if (!_contentWrap) return;
@@ -367,6 +387,7 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
         [old removeFromSuperview];
     }
 
+    CalenorConsoleStripAnnotationLabels(_contentWrap);
     CalenorPerfAreaRecord(CalenorPerfAreaConsolePage, "rebuildPage", (CACurrentMediaTime() - __areaT0) * 1000.0);
 }
 
