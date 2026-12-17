@@ -730,7 +730,7 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
         return self.backGlyph;
     }
     // pt 为逻辑单位（18pt / ui.scale）；换算到视图点后 × 屏幕 scale 渲染，避免原先 pt*ds 再乘 fmt.scale=ds 的 ds² 超采样。
-    CGFloat uiSc = self.screen.ui.scale > 0.05 ? self.screen.ui.scale : 1.0;
+    CGFloat uiSc = self.ui.scale > 0.05 ? self.ui.scale : 1.0;
     CGFloat viewPt = pt * uiSc;
     if (!isfinite(viewPt) || viewPt <= 0 || viewPt > 128.0) viewPt = 18.0;
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:viewPt weight:UIImageSymbolWeightMedium];
