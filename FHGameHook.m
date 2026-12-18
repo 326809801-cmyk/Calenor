@@ -838,13 +838,13 @@ static volatile long long gOmniTicks    = 0;
 // 帧数熔断：同一竿内追击累计超过本次数（≈15s @20tick/s）仍未进入命中半径 → 本竿停写透传，防死循环追击。
 #define FH19_MAX_CHASE_FRAMES 300
 // 写频降半：1=隔帧写入（每两判定帧写一次），0=每帧写。判定/校验/记账每帧照常。
-#define FH19_WRITE_HALVE     1
+#define FH19_WRITE_HALVE     0
 // ── 变体编译开关 ──────────────────────────────────────────────
 // FixUI 定盘：坐标 snap 默认关（保留编译期可开），F0 宽相盒为主力命中机制。
 // A 包（默认 FH19_SNAP_DEFAULT=0）：命中兜底禁用（设计上从不接 C 通道）+ 坐标 snap 默认关，纯原版追击。
 // 需开 snap 时编译加 -DFH19_SNAP_DEFAULT=1；状态卡按实际宏打印变体标签。
 #ifndef FH19_SNAP_DEFAULT
-#define FH19_SNAP_DEFAULT    0  // R36：直接写位置会破坏钩子形态/卡死游戏，默认关闭；待按主程序逆向安全写通道后再启用
+#define FH19_SNAP_DEFAULT    1  // R106：真实位置通道已闭合(P=*(hook+0x288), 坐标 P+0)，恢复追踪吸附 snap
 #endif
 enum {
     FH19_IDLE    = 0,   // 无目标
@@ -2010,10 +2010,18 @@ static void FHF19Update(void *hookThis) {
 
         float prev[3];
         memcpy(prev, gF19HookPos, sizeof(prev));
-        char *base = (char *)(uintptr_t)hook;
-        memcpy(base + gF19PosOffX, &newPos[0], 4);
-        memcpy(base + gF19PosOffY, &newPos[1], 4);
-        memcpy(base + gF19PosOffZ, &newPos[2], 4);
+        // R106：R61 已证实真实位置在 P=*(hook+0x288) 的 P+0（Vec3）；旧的 hook+0x6F4 是物理调参字段，
+        // 之前写它等于写空气/写坏调参，读回必不一致。现在只写 P+0 并读回校验。
+        uint64_t posBase = 0;
+        if (!FHSafeReadU64(hook + 0x288ULL, &posBase) || !FHReadablePointer(posBase)) {
+            FHF19BreakerOnFault();
+            gF19PassiveFrames++;
+            return;
+        }
+        char *base = (char *)(uintptr_t)posBase;
+        memcpy(base + 0, &newPos[0], 4);
+        memcpy(base + 4, &newPos[1], 4);
+        memcpy(base + 8, &newPos[2], 4);
 
         float rb[3] = {0,0,0};
         int rbOk = FHReadHookPos(hook, rb);
@@ -2027,9 +2035,9 @@ static void FHF19Update(void *hookThis) {
             if (gHomingRoute == 0) gHomingRoute = 3;
         } else {
             // 读回不一致：回滚上一帧坐标，绝不留脏数据；计入故障并走熔断。
-            memcpy(base + gF19PosOffX, &prev[0], 4);
-            memcpy(base + gF19PosOffY, &prev[1], 4);
-            memcpy(base + gF19PosOffZ, &prev[2], 4);
+            memcpy(base + 0, &prev[0], 4);
+            memcpy(base + 4, &prev[1], 4);
+            memcpy(base + 8, &prev[2], 4);
             gF19WriteRbFail++;
             FHF19BreakerOnFault();
         }
