@@ -88,19 +88,19 @@ static const char *kMGBlurFS =
 "  md += localMotion(vUV + vec2(0.0, 0.006));\n"
 "  md += localMotion(vUV - vec2(0.0, 0.006));\n"
 "  md *= 0.2;\n"
-"  float m = clamp((md - 0.008) / 0.050, 0.0, 1.0);\n"
+"  float m = clamp((md - 0.004) / 0.035, 0.0, 1.0);\n"
 "  float ic = clamp(uDirIntensity, 0.0, 1.0);\n"
 "  // R93：动态模糊改用与聚焦同源的黄金角圆盘平均（不再叠方向拖影+历史糊成白雾）。\n"
-"  float radius = 0.0030 + 0.032 * clamp(ic * 0.7 + uMixStrength * 0.3, 0.0, 1.0);\n"
+"  float radius = 0.0040 + 0.036 * clamp(pow(max(ic, uMixStrength), 0.60), 0.0, 1.0);\n"
 "  vec3 blurred = disk12(vUV, radius);\n"
 "  vec2 dirOff = uDir * (0.006 * ic);\n"
 "  vec3 dirSmear = texture2D(uCur, clamp(vUV + dirOff, vec2(0.0), vec2(1.0))).rgb;\n"
 "  blurred = mix(blurred, dirSmear, 0.25);\n"
-"  float blurAmt = clamp(ic * 1.25, 0.0, 1.0) * m;\n"
+"  float blurAmt = clamp(pow(ic, 0.55) * 1.10, 0.0, 1.0) * m;\n"
 "  vec3 base = mix(c, blurred, blurAmt);\n"
 "  // 历史帧只做轻微残影（拖影感），不再大面积平均把画面洗白。\n"
 "  vec3 histAvg = h0 * 0.55 + h1 * 0.30 + h2 * 0.15;\n"
-"  float trail = ic * m * 0.42;\n"
+"  float trail = clamp(pow(ic, 0.55), 0.0, 1.0) * m * 0.34;\n"
 "  base = mix(base, histAvg, trail);\n"
 "  if (uFocusEnabled > 0.5 && uFocusParams.x > 0.001) {\n"
 "    vec2 q = (vUV - uFocus.xy) * vec2(uAspect, 1.0);\n"
@@ -602,7 +602,7 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
         if (!isfinite(focusIntensity)) focusIntensity = 0.0;
         if (focusIntensity < 0.0) focusIntensity = 0.0;
         if (focusIntensity > 1.0) focusIntensity = 1.0;
-        float focusBlurRadius = (float)(0.010 + 0.030 * focusIntensity);
+        float focusBlurRadius = (float)(0.008 + 0.034 * focusIntensity);
 
         // 进入自定义 pass 前统一测试态：关混合/深度/剔除/裁剪/模板，全颜色写。
         glDisable(GL_BLEND);
@@ -654,7 +654,9 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
                 float aspect = h > 0 ? (float)w / (float)h : 1.0f;
                 glUniform1f(uAspect, aspect);
                 glUniform1f(uFocusEnabled, (float)focusEnabled);
-                glUniform4f(uFocus, 0.5f, 0.5f, (float)(focusRadius * 0.5), (float)(focusFeather * 0.5));
+                // R100：旧实现把半径/过渡再乘 0.5，默认 0.15→清晰区只剩 7.5% 屏高，看起来像全屏模糊；
+                // 现在直接按半屏高归一进入 shader，清晰区与三个滑杆的变化肉眼可见。
+                glUniform4f(uFocus, 0.5f, 0.5f, (float)focusRadius, (float)focusFeather);
                 glUniform2f(uFocusParams, (float)focusIntensity, focusBlurRadius);
 
                 glBindBuffer(GL_ARRAY_BUFFER, gVBO);

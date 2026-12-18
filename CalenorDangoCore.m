@@ -1151,9 +1151,6 @@ NSUInteger DgHitsCreatedTotal = 0;
     // R47：大图明显降采样时用低插值（CPU 插值成本与源像素成正比），接近 1:1 时保持中等插值；
     // 配合 Data.m 预生成显示尺寸缩略图，同时覆盖旧缓存 / 大图回退场景，避免每帧大 CGImage 重采样卡帧。
     CGContextRef cg = self.ctx.cg;
-    CGFloat viewW = fit.size.width * (self.scale > 0 ? self.scale : 1.0);
-    CGFloat devicePx = viewW * MAX(1.0, UIScreen.mainScreen.scale);
-    BOOL heavyDownscale = (devicePx > 1.0 && (CGFloat)iw > devicePx * 1.6);
     if (cg) {
         CGContextSaveGState(cg);
         // R99：小封面统一低插值，避免首次上屏时 CoreGraphics 中插值重采样拖 200ms 级主线程停顿。
