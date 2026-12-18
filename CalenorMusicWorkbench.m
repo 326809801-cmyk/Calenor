@@ -455,7 +455,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R90·REVIEW";
+        fpLabel.text = @"R91·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -1319,7 +1319,9 @@ static NSString *const kCalenorWbNavTag = @"nav";
         self.searchKeyword = nil;
         self.mixedSearchItems = @[];
         [CalenorTheme shared].musicLastPage = [NSString stringWithFormat:@"tab:%ld", (long)tab];
-        if (_hasRenderedPage && [CalenorTheme shared].musicAnimationsEnabled) oldPage = [_content snapshotViewAfterScreenUpdates:NO];
+        // R91：Dango 面板切页不再做全页快照转场（snapshotViewAfterScreenUpdates 对玻璃/大列表开销大），
+        // 直接换页 + 轻微淡入，优先保证切 tab 跟手。
+        if (!_usesDangoLayout && _hasRenderedPage && [CalenorTheme shared].musicAnimationsEnabled) oldPage = [_content snapshotViewAfterScreenUpdates:NO];
     }
     _tab = tab;
     _playerBar.hidden = (tab == CalenorWbTabSettings);

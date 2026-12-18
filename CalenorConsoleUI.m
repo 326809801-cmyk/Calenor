@@ -81,6 +81,8 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
     BOOL _navWide;          // 宽卡片：导航栏宽档；窄卡片：窄档
     NSMutableArray<UIButton *> *_navButtons;
     NSUInteger _lastBuiltConfigVersion; // r7：当前页面树对应的配置版本（同版本不重建）
+    NSMutableDictionary<NSNumber *, UIView *> *_pageCache; // R91：按配置版本缓存非音乐页，切回秒开
+    NSUInteger _pageCacheVersion;
     __weak CalenorMusicWorkbench *_musicWorkbench; // R10：材质/性能开关变化时只刷新现有音乐页，不重建整棵树
     NSString *_assistFilterText; // U-9：辅助功能页搜索关键字（空=全部显示）
 }
@@ -88,7 +90,10 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
 + (instancetype)shared {
     static CalenorConsoleUI *inst = nil;
     static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ inst = [[CalenorConsoleUI alloc] init]; });
+    dispatch_once(&onceToken, ^{
+        inst = [[CalenorConsoleUI alloc] init];
+        inst->_pageCache = [NSMutableDictionary dictionary];
+    });
     return inst;
 }
 
@@ -349,7 +354,12 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
 - (void)rebuildCurrentPageAnimated:(BOOL)animated {
     CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     if (!_contentWrap) return;
-    _lastBuiltConfigVersion = [CalenorConfig shared].configVersion; // r7：记录本次构建对应的配置版本
+    NSUInteger curCfgVer = [CalenorConfig shared].configVersion;
+    _lastBuiltConfigVersion = curCfgVer; // r7：记录本次构建对应的配置版本
+    if (_pageCacheVersion != curCfgVer) {
+        [_pageCache removeAllObjects];
+        _pageCacheVersion = curCfgVer;
+    }
     UIView *old = _currentPage;
     // R25 需求2：切页/返回前先把旧页可能挂在 window 上的全屏音乐面板立刻撤下，
     // 不等锚点 dealloc（原来要等 0.3s 动画 completion）→ 消除「卡一下 + 两层内容穿模」。
@@ -357,13 +367,29 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
         [(CalenorDangoPageAnchor *)old teardownForPageTransition];
     }
     if (s_hudOverlay) { [self closeMusicHudSettings]; } // R25：HUD 设置浮层同样不能残留到下一页
-    UIView *next = [self buildPage:_currentIndex];
-    next.frame = _contentWrap.bounds;
-    next.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    // R10/N1: 10×10 创建后必须在真实 bounds 上显式布一次，避免 nav/content 保留旧宽度。
-    [next setNeedsLayout];
-    [next layoutIfNeeded];
-    [_contentWrap addSubview:next];
+    // R91：非音乐页按配置版本缓存复用（音乐页含 Dango 锚点仍重建）；切回旧页不再重建整棵控件树。
+    BOOL cacheable = (_currentIndex != 3);
+    UIView *next = cacheable ? _pageCache[@(_currentIndex)] : nil;
+    if (next) {
+        [next removeFromSuperview];
+        next.hidden = NO;
+        next.alpha = 1.0;
+        next.transform = CGAffineTransformIdentity;
+        next.userInteractionEnabled = YES;
+        next.frame = _contentWrap.bounds;
+        [next setNeedsLayout];
+        [next layoutIfNeeded];
+        [_contentWrap addSubview:next];
+    } else {
+        next = [self buildPage:_currentIndex];
+        next.frame = _contentWrap.bounds;
+        next.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        // R10/N1: 10×10 创建后必须在真实 bounds 上显式布一次，避免 nav/content 保留旧宽度。
+        [next setNeedsLayout];
+        [next layoutIfNeeded];
+        [_contentWrap addSubview:next];
+        if (cacheable) _pageCache[@(_currentIndex)] = next;
+    }
     _currentPage = next;
     if (animated) {
         NSTimeInterval dur = CalenorTheme.transitionDuration;
