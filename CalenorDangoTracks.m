@@ -145,6 +145,55 @@ static NSDictionary *DgTrackPair(NSInteger i, DgTrack *t) { return @{ @"i": @(i)
 static NSInteger DgPairIndex(NSDictionary *p) { return [p[@"i"] integerValue]; }
 static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
 
+// 搜索聚合结果兼容取值（不同端点/版本字段名不一：name/artistName、coverUrl/picUrl 等）
+static NSString *DgSearchText(id v) {
+    if ([v isKindOfClass:[NSString class]]) return [(NSString *)v length] > 0 ? (NSString *)v : @"";
+    if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v stringValue];
+    return @"";
+}
+static NSString *DgSearchName(NSDictionary *d) {
+    NSString *s = DgSearchText(d[@"name"]);
+    if (s.length == 0) s = DgSearchText(d[@"artistName"]);
+    if (s.length == 0) s = DgSearchText(d[@"playlistName"]);
+    if (s.length == 0) s = DgSearchText(d[@"title"]);
+    if (s.length > 0) return s;
+    id sub = d[@"artist"];
+    if (![sub isKindOfClass:[NSDictionary class]]) sub = d[@"playlist"];
+    if ([sub isKindOfClass:[NSDictionary class]]) return DgSearchName((NSDictionary *)sub);
+    return @"";
+}
+static NSString *DgSearchCover(NSDictionary *d) {
+    NSString *s = DgSearchText(d[@"coverUrl"]);
+    if (s.length == 0) s = DgSearchText(d[@"picUrl"]);
+    if (s.length == 0) s = DgSearchText(d[@"coverImgUrl"]);
+    if (s.length == 0) s = DgSearchText(d[@"img1v1Url"]);
+    if (s.length == 0) s = DgSearchText(d[@"avatarUrl"]);
+    if (s.length > 0) return s;
+    id sub = d[@"al"];
+    if (![sub isKindOfClass:[NSDictionary class]]) sub = d[@"album"];
+    if (![sub isKindOfClass:[NSDictionary class]]) sub = d[@"playlist"];
+    if ([sub isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *sd = (NSDictionary *)sub;
+        s = DgSearchText(sd[@"coverUrl"]);
+        if (s.length == 0) s = DgSearchText(sd[@"picUrl"]);
+        if (s.length == 0) s = DgSearchText(sd[@"coverImgUrl"]);
+    }
+    return s;
+}
+static NSString *DgSearchId(NSDictionary *d) {
+    NSString *s = DgSearchText(d[@"id"]);
+    if (s.length == 0) s = DgSearchText(d[@"artistId"]);
+    if (s.length == 0) s = DgSearchText(d[@"playlistId"]);
+    if (s.length == 0) s = DgSearchText(d[@"aid"]);
+    if (s.length == 0) s = DgSearchText(d[@"pid"]);
+    return s;
+}
+static NSDictionary *DgSearchPlaylistSource(NSDictionary *d) {
+    if (DgSearchId(d).length > 0) return d;
+    id sub = d[@"playlist"];
+    return [sub isKindOfClass:[NSDictionary class]] ? (NSDictionary *)sub : d;
+}
+
 // ================================================================= TracksPage（musicui/TracksPage.kt）
 @interface DgTracks () {
     // TracksPage.kt:45-48 列表滚动
@@ -195,6 +244,8 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
 }
 @property (nonatomic, weak) DgScreen *screen;
 @property (nonatomic, weak) DgUi *ui;
+- (CGFloat)drawSearchSections:(CGRect)area;
+- (CGFloat)drawSearchSection:(NSArray<NSDictionary *> *)items artist:(BOOL)artist x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width limitY:(CGFloat)limitY;
 @end
 
 @implementation DgTracks
@@ -447,6 +498,14 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
     // F3/B9：手机端最近播放标题与内容整体上移（6→10pt）；iPad 不变。
     CGFloat bodyTop = y + headerH - (DgIsPhone() ? 10.0f : 0.0f);
     self.area = DgB(page.origin.x, bodyTop, page.size.width, CGRectGetMaxY(page) - bodyTop);
+    if (DgScreenState.shared.page == DgPageSEARCH) {
+        CGRect baseArea = self.area;
+        CGFloat secH = [self drawSearchSections:baseArea];
+        if (secH > 0.0f) {
+            self.area = DgB(baseArea.origin.x, baseArea.origin.y + secH, baseArea.size.width,
+                            MAX(0.0f, baseArea.size.height - secH));
+        }
+    }
     if (!tracks) return;
     NSArray<NSDictionary *> *list = [self shown:tracks];
     if (list.count == 0 && self.filterText.length > 0) {
@@ -455,6 +514,96 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
     }
     // [MAP] TracksPage.kt:212-217 云盘空歌单分支：CloudDrives.id/note 在 Calenor 无后端 → 恒不命中（差异点 D1）
     [self drawViews:self.area tracks:tracks list:list];
+}
+
+// 搜索页聚合分区：歌曲列表上方固定显示最多 5 位歌手 / 5 个歌单，行可点击
+- (CGFloat)drawSearchSections:(CGRect)area {
+    DgLibrary *lib = DgLibrary.shared;
+    NSMutableArray<NSDictionary *> *artists = [NSMutableArray array];
+    for (id obj in lib.searchArtists) {
+        if (artists.count >= 5) break;
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *d = (NSDictionary *)obj;
+        if (DgSearchName(d).length == 0) continue;
+        [artists addObject:d];
+    }
+    NSMutableArray<NSDictionary *> *playlists = [NSMutableArray array];
+    for (id obj in lib.searchPlaylists) {
+        if (playlists.count >= 5) break;
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *d = (NSDictionary *)obj;
+        NSDictionary *src = DgSearchPlaylistSource(d);
+        if (DgSearchName(d).length == 0 && DgSearchName(src).length == 0) continue;
+        if (DgSearchId(src).longLongValue <= 0) continue;
+        [playlists addObject:d];
+    }
+    if (artists.count == 0 && playlists.count == 0) return 0.0f;
+    CGFloat gap = 16.0f;
+    BOOL split = area.size.width >= 360.0f && artists.count > 0 && playlists.count > 0;
+    CGFloat colW = split ? (area.size.width - gap) / 2.0f : area.size.width;
+    CGFloat limitY = CGRectGetMaxY(area) - _ui.bottomInset;
+    CGFloat artH = 0.0f, plH = 0.0f;
+    if (artists.count > 0)
+        artH = [self drawSearchSection:artists artist:YES x:area.origin.x y:area.origin.y
+                                 width:colW limitY:limitY];
+    if (playlists.count > 0) {
+        CGFloat px = split ? (area.origin.x + colW + gap) : area.origin.x;
+        CGFloat py = split ? area.origin.y : (area.origin.y + artH + (artH > 0.0f ? 6.0f : 0.0f));
+        plH = [self drawSearchSection:playlists artist:NO x:px y:py
+                                width:colW limitY:limitY];
+    }
+    CGFloat used = split ? MAX(artH, plH) : (artH + (artH > 0.0f && plH > 0.0f ? 6.0f : 0.0f) + plH);
+    return MIN(used, area.size.height);
+}
+
+- (CGFloat)drawSearchSection:(NSArray<NSDictionary *> *)items artist:(BOOL)artist x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width limitY:(CGFloat)limitY {
+    if (items.count == 0) return 0.0f;
+    CGFloat titleH = 20.0f;
+    CGFloat rowH = 30.0f;
+    [_ui text:(artist ? @"歌手" : @"歌单") x:x + 12.0f y:y size:12.0f color:DgTextSecondary font:DgFontSemibold];
+    CGFloat rowY = y + titleH;
+    NSUInteger drawn = 0;
+    for (NSDictionary *d in items) {
+        if (rowY + rowH > limitY + 0.5f) break;
+        CGRect row = DgB(x + 2.0f, rowY, width - 4.0f, rowH - 2.0f);
+        if ([_ui hover:row]) [_ui card:row color:DgCardHover radius:8.0f];
+        CGFloat thumb = 22.0f;
+        CGRect tb = DgB(row.origin.x + 6.0f, row.origin.y + (row.size.height - thumb) / 2.0f, thumb, thumb);
+        CGFloat tx = CGRectGetMaxX(tb) + 8.0f;
+        if (artist) {
+            NSString *aid = DgSearchId(d);
+            NSString *name = DgSearchName(d);
+            NSString *ident = [NSString stringWithFormat:@"sa|%@", aid.length > 0 ? aid : name];
+            UIImage *img = [DgCovers.shared roundedIdentity:ident url:DgSearchCover(d) factor:0.5f];
+            if (img) [_ui drawCover:tb tex:img radius:thumb / 2.0f];
+            else [_ui.ctx drawShape:tb style:DgShape(DgTrackColor, thumb / 2.0f)];
+            NSString *shown = [_ui trim:name maxW:CGRectGetMaxX(row) - 10.0f - tx size:13.0f font:DgFontMedium];
+            [_ui text:shown x:tx cy:CGRectGetMidY(row) size:13.0f color:DgTextPrimary font:DgFontMedium];
+            DgArtistRef *ref = [DgArtistRef new];
+            ref.aid = aid;
+            ref.name = name;
+            [_ui addHit:row key:nil action:^{ [self.screen openArtist:ref]; }];
+        } else {
+            NSDictionary *src = DgSearchPlaylistSource(d);
+            long long pid = DgSearchId(src).longLongValue;
+            NSString *name = DgSearchName(d);
+            if (name.length == 0) name = DgSearchName(src);
+            DgPlaylist *p = [DgPlaylist fromDict:src];
+            p.pid = pid;
+            if (p.name.length == 0) p.name = name;
+            if (p.coverUrl.length == 0) p.coverUrl = DgSearchCover(d);
+            UIImage *img = [DgCovers.shared playlistRounded:p factor:0.12f];
+            if (img) [_ui drawCover:tb tex:img radius:6.0f];
+            else [_ui.ctx drawShape:tb style:DgShape(DgTrackColor, 6.0f)];
+            NSString *shown = [_ui trim:name maxW:CGRectGetMaxX(row) - 10.0f - tx size:13.0f font:DgFontMedium];
+            [_ui text:shown x:tx cy:CGRectGetMidY(row) size:13.0f color:DgTextPrimary font:DgFontMedium];
+            [_ui addHit:row key:nil action:^{ [self.screen openPlaylist:p from:@(DgPageSEARCH)]; }];
+        }
+        drawn++;
+        rowY += rowH;
+    }
+    if (drawn == 0) return 0.0f;
+    return titleH + (CGFloat)drawn * rowH + 6.0f;
 }
 
 // [MAP] musicui/TracksPage.kt:227-253 drawViews
@@ -1169,7 +1318,6 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
             CGFloat x = area.origin.x + xOff + c * (coverW + gap);
             CGFloat y = area.origin.y + r * rowH - _pos;
             [_ui itemAnim:(r - firstRow) * cols + c block:^{
-                CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGridCell);
                 CGRect cover = DgB(x, y, coverW, coverW);
                 CGRect cell = DgB(x, y, coverW, rowH - 6.0f);
                 BOOL hov = [_ui hover:cell] && DgContainsInt(clip, _ui.mx, _ui.my);
@@ -1178,21 +1326,31 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
                 }
                 // v1.7.5：CoverCache.playlistRounded（非 Large）
                 // 【-36 R3】Grid 封面三态占位；key 与 playlistRounded 内部构造一致（Data.m:752）
+                CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGridCoverFetch);
                 UIImage *gridTex = [DgCovers.shared playlistRounded:p factor:0.08f];
-                if (gridTex) [_ui drawCover:cover tex:gridTex radius:12.0f];
-                else DgDrawCoverPlaceholder(_ui, cover, 12.0f, [DgCovers.shared stateForKey:[DgCovers playlistKey:p factor:0.08f]]);
+                CalenorPanelPerfScopeExit(CalenorPanelPerfTagGridCoverFetch);
+                if (gridTex) {
+                    CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGridCoverDraw);
+                    [_ui drawCover:cover tex:gridTex radius:12.0f];
+                    CalenorPanelPerfScopeExit(CalenorPanelPerfTagGridCoverDraw);
+                } else {
+                    CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGridPlaceholder);
+                    DgDrawCoverPlaceholder(_ui, cover, 12.0f, [DgCovers.shared stateForKey:[DgCovers playlistKey:p factor:0.08f]]);
+                    CalenorPanelPerfScopeExit(CalenorPanelPerfTagGridPlaceholder);
+                }
                 if (hov) {
                     CGRect pb = DgB(CGRectGetMaxX(cover) - 40.0f, CGRectGetMaxY(cover) - 40.0f, 30.0f, 30.0f);
                     [_ui.ctx drawShape:pb style:DgShape(DgRed, 15.0f)];
                     [_ui tri:1 cx:pb.origin.x + 16.0f cy:pb.origin.y + 15.0f h:12.0f w:9.96f color:DgTextPrimary]; // 【-34 B-GLYPH】
                 }
+                CalenorPanelPerfScopeEnter(CalenorPanelPerfTagGridTextWrap);
                 NSArray<NSString *> *lines = DgCachedWrap2Tag(p, 0, p.name, coverW - 4.0f, 12.0f, DgFontMedium, _ui.mt);
+                CalenorPanelPerfScopeExit(CalenorPanelPerfTagGridTextWrap);
                 NSUInteger lineCount = lines.count;
                 for (NSUInteger li = 0; li < lineCount; li++) {
                     [_ui text:lines[li] x:x + 2.0f y:CGRectGetMaxY(cover) + 8.0f + li * 15.0f size:12.0f color:DgTextPrimary font:DgFontMedium];
                 }
                 [_ui addHit:DgIntersect(cell, area) key:nil action:^{ [self.screen openPlaylist:p from:@(gridFromPage)]; }];
-                CalenorPanelPerfScopeExit(CalenorPanelPerfTagGridCell);
             }];
         }
     }

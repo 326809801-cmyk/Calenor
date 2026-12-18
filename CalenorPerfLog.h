@@ -77,6 +77,15 @@ typedef NS_ENUM(NSInteger, CalenorPanelPerfTag) {
     CalenorPanelPerfTagPagePrepare,   // 页面状态/焦点/过滤准备
     CalenorPanelPerfTagFrameLayout,   // 帧布局：prepareFrame + 输入同步 + 代理滚动
     CalenorPanelPerfTagFrameCommit,   // 帧提交：签名失效 + 内容/底栏重绘 + 背景层
+    // 面板深挖分段：歌单网格 cell 拆段 + 页面缓存 / 宿主显示 / 音量拖动
+    CalenorPanelPerfTagGridCoverFetch,   // gridCell：封面取图 / 派生等待
+    CalenorPanelPerfTagGridCoverDraw,    // gridCell：drawCover 绘制
+    CalenorPanelPerfTagGridTextWrap,     // gridCell：标题换行（wrap 查询）
+    CalenorPanelPerfTagGridPlaceholder,  // gridCell：三态占位绘制
+    CalenorPanelPerfTagPageCacheHit,     // 页面缓存命中
+    CalenorPanelPerfTagPageCacheMiss,    // 页面缓存未命中
+    CalenorPanelPerfTagHostShowForce,    // 宿主强制显示 / 补帧
+    CalenorPanelPerfTagVolumeDrag,       // 音量滑块拖动
     CalenorPanelPerfTagCount
 };
 

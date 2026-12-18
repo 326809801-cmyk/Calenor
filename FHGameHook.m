@@ -1,11 +1,12 @@
-// FHGameHook.m —— v5-P1 只读探针：slot91 + slot 0xD60 双槽位纯透传
+// FHGameHook.m —— slot91/d60/slot89 钩子 + F0 宽相盒/窄相垫 + F-19 追踪吸附（R106 起 snap 写 P+0）
 //
-// 目标：不放大、不还原、不写任何游戏内存；只收集真机 LR / 配对 / 退出路径证据，
-//       为下一轮 R2（放大→判定→还原窗口）的 go/no-go 提供数据。
-//
-// 铁律：任何一步校验不过就跳过该槽。最坏情况 = 不生效，绝不闪退。
-// 铁律：绝不调用 vm_region_64（实测在本进程必崩）。
-// 铁律：除两个 vtable 槽位外，不写 actor+0x290、不写 *(actor+0x288)+0x18 等共享内存。
+// 当前写入面（均带守卫/读回/失败回滚，校验不过即跳过，最坏情况 = 不生效，绝不闪退）：
+//   1) __DATA_CONST 中已校验的 vtable 槽指针（slot91 / slot89 / 候选 vtable+0x158 / BlockSource vtable+0xF0）；
+//   2) F0 宽相查询盒：只把入参 x2 换成本插件静态副本 gFishBox，原盒零触碰；
+//   3) 窄相分轴垫：仅在候选谓词返回后写寄存器 d9–d12（数值由 W/H 映射）；
+//   4) F-19 位置 snap：仅写钩子 P=*(hook+0x288) 的 P+0 Vec3（写后读回校验，失败回滚上一帧）。
+// 铁律：不写候选实体 AABB（actor+0x290 指向的共享 6-float 盒）、不写旧 +0x6F4 调参字段、
+//       不写 __TEXT、不调用 vm_region_64（实测在本进程必崩）。
 
 #import "FHGameHook.h"
 #import "FHCommon.h"
@@ -41,11 +42,11 @@
 // slot 91 原函数（__TEXT 内，尾调用）
 #define FH_SLOT91_ORIG_VA 0x106FB714CULL
 
-// AABB 指针在 actor+0x290（仅保留取证定义；P1 不读不写）
+// 候选实体 AABB 指针在 actor+0x290（只读；6 个 float = min.xyz / max.xyz）
 #define FH_BOX_OFF       0x290ULL
 
 // ─────────────────────────────────────────────────────────────
-// v5-P1 还原槽常量（静态 VA，运行期地址 = VA + slide）
+// 还原槽常量（静态 VA，运行期地址 = VA + slide；R61 起该槽安装停用，仅留取证常量）
 // 依据：PROBE_VERIFY.md §①-12 / §①-13 / §3.2
 // ─────────────────────────────────────────────────────────────
 // slot 0xD60（判定前 .67C8 与判定后 .68D4 都走这个槽；目标为谓词 mov w0,#0; ret）
@@ -68,12 +69,11 @@
                                              // 该计数保留作"0x2D8 新调用点探测器"，常态=0，非零=出现结构性新调用路径，需立即上报取证
 
 // ─────────────────────────────────────────────────────────────
-// 【v5-R0 对照组开关】
-//   FH_KILL_AABB = 1 → 完全不碰 AABB；FHBoxEnlarge 及其记录表被 #if 整体剥离
-//   FH_KILL_AABB = 0 → 正常放大（v4 行为，P1 不使用）
-// ─────────────────────────────────────────────────────────────
-#define FH_KILL_AABB     1
-
+// 候选 AABB 只读说明（旧 FHBoxEnlarge / FH_KILL_AABB 原地写路径已移除）
+// 证据：候选实体盒指针 = *(actor+0x290)，6 个 float = min.xyz / max.xyz（F-12/F-18 只读链路已对账）。
+// 旧 FHBoxEnlarge 会在 slot91 judge 期原地改共享实体盒；但 slot91 返回后到候选遍历结束之间
+// 本插件没有可控且已证实的“判定后还原”调用点（旧 0xD60 还原槽经 R61 证实落在 LeashKnot 表外，已停用），
+// 提前放大无法保证赛后还原，会污染物理/渲染/其他实体查询，故不恢复写路径；改为只读快照供 homing 使用。
 // ─────────────────────────────────────────────────────────────
 // P3.3 安全读：vm_read_overwrite Mach 只读 syscall。
 // 不再安装崩溃信号 handler，不使用长跳转、信号动作或信号注册接口，
@@ -113,8 +113,9 @@ static BOOL FHReadablePointer(uint64_t p) {
     return p >= 0x10000ULL && (p & 7ULL) == 0;
 }
 
-// 非对齐安全 8 字节只读：钩子位置三元组落在 +0x6F4/+0x6F8/+0x6FC（4 对齐，非 8 对齐），
+// 非对齐安全 8 字节只读：钩子真实位置 P=*(hook+0x288) 的 Vec3 落在 P+0，只保证 4 字节对齐，
 // FHSafeReadU64 的 8 对齐守卫会拒读；Mach VM 拷贝本身支持非对齐，故单列本 helper。
+// （旧 +0x6F4/+0x6F8/+0x6FC 已证实是物理调参字段 0.4/1.5/int5，不是位置，不再参与读写。）
 static int FHReadUnalignedU64(uint64_t addr, uint64_t *out) {
     if (out) *out = 0;
     if (addr < 0x1000ULL) return 0;
@@ -130,7 +131,7 @@ static int FHReadUnalignedU64(uint64_t addr, uint64_t *out) {
 }
 
 // R61：读钩子真实位置——P=*(hook+0x288)，位置在 P+0（Vec3）；旧的 +0x6F4/+0x6F8/+0x6FC 是
-// 物理调参字段 0.4/1.5/int5，不是位置，导致 F0 扫掠恒为 0。只读，不写游戏内存。
+// 物理调参字段 0.4/1.5/int5，不是位置，导致 F0 扫掠恒为 0。本函数只读；写回点见 FHF19Update（写 P+0）。
 static int FHReadHookPos(uint64_t hook, float out[3]) {
     if (!FHReadablePointer(hook)) return 0;
     uint64_t p = 0;
@@ -145,133 +146,20 @@ static int FHReadHookPos(uint64_t hook, float out[3]) {
     return 1;
 }
 
-// ─────────────────────────────────────────────────────────────
-// AABB 记录表 + 放大函数：仅在 FH_KILL_AABB = 0（v4 行为）时参与编译。
-// P1（FH_KILL_AABB = 1）下本节整体被 #if 剥离，二进制内不保留 AABB 写路径。
-// ─────────────────────────────────────────────────────────────
-#if !FH_KILL_AABB
-
-#define FH_BOX_SLOTS 24
-
-typedef struct {
-    void *owner;     // this 指针
-    float half[3];   // 原始半尺寸 (x,y,z)
-    int   valid;
-} FHBoxRec;
-
-static FHBoxRec gBoxRecs[FH_BOX_SLOTS];
-static int      gBoxRecCount = 0;
-static int      gBoxLogBudget = 6;   // 只记前几次，避免刷屏
-
-static FHBoxRec *FHBoxFind(void *owner) {
-    for (int i = 0; i < FH_BOX_SLOTS; i++) {
-        if (gBoxRecs[i].valid && gBoxRecs[i].owner == owner) return &gBoxRecs[i];
-    }
-    return NULL;
+// 候选 AABB 只读：一次 vm_read_overwrite 读 6 个 float（min.xyz / max.xyz，24 字节）。
+// 失败不触碰 out 之外的内存，调用方按“盒无效”降级。
+static int FHSafeRead6Floats(uint64_t addr, float out[6]) {
+    if (!out || !FHReadablePointer(addr)) return 0;
+    uint64_t buf[3] = {0, 0, 0};
+    vm_size_t sz = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(),
+                                         (vm_address_t)addr,
+                                         sizeof(buf),
+                                         (vm_address_t)buf, &sz);
+    if (kr != KERN_SUCCESS || sz != sizeof(buf)) return 0;
+    memcpy(out, buf, sizeof(buf));
+    return 1;
 }
-
-static FHBoxRec *FHBoxAdd(void *owner, const float half[3]) {
-    int idx = -1;
-    for (int i = 0; i < FH_BOX_SLOTS; i++) {
-        if (!gBoxRecs[i].valid) { idx = i; break; }
-    }
-    if (idx < 0) {
-        // 表满：整体清空后重来（安全降级，代价只是重新记录一次原始尺寸）
-        for (int i = 0; i < FH_BOX_SLOTS; i++) gBoxRecs[i].valid = 0;
-        gBoxRecCount = 0;
-        idx = 0;
-    }
-    FHBoxRec *r = &gBoxRecs[idx];
-    r->owner = owner;
-    r->half[0] = half[0]; r->half[1] = half[1]; r->half[2] = half[2];
-    r->valid = 1;
-    gBoxRecCount++;
-    return r;
-}
-
-// 放大 this+0x290 处的 AABB（6 个 float：min.xyz / max.xyz）
-static void FHBoxEnlarge(void *this) {
-    if (this == NULL) return;
-    if (!FHEnabled()) return;
-
-    float R = FHRange();
-    if (!(R > 0.0f)) return;
-
-    // 读 AABB 指针
-    float *box = NULL;
-    memcpy(&box, (char *)this + FH_BOX_OFF, sizeof(box));
-    if (box == NULL) return;
-
-    float mn[3], mx[3];
-    memcpy(mn, box, sizeof(mn));
-    memcpy(mx, box + 3, sizeof(mx));
-
-    // 校验：有限、min<=max、尺寸不离谱
-    for (int i = 0; i < 3; i++) {
-        if (!isfinite(mn[i]) || !isfinite(mx[i])) return;
-        if (mn[i] > mx[i]) return;
-        if ((mx[i] - mn[i]) > 32.0f) return;   // 脏数据，放弃
-    }
-
-    // 取原始半尺寸
-    FHBoxRec *rec = FHBoxFind(this);
-    if (rec == NULL) {
-        float half[3];
-        for (int i = 0; i < 3; i++) {
-            half[i] = (mx[i] - mn[i]) * 0.5f;
-            if (half[i] < 0.0f) half[i] = 0.0f;
-            if (half[i] > 8.0f) half[i] = 8.0f;   // 夹紧，防止异常
-        }
-        rec = FHBoxAdd(this, half);
-        if (rec == NULL) return;
-    }
-
-    // 当前中心
-    float c[3];
-    for (int i = 0; i < 3; i++) c[i] = (mn[i] + mx[i]) * 0.5f;
-
-    // 目标半尺寸 = 原始 + R
-    float nh[3];
-    for (int i = 0; i < 3; i++) nh[i] = rec->half[i] + R;
-
-    float newMn[3], newMx[3];
-    for (int i = 0; i < 3; i++) {
-        newMn[i] = c[i] - nh[i];
-        newMx[i] = c[i] + nh[i];
-    }
-
-    // 写入
-    memcpy(box, newMn, sizeof(newMn));
-    memcpy(box + 3, newMx, sizeof(newMx));
-
-    // 读回校验
-    float rbMn[3], rbMx[3];
-    memcpy(rbMn, box, sizeof(rbMn));
-    memcpy(rbMx, box + 3, sizeof(rbMx));
-    int ok = 1;
-    for (int i = 0; i < 3; i++) {
-        if (fabsf(rbMn[i] - newMn[i]) > 1e-4f) ok = 0;
-        if (fabsf(rbMx[i] - newMx[i]) > 1e-4f) ok = 0;
-    }
-
-    if (gBoxLogBudget > 0) {
-        gBoxLogBudget--;
-        FHLog(@"AABB 改前 min=(%.4f,%.4f,%.4f) max=(%.4f,%.4f,%.4f)",
-              mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
-        FHLog(@"AABB 改后 min=(%.4f,%.4f,%.4f) max=(%.4f,%.4f,%.4f) 读回校验=%@",
-              rbMn[0], rbMn[1], rbMn[2], rbMx[0], rbMx[1], rbMx[2],
-              ok ? @"通过" : @"失败");
-    }
-
-    if (!ok) {
-        // 读回不一致：还原，绝不留脏数据
-        memcpy(box, mn, sizeof(mn));
-        memcpy(box + 3, mx, sizeof(mx));
-        FHLog(@"AABB 读回失败，已还原");
-    }
-}
-
-#endif  // !FH_KILL_AABB
 
 // ─────────────────────────────────────────────────────────────
 // 槽位原函数指针与调用计数
@@ -285,12 +173,12 @@ static void *gSlot91OrigFrozen = NULL;
 static unsigned char (*gRestoreOrigFrozen)(void *) = NULL;
 static volatile int gHookCallCount = 0;
 
-// ── P3.7 B2 射程式：slot91 返回体指纹 + 守卫式换入 ──
+// ── P3.7 B2 射程式：slot91 返回体指纹 + 守卫（只读诊断；换入通道已永久停用） ──
 // 证据：judge_disasm .5818/.5D34/.5D6C slot91 返回值→x1，随后 vtable[0x230](x22, x1, 0)
 // =实体抓取调用（fetchEntities），候选名单的上游就是该返回体。
-// 机制：形状指纹成立且连续 5 次稳定才"武装"；武装后 R>0 时把返回指针换为扩盒副本
-// （静态缓冲，原对象零触碰——保原版内存不变）。任何形状/delta 异常立即解除。
-// 最坏=不生效不崩：换入的是合法 AABB，fetchEntities 只会多/少抓候选，不崩。
+// R32 证伪“返回体是 AABB”：slot91 原函数体为 `add x0,x0,#0x120`，返回 FishingHook 成员容器
+// （begin/end 指针对），不是 6-float AABB；把返回指针换成扩盒副本会污染候选链，故永久停用。
+// 下方指纹/武装/验尸计数仅作只读诊断，ret 始终透传 orig 返回值。
 static volatile long long gS91FpSeq        = 0;   // 指纹序号
 static volatile long long gFetchLastDelta  = 0;   // 上次 ret-this 偏移
 static volatile int       gFetchShapeRun   = 0;   // 连续形状成立计数
@@ -316,9 +204,10 @@ static int FHBoxPlausible(const float f[6]) {
 // 证据链：judge_disasm .5780/.578C/.57A0/.57AC 四条 fmov ±1.0 → x29-0x98/-0xA8（鱼钩位置±1 盒）
 // → .57C8 0x10A93EFA0 构造 AABB 至 sp+0xA8 → .57CC 载 x21->vtable[0xF0]、x2=sp+0xA8
 // → .57EC blr → .57F0 ldp x28,x25,[sp,#0x18] = 候选列表（entry_sp+0x18/+0x20 同源）。
-// 机制：slot91 hook 判定站点懒安装（判定帧 prologue 保存 x21 于 entry_sp+0x1A8）；
-// slot0xF0 hook 内 LR==0x106FB57F0 判别鱼抓取站点，R>0 且形状成立时换入扩盒副本（1+R 倍）。
-// 原盒零触碰（x2 换为插件静态副本）；非该站点调用 100% 透传（Level 通用方法，物理/渲染零波及）。
+// 机制：slot0xF0 hook 由判定帧 asm 入口采集的寄存器 x21 判定站点懒安装（见 P3.12）；
+// slot0xF0 hook 内 LR==0x106FB57F0 判别鱼抓取站点，碰撞箱增强开启且盒形状成立时按
+// W/H 映射后的宽相半宽（≤4 格，另加穿体扫掠）换入扩盒副本。
+// 原盒零触碰（x2 换为插件静态副本）；非该站点调用 100% 透传（BlockSource 通用方法，物理/渲染零波及）。
 #define FH_FISHFETCH_LR_STATIC 0x106FB57F0ULL   // slot0xF0 鱼抓取调用返回点（judge_disasm .57F0）
 #define FH_LEVEL_VTABLE_SLOT   0xF0ULL          // x21(BlockSource) vtable 槽位
 // P3.14 类身份守卫：x21 真判定对象经 slide=0x598000 校正后 = BlockSource（RTTI 名 11BlockSource）
@@ -437,7 +326,8 @@ static void *const gScanThunks[6] = {
     (void *)&FHScanThunk3, (void *)&FHScanThunk4, (void *)&FHScanThunk5
 };
 
-// slot0xF0 替代逻辑（C 侧）：判别鱼抓取站点（LR==.57F0），R>0 且盒形状成立时换入扩盒副本（1+R 倍）。
+// slot0xF0 替代逻辑（C 侧）：判别鱼抓取站点（LR==.57F0），碰撞箱增强 ON 且盒形状成立时
+// 按 W/H 映射后的宽相半宽（+ 穿体扫掠）换入静态扩盒副本；OFF/形状失败则原盒直通。
 // P3.14 关键修复：真正装进 vtable[0xF0] 的是下方 asm 包装 _FHFetchBoxHook2——它先在序言前捕获 x8(sret)，
 //   再调本函数算新盒，最后透传 x8 尾调 orig。BlockSource vtable[0xF0] 经 x8 返回候选列表
 //   （judge .57D4 add x8,sp,#0x18 → .57F0 ldp x28,x25,[sp,#0x18]），不透传 x8 会把返回体写到垃圾地址。
@@ -488,7 +378,8 @@ static void *FHFetchBoxLogic(void *level, void *hookActor, void *box, uint64_t r
                   (double)queryHalfW, (double)queryHalfH);
         }
         if (shape) {
-            // 盒心不动；X/Z 半宽 = max(原半宽, gF0BoxW)，Y 半高 = max(原半高, gF0BoxH)。
+            // 盒心不动；X/Z 半宽 = max(原半宽, queryHalfW)，Y 半高 = max(原半高, queryHalfH)。
+            // 该盒只用于筛取候选，不改最终线段-盒判定；窄相判定另由 d9–d12 分轴垫增强。
             // 穿体扫掠：按钩子本 tick 位移量各轴膨胀查询盒（工程等价 segment-AABB），
             // 位移超 FH_F0_SWEEP_MAX 截断；零分配、纯标量增量。
             float cx = 0.5f * (f[0] + f[3]), cy = 0.5f * (f[1] + f[4]), cz = 0.5f * (f[2] + f[5]);
@@ -576,7 +467,7 @@ __asm__(
 extern void FHFetchBoxHook2(void);
 
 // ─────────────────────────────────────────────────────────────
-// v5-P1 探针状态（进程内标志与计数；不写任何游戏内存）
+// 探针状态（进程内标志与计数；本区只读采集，不改游戏状态）
 // ─────────────────────────────────────────────────────────────
 
 #define FH_PROBE_SLOTS 16
@@ -731,8 +622,9 @@ static const uint64_t gPlayerTypeInfoStatic[3] = {
 static volatile long long gEntityPlayerFamily = 0;     // 候选中 Player 族计数（只读诊断）
 
 // ── F-12/F-13 运行时自采集探针（只读；首判定帧采集一次，不逐帧循环、不分配）──
-// ① 钩子自身字段窗口：this+0x6C0 起 16 字。已知锚点：+0x6F4/+0x6F8 位置浮点、
-//    +0x720 double 态、+0x724 倒计时 int、+0x73C bool；速度向量偏移未闭合，整窗 dump 对账。
+// ① 钩子自身字段窗口：this+0x6C0 起 16 字。已知锚点：+0x720 double 态、+0x724 倒计时 int、
+//    +0x73C bool；+0x6F4/+0x6F8/+0x6FC 已证实是物理调参字段（0.4/1.5/int5），仅保留原始 dump 作证，
+//    真实位置统一走 FHReadHookPos（P=*(hook+0x288), P+0）；速度向量偏移未闭合，整窗 dump 对账。
 #define FH_F12_WIN_N 16
 static uint64_t gF12HookWin[FH_F12_WIN_N];
 static int      gF12HookWinOk[FH_F12_WIN_N];
@@ -779,25 +671,35 @@ static char               gSelMobName[56];
 
 // ── F-18 目标规则（宽口径）：玩家/生物(含 fallback)入候选池，玩家优先排序，自身排除 ──
 // 最近目标 O(1) 双层：玩家层 gF18TargetPlayer 优先；无玩家时取生物层 gF18TargetMob。
-// 盒心 − 钩子位置 的距离² 比较（沿用已快照盒/位置，不新增循环）。
+// 盒心 − 钩子位置 的距离² 比较（沿用已快照盒/位置）；同时快照目标 AABB 半尺寸供 F-19 homing 用。
 static volatile void      *gF18TargetPlayer = NULL;
 static char               gF18TargetName[56];
 static float              gF18TargetCenter[3];
+static float              gF18TargetHalf[3];       // 目标 AABB 半尺寸（x/y/z，0=无有效盒）
+static volatile int       gF18TargetBoxOk = 0;
 static volatile float     gF18TargetDist2 = -1.0f;  // <0 = 位置/盒快照未闭合，距离未知
 static volatile void      *gF18TargetMob   = NULL;  // 生物/fallback 层最近目标（玩家缺席时兜底）
 static char               gF18MobName[56];
 static float              gF18MobCenter[3];
+static float              gF18MobHalf[3];
+static volatile int       gF18MobBoxOk = 0;
 static volatile float     gF18MobDist2 = -1.0f;
-// ❓ 候选位置字段偏移 / 钩子位置偏移未全部闭合，距离本轮不计算，占位 -1.0（预留）。
-__attribute__((unused))
-static volatile float     gSelNearestPlayerDist = -1.0f;
-__attribute__((unused))
-static volatile float     gSelNearestMobDist    = -1.0f;
-// 最近候选 AABB 快照（actor+0x290 盒指针 → 6 float），供下一轮距离/位置对账。
+// 最近候选 AABB 快照（actor+0x290 盒指针 → 6 float），供状态卡对账。
 static uint64_t gF12CandBoxPtr = 0;
 static float    gF12CandBox[6];
 static int      gF12CandBoxOk = 0;
-// 钩子自身位置浮点快照（+0x6F4/+0x6F8/+0x6FC；证据 04 §4 锚点），距离计算预留。
+// 每判定帧候选 AABB 只读记录（最近一帧最多留存 FH_CAND_BOX_SLOTS 个，诊断+验证目标半盒；不写实体内存）。
+#define FH_CAND_BOX_SLOTS 8
+typedef struct {
+    uint64_t entity;
+    float    center[3];
+    float    half[3];
+    int      valid;
+} FHCandBoxRec;
+static FHCandBoxRec gCandBoxRecs[FH_CAND_BOX_SLOTS];
+static volatile long long gCandBoxRecorded = 0; // 扫描中成功记录 AABB 的候选数（跨帧累计）
+static volatile long long gCandBoxBad      = 0; // AABB 读失败/形状非法跳过数（跨帧累计）
+// 钩子自身位置快照（R61：P=*(hook+0x288) 的 P+0；旧的 +0x6F4 是调参字段，不作位置）。
 static float    gF12HookPos[3];
 static int      gF12HookPosOk = 0;
 
@@ -819,13 +721,14 @@ static volatile long long gLockFarCount    = 0;
 static volatile int       gOmniSearchOn = 0;
 static volatile long long gOmniTicks    = 0;
 
-// ── F-19 数据驱动强制吸附（骨架；写通道待真机闭合偏移，编译期默认不写内存）──
-// 路线：每判定帧取 F-18 最近目标（玩家优先）→ 钩子坐标直接 snap 到目标盒心 → 进半径强制命中。
-// R32 暴力吸附授权：轨迹畸形乱走可接受；不做插值/步进/惯性，帧级直写。
-// 写范围红线：仅钩子自身 +0x6F4/+0x6F8/+0x6FC 三个 float；不写速度字段、不写命中状态、
-//   不碰 __TEXT、不做全局扫描。写前有限性校验 + 写后读回校验，失败回滚上一帧坐标。
-// ❓ 未闭合：目标实体自身位置字段偏移（现以 AABB 盒心代替）；+0x6F4 三元组与物理/渲染同源性、
-//   写后是否被物理帧覆盖，待真机确认；命中兜底字段偏移与代理槽位仍未定位。
+// ── F-19 数据驱动强制吸附（R106：写通道已闭合到 P=*(hook+0x288) 的 P+0 Vec3）──
+// 路线：每判定帧取 F-18 最近目标（玩家优先，盒心+目标 AABB 半尺寸）→ 钩子坐标 snap 朝盒心推进；
+//   碰撞箱增强 ON 且目标盒有效时带 AABB 半径/提前量：接近到盒面外 0.15 格停住、方向仍指盒心。
+// R32 暴力吸附授权：轨迹畸形乱走可接受；不做插值/惯性，帧级直写。
+// 写范围红线：仅钩子自身 P+0 三个 float；不写速度字段、不写命中状态、不写候选实体 AABB、
+//   不写旧 +0x6F4/+0x6F8/+0x6FC 调参字段、不碰 __TEXT、不做全局扫描。
+//   写前有限性/世界边界校验 + 写后读回校验，失败回滚上一帧坐标。
+// ❓ 未闭合：命中兜底字段偏移与代理槽位仍未定位（兜底设计上不接，交原版判定）。
 #define FH19_WRITE_ALLOWED   1
 #define FH19_RING_N          8
 #define FH19_LOCK_RADIUS     1.0f    // 进入命中半径（格；阈值待真机调）
@@ -840,9 +743,8 @@ static volatile long long gOmniTicks    = 0;
 // 写频降半：1=隔帧写入（每两判定帧写一次），0=每帧写。判定/校验/记账每帧照常。
 #define FH19_WRITE_HALVE     0
 // ── 变体编译开关 ──────────────────────────────────────────────
-// FixUI 定盘：坐标 snap 默认关（保留编译期可开），F0 宽相盒为主力命中机制。
-// A 包（默认 FH19_SNAP_DEFAULT=0）：命中兜底禁用（设计上从不接 C 通道）+ 坐标 snap 默认关，纯原版追击。
-// 需开 snap 时编译加 -DFH19_SNAP_DEFAULT=1；状态卡按实际宏打印变体标签。
+// R106 定盘：坐标 snap 默认开（FH19_SNAP_DEFAULT=1，写 P+0）；命中兜底禁用（设计上从不接 C 通道）。
+// 需关闭 snap 做纯原版追击对照时编译加 -DFH19_SNAP_DEFAULT=0；状态卡按实际宏打印变体标签。
 #ifndef FH19_SNAP_DEFAULT
 #define FH19_SNAP_DEFAULT    1  // R106：真实位置通道已闭合(P=*(hook+0x288), 坐标 P+0)，恢复追踪吸附 snap
 #endif
@@ -860,8 +762,16 @@ static char               gF19TargetName[56];
 static float              gF19TargetCenter[3];
 static float              gF19HookCenter[3];
 static volatile float     gF19Dist2      = -1.0f;
-// 多帧钩子位置环（首 N 判定帧只读采集）：真机对照帧间差分，确认 +0x6F4/+0x6F8/+0x6FC 为位置字段、
-// 并识别速度向量偏移；零逐帧分配。
+// 目标 AABB 半径/提前量（开关A ON 且目标盒有效时生效；OFF/无效时全 0 → 退回纯盒心 snap）
+#define FH19_BOX_LEAD        0.15f   // 盒外提前量（格）：接近时停在盒面外 0.15 格，前进方向仍指盒心
+#define FH19_BOX_HALF_MAX    8.0f    // 单轴半尺寸夹紧上限（格）
+static float              gF19TargetHalf[3] = {0, 0, 0};
+static volatile int       gF19TargetBoxOk = 0;     // 1=本帧使用目标 AABB 半径/提前量
+static volatile float     gF19BoxRadius   = 0.0f;  // 沿“盒心→钩子”方向的 AABB 表面半径（格）
+static volatile float     gF19BoxGap      = -1.0f; // 钩子到盒面沿该方向距离（>0=盒外）
+static volatile long long gF19BoxLeadClamp = 0;    // 因盒外提前量截停/保持的次数（跨帧累计）
+// 多帧钩子位置环（首 N 判定帧只读采集）：R61 已证实真实位置在 P+0；保留帧间差分对账证据，
+// 零逐帧分配。
 static float              gF19PosRing[FH19_RING_N][3];
 static int                gF19PosRingOk[FH19_RING_N];
 static int                gF19PosRingN   = 0;
@@ -907,14 +817,12 @@ static float              gF19PrevDist2     = -1.0f; // 上一帧距离²（掉�
 // 钩子生命周期锚点（只读）：+0x71C 指针态（active 期非空，过期/回收清空；语义 ❓ 待真机对账）。
 #define FH19_ACTIVE_OFF 0x71CULL
 
-// ── F-19 三处接入点预留位（偏移/入口真机闭合前全部保持 0/NULL；写通道编译期关闭）──
-// 接入点 A：钩子坐标写回偏移（x/y/z，float，相对 hook 基址）。
-//   读锚点已实测：+0x6F4(x)/+0x6F8(y)/+0x6FC(z)（证据 04 §2/§5.1）；本轮暴力路径只写这三处。
-//   候选位置写槽（证据 04 §2 覆写簇，槽→方法名静态未闭合）：vtable+0x578 → fn 0x106FB7A1C
+// ── F-19 接入点（写回通道 R106 已闭合；其余偏移真机闭合前保持 0/NULL）──
+// 接入点 A：钩子坐标写回 = P=*(hook+0x288) 的 P+0（Vec3 三个 float）；每帧写前校验、写后读回，
+//   不一致立即回滚上一帧并计入故障熔断。
+//   旧写回 +0x6F4/+0x6F8/+0x6FC 已废弃：R61 证实那是物理调参字段（0.4/1.5/int5），不是位置，严禁恢复。
+//   历史证据（游戏内部候选位置写槽，非本插件写回点）：vtable+0x578 → fn 0x106FB7A1C
 //     （读 +0x4E0/+0x6F4、写 +0x6F4，bl 0x106CDF43C/0x106CD3D30）；兄弟 +0x580 → 0x106FB7AEC。
-//   ❓ 写回安全性（位置字段与物理/渲染同源）、速度向量偏移未闭合；真机帧间差分继续对账。
-__attribute__((unused))
-static volatile uint64_t gF19PosOffX = 0x6F4ULL, gF19PosOffY = 0x6F8ULL, gF19PosOffZ = 0x6FCULL;
 // 接入点 B：每 tick 推进入口（FishingHook vtable 槽偏移）。0 = 未定位；当前仅 judge 帧推进。
 //   逐 tick 行为链 = F 0x106FB64A8–0x106FB6E1C（内部非虚函数，不在任何 vtable/数据指针表，证据 04 §3）；
 //   候选 FH vtable 覆写簇槽：+0x60 0x106FB3160 / +0x68 0x106FB31A4 / +0x80 0x106FB31F8 /
@@ -1166,11 +1074,12 @@ static inline uint64_t FHPackFloatPair(float a, float b) {
 
 // R61：修复“碰撞箱宽度/高度调大几乎无感、极大时无效、从人身边穿过去”：
 //   旧实现 W/H 只扩 F0 宽相候选查询盒，真正的窄相判定仍用 判定半径 R 的 ±0.3*(1+R)，
-//   所以候选变多但钩子自身判定盒没变大（R=4 时仅 ±1.5），W/H 调到 8 也无效；
+//   所以候选变多但钩子自身判定盒没变大（R=4 时仅 ±1.5），W/H 滑杆调到上限也无效；
 //   R47 曾把 W/H 映射到分轴 d9–d12，但同包夹带 homing 写 P、restore slot 等高风险改动导致崩溃/失效。
-//   本轮只做低风险修正：沿用 R46 已验证的 thunk 安装/回滚机制，仅把写进 d9–d12 的数值改成分轴 W/H。
+//   本轮沿用已验证的 thunk 安装/回滚机制，仅把写进 d9–d12 的数值改成分轴 W/H；
+//   总开关 OFF 或 R=0 时 gPadEnable=0，thunk 一字不写、纯透传原版候选。
 static void FHPadRefresh(void) {
-    // 禁用：垫回到原版 ±0.3，gPadEnable=0，thunk 一字不写、纯透传原版候选。
+    // 计算本帧窄相垫：总开关 OFF/R=0 时退回原版 ±0.3，gPadEnable=0。
     float R = FHEnabled() ? FHP3Radius() : 0.0f;
     if (!(R >= 0.0f)) R = 0.0f;
     if (R > FH_MAX_RANGE) R = FH_MAX_RANGE;
@@ -1186,7 +1095,7 @@ static void FHPadRefresh(void) {
         if (H > FH_MAX_RANGE) H = FH_MAX_RANGE;
         // R73：W/H 滑杆是“视觉增强档位”，不能直接当 8 格 pad——大 pad 会让候选盒膨胀过头、
         // 线段起点落入盒内/候选爆炸，表现为鱼钩穿体而过。改为有界映射：
-        //   W 1..8 → padX/Z 0.30..1.80（默认 W=3 → 0.73）；H 1..8 → padY 0.30..1.50（默认 H=2 → 0.60）
+        //   W 1..4 → padX/Z 0.30..0.942（默认 W=3 → 0.728）；H 0.5..4 → padY 0.30..1.50（默认 H=2 → 0.60）
         // 宽相查询 = pad + 1.0 余量，封顶 4 格；宽度/高度越大仍可感知增强，但不会失真穿模。
         float mappedW = 0.30f + 0.214f * (W - 1.0f);
         if (mappedW < 0.30f) mappedW = 0.30f;
@@ -1458,6 +1367,28 @@ static FHTargetClass FHClassifyEntity(uint64_t typeinfo, const char *name) {
     return FH_TGT_FB;
 }
 
+// 候选 AABB（6 float: min.xyz / max.xyz）合理性校验，并输出盒心与半尺寸。
+// 通过条件：6 值有限、min<=max、三轴边长 0..64 格；半尺寸夹紧到 0..FH19_BOX_HALF_MAX。
+static int FHCandBoxCenterHalf(const float b[6], float center[3], float half[3]) {
+    for (int i = 0; i < 6; i++) {
+        uint32_t bits;
+        memcpy(&bits, &b[i], 4);
+        if (((bits >> 23) & 0xFF) == 0xFF) return 0; // NaN/Inf
+    }
+    for (int i = 0; i < 3; i++) {
+        if (b[i] > b[i + 3]) return 0;
+        float size = b[i + 3] - b[i];
+        if (!(size >= 0.0f) || !(size <= 64.0f)) return 0;
+        if (center) center[i] = 0.5f * (b[i] + b[i + 3]);
+        if (half) {
+            float h = 0.5f * size;
+            if (h > FH19_BOX_HALF_MAX) h = FH19_BOX_HALF_MAX;
+            half[i] = h;
+        }
+    }
+    return 1;
+}
+
 static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
     if (!FHReadablePointer(begin) || end < begin || (end - begin) % 8 != 0 ||
         end - begin > 0x100000ULL) {
@@ -1467,9 +1398,15 @@ static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
     gF18TargetPlayer = NULL;
     gF18TargetDist2 = -1.0f;
     gF18TargetName[0] = '\0';
+    gF18TargetHalf[0] = gF18TargetHalf[1] = gF18TargetHalf[2] = 0.0f;
+    gF18TargetBoxOk = 0;
     gF18TargetMob = NULL;
     gF18MobDist2 = -1.0f;
     gF18MobName[0] = '\0';
+    gF18MobHalf[0] = gF18MobHalf[1] = gF18MobHalf[2] = 0.0f;
+    gF18MobBoxOk = 0;
+    for (int i = 0; i < FH_CAND_BOX_SLOTS; i++) gCandBoxRecs[i].valid = 0;
+    int boxRecNext = 0;
     long long scanned = 0;
     long long hNotNull = 0;
     // 循环不变量：钩子位置快照是否可用（帧内不变），提为局部量，避免逐候选读全局。
@@ -1525,39 +1462,69 @@ static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
         strncpy(gF12CandName, name, sizeof(gF12CandName) - 1);
         gF12CandName[sizeof(gF12CandName) - 1] = '\0';
 
-        // F-14 预留：最近候选 AABB 快照（actor+0x290 盒指针 → 6 float），供下一轮距离/位置对账
+        // 候选 AABB 只读快照（actor+0x290 盒指针 → 6 float）：每个候选都读一次；
+        // 校验后算盒心/半尺寸，供 F-18 选最近目标与 F-19 homing 半径/提前量使用。
+        // 红线：只读，不写实体内存（旧 FHBoxEnlarge 原地写路径已移除）。
         uint64_t boxp = 0;
         gF12CandBoxOk = 0;
+        float candCenter[3] = {0.0f, 0.0f, 0.0f};
+        float candHalf[3]   = {0.0f, 0.0f, 0.0f};
+        int candBoxOk = 0;
         if (FHSafeReadU64(e + FH_BOX_OFF, &boxp) && FHReadablePointer(boxp)) {
             gF12CandBoxPtr = boxp;
-            uint64_t w0 = 0, w1 = 0, w2 = 0;
-            if (FHSafeReadU64(boxp, &w0) && FHSafeReadU64(boxp + 8ULL, &w1) &&
-                FHSafeReadU64(boxp + 16ULL, &w2)) {
-                memcpy(&gF12CandBox[0], &w0, 4); memcpy(&gF12CandBox[1], (char *)&w0 + 4, 4);
-                memcpy(&gF12CandBox[2], &w1, 4); memcpy(&gF12CandBox[3], (char *)&w1 + 4, 4);
-                memcpy(&gF12CandBox[4], &w2, 4); memcpy(&gF12CandBox[5], (char *)&w2 + 4, 4);
-                gF12CandBoxOk = 1;
+            float boxf[6] = {0, 0, 0, 0, 0, 0};
+            if (FHSafeRead6Floats(boxp, boxf)) {
+                memcpy(gF12CandBox, boxf, sizeof(gF12CandBox));
+                if (FHCandBoxCenterHalf(boxf, candCenter, candHalf)) {
+                    gF12CandBoxOk = 1;
+                    candBoxOk = 1;
+                    gCandBoxRecorded++;
+                    if (boxRecNext < FH_CAND_BOX_SLOTS) {
+                        FHCandBoxRec *cr = &gCandBoxRecs[boxRecNext++];
+                        cr->entity = e;
+                        cr->center[0] = candCenter[0];
+                        cr->center[1] = candCenter[1];
+                        cr->center[2] = candCenter[2];
+                        cr->half[0] = candHalf[0];
+                        cr->half[1] = candHalf[1];
+                        cr->half[2] = candHalf[2];
+                        cr->valid = 1;
+                    }
+                } else {
+                    gCandBoxBad++;
+                }
+            } else {
+                gCandBoxBad++;
             }
+        } else {
+            gCandBoxBad++;
         }
 
         // F-18 宽口径：玩家入玩家层（第一优先）；生物/fallback 入生物层（玩家缺席时兜底）。
         // 盒心 − 钩子位置 的距离² 取最近；位置/盒快照未闭合时退化为列表顺序兜底（d2=-1 留痕）；
-        // 不新增循环、不分配。
+        // 不新增循环、不分配。目标半尺寸随选中目标一起快照，供 F-19 估算 AABB 半径/提前量。
         int inPool = (tc == FH_TGT_PLAYER || tc == FH_TGT_MOB || tc == FH_TGT_FB);
         if (inPool) {
             float center[3] = {0.0f, 0.0f, 0.0f};
+            float half[3]   = {0.0f, 0.0f, 0.0f};
             float d2 = -1.0f;
             int hasDist = 0;
-            if (hookPosOk && gF12CandBoxOk) {
-                center[0] = 0.5f * (gF12CandBox[0] + gF12CandBox[3]);
-                center[1] = 0.5f * (gF12CandBox[1] + gF12CandBox[4]);
-                center[2] = 0.5f * (gF12CandBox[2] + gF12CandBox[5]);
-                float dx = center[0] - gF12HookPos[0];
-                float dy = center[1] - gF12HookPos[1];
-                float dz = center[2] - gF12HookPos[2];
-                d2 = dx * dx + dy * dy + dz * dz;
-                hasDist = 1;
+            if (candBoxOk) {
+                center[0] = candCenter[0];
+                center[1] = candCenter[1];
+                center[2] = candCenter[2];
+                half[0] = candHalf[0];
+                half[1] = candHalf[1];
+                half[2] = candHalf[2];
+                if (hookPosOk) {
+                    float dx = center[0] - gF12HookPos[0];
+                    float dy = center[1] - gF12HookPos[1];
+                    float dz = center[2] - gF12HookPos[2];
+                    d2 = dx * dx + dy * dy + dz * dz;
+                    hasDist = 1;
+                }
             }
+            int boxOk = candBoxOk ? 1 : 0;
             if (tc == FH_TGT_PLAYER) {
                 if (gF18TargetPlayer == NULL || (hasDist && (gF18TargetDist2 < 0.0f || d2 < gF18TargetDist2))) {
                     gF18TargetPlayer = (void *)(uintptr_t)e;
@@ -1566,6 +1533,10 @@ static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
                     gF18TargetCenter[0] = center[0];
                     gF18TargetCenter[1] = center[1];
                     gF18TargetCenter[2] = center[2];
+                    gF18TargetHalf[0] = half[0];
+                    gF18TargetHalf[1] = half[1];
+                    gF18TargetHalf[2] = half[2];
+                    gF18TargetBoxOk = boxOk;
                     gF18TargetDist2 = hasDist ? d2 : -1.0f;
                 }
             } else {
@@ -1576,6 +1547,10 @@ static void FHSampleCandidateList(uint64_t begin, uint64_t end) {
                     gF18MobCenter[0] = center[0];
                     gF18MobCenter[1] = center[1];
                     gF18MobCenter[2] = center[2];
+                    gF18MobHalf[0] = half[0];
+                    gF18MobHalf[1] = half[1];
+                    gF18MobHalf[2] = half[2];
+                    gF18MobBoxOk = boxOk;
                     gF18MobDist2 = hasDist ? d2 : -1.0f;
                 }
             }
@@ -1621,7 +1596,7 @@ static void FHF12ProbeDump(void *thisActor, uint64_t x21) {
         gF12HookWin[i] = gF12HookWinOk[i] ? v : 0;
     }
 
-    // 钩子位置浮点锚点 +0x6F4(x)/+0x6F8(y)/+0x6FC(z)（证据 04 §4），直读 3 float（非对齐读）。
+    // 钩子真实位置（R61：P=*(hook+0x288) 的 P+0 Vec3；旧的 +0x6F4 是调参字段，不作位置）。
     gF12HookPosOk = FHReadHookPos(hook, gF12HookPos);
 
     // ④ this+0x120 容器：begin/end + 元素[6] 的 vptr→typeinfo→类名
@@ -1747,16 +1722,6 @@ static void FHLockStateUpdate(int hasTarget, float dist) {
     }
 }
 
-// 三坐标有限性校验（NaN/Inf/超界不写）。
-__attribute__((unused))
-static int FHFinite3(const float v[3]) {
-    for (int i = 0; i < 3; i++) {
-        if (!isfinite(v[i])) return 0;
-        if (v[i] > 512.0f || v[i] < -512.0f) return 0;
-    }
-    return 1;
-}
-
 // 世界边界 + 有限性校验：三坐标 NaN/Inf 或 |coord| >= FH19_WORLD_BOUND 即判非法。
 // 写前同时校验目标盒心与钩子坐标；任一边不过 = 本帧透传，不写内存。
 static int FH19CoordValidWorld(const float v[3]) {
@@ -1778,6 +1743,10 @@ static void FHF19ResetCast(void) {
     gF19FaultCount = 0;
     gF19BreakerTripped = 0;
     gF19TargetCenter[0] = gF19TargetCenter[1] = gF19TargetCenter[2] = 0.0f;
+    gF19TargetHalf[0] = gF19TargetHalf[1] = gF19TargetHalf[2] = 0.0f;
+    gF19TargetBoxOk = 0;
+    gF19BoxRadius = 0.0f;
+    gF19BoxGap = -1.0f;
     gF19ChaseFrames = 0;
     gF19FrameBreakerTripped = 0;
     gF19InLock = 0;
@@ -1797,9 +1766,29 @@ static int FHF19BreakerOnFault(void) {
     return gF19BreakerTripped;
 }
 
-// F-19 强制吸附推进（R32 加固版）。hookThis=钩子实体指针（judge 站点 this）。
-// 每判定帧调用一次，O(1) 单目标，无循环、无分配。写范围红线：仅 +0x6F4/+0x6F8/+0x6FC 三个 float；
-// 不写速度/命中/其他字段；任一闸不过 = 整条路径透传原版，不写任何内存。
+// 沿“盒心→钩子”单位方向 dirFromCenter 求 AABB 表面半径（格）。
+// half 任一轴非正/非有限 → 返回 0，调用方退回纯盒心 snap（不盲算）。
+static float FH19BoxRadiusAlong(const float half[3], const float dirFromCenter[3]) {
+    float inv[3];
+    for (int i = 0; i < 3; i++) {
+        if (!isfinite(half[i]) || !(half[i] > 1e-4f)) return 0.0f;
+        float h = half[i];
+        if (h > FH19_BOX_HALF_MAX) h = FH19_BOX_HALF_MAX;
+        inv[i] = 1.0f / h;
+    }
+    float vx = fabsf(dirFromCenter[0]) * inv[0];
+    float vy = fabsf(dirFromCenter[1]) * inv[1];
+    float vz = fabsf(dirFromCenter[2]) * inv[2];
+    float m = fmaxf(vx, fmaxf(vy, vz));
+    if (!(m > 1e-6f)) return 0.0f;
+    float r = 1.0f / m;
+    if (!isfinite(r) || r < 0.0f) return 0.0f;
+    return r;
+}
+
+// F-19 强制吸附推进（R106 写 P+0；本轮加目标 AABB 半径/提前量）。hookThis=钩子实体指针（judge 站点 this）。
+// 每判定帧调用一次，O(1) 单目标，无循环、无分配。写范围红线：仅钩子 P=*(hook+0x288) 的 P+0 三个 float；
+// 不写速度/命中/实体 AABB/旧 +0x6F4 字段；任一闸不过 = 整条路径透传原版，不写任何内存。
 static void FHF19Update(void *hookThis) {
     if (!FHEnabled()) {
         gF19On = 0;
@@ -1807,7 +1796,8 @@ static void FHF19Update(void *hookThis) {
         return;
     }
     // 开关B「追踪吸附」关闭：整条 homing 链不干预，清本竿态、走原版判定。
-    // 与开关A（碰撞箱增强）互不干扰：F0 盒在 FHFetchBoxLogic 独立门控。
+    // 开关A（碰撞箱增强）负责 F0 宽相盒/窄相 d9–d12 垫，并在本函数内门控目标 AABB 半径/提前量：
+    // 开关A OFF 时 gF19TargetBoxOk=0，homing 退回旧版纯盒心 snap。
     if (!gHomingOn) {
         gF19On = 0;
         FHF19ResetCast();
@@ -1885,6 +1875,21 @@ static void FHF19Update(void *hookThis) {
     gF19VerdictTier = useMobTier ? FH_TGT_MOB : FH_TGT_PLAYER;
     gHomingReaims++;  // 每判定帧重新瞄准最近玩家/生物（玩家层优先）
 
+    // 目标 AABB 半尺寸：仅在开关A（碰撞箱增强）ON 且候选扫描记录到有效目标盒时启用；
+    // OFF / 盒无效 → 三轴半尺寸落 0，后续退回纯盒心 snap（与原行为一致）。
+    const float *srcHalf = useMobTier ? gF18MobHalf : gF18TargetHalf;
+    int srcBoxOk = useMobTier ? gF18MobBoxOk : gF18TargetBoxOk;
+    int useBox = (gF0BoxOn && srcBoxOk) ? 1 : 0;
+    for (int i = 0; i < 3; i++) {
+        float h = useBox ? srcHalf[i] : 0.0f;
+        if (!isfinite(h) || h < 0.0f) h = 0.0f;
+        if (h > FH19_BOX_HALF_MAX) h = FH19_BOX_HALF_MAX;
+        gF19TargetHalf[i] = h;
+    }
+    gF19TargetBoxOk = useBox && (gF19TargetHalf[0] > 0.0f ||
+                                gF19TargetHalf[1] > 0.0f ||
+                                gF19TargetHalf[2] > 0.0f);
+
     // 闸③ 钩子坐标三 float 可读；目标盒心/钩子坐标均做有限性 + 世界边界双校验。
     // 任一边非法（NaN/Inf/超 3.0e7）→ 本帧透传，不写任何内存。
     gF19HookPosOk = FHReadHookPos(hook, gF19HookPos);
@@ -1922,7 +1927,33 @@ static void FHF19Update(void *hookThis) {
         gHomingTurnarounds++;
     }
     gF19PrevDist2 = gF19Dist2;
-    int inLock = (gF19Dist2 >= 0.0f && gF19Dist2 <= FH19_LOCK_RADIUS * FH19_LOCK_RADIUS);
+
+    // 方向向量先算一次，供 AABB 半径/状态机/三条 homing 路线复用；热路径无循环、无堆分配。
+    float dx = gF19TargetCenter[0] - gF19HookPos[0];
+    float dy = gF19TargetCenter[1] - gF19HookPos[1];
+    float dz = gF19TargetCenter[2] - gF19HookPos[2];
+    float d = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (!isfinite(d)) {
+        FHF19BreakerOnFault();
+        gF19PassiveFrames++;
+        return;
+    }
+    // AABB 半径：沿“盒心→钩子”方向求盒面距离；gap>0 表示钩子在盒外。
+    // 目标始终取盒心，半径/提前量只决定停在盒外哪里，不改瞄准方向。
+    float boxRadius = 0.0f;
+    if (gF19TargetBoxOk && d > 1e-6f) {
+        float invd = 1.0f / d;
+        float dirFromCenter[3] = {-dx * invd, -dy * invd, -dz * invd};
+        boxRadius = FH19BoxRadiusAlong(gF19TargetHalf, dirFromCenter);
+    }
+    if (!(boxRadius > 0.0f)) boxRadius = 0.0f;
+    gF19BoxRadius = boxRadius;
+    gF19BoxGap = d - boxRadius;
+    int boxActive = (gF19TargetBoxOk && boxRadius > 0.0f);
+
+    // 命中半径叠加目标 AABB 半径：钩子到盒面 ≤ FH19_LOCK_RADIUS 即算入半径（状态卡口径）。
+    float lockDist = FH19_LOCK_RADIUS + (boxActive ? boxRadius : 0.0f);
+    int inLock = (d <= lockDist);
     gF19InLock = inLock;
     if (inLock) {
         if (gF19State != FH19_LOCKED) gF19LockCount++;
@@ -1947,16 +1978,7 @@ static void FHF19Update(void *hookThis) {
     }
 #endif
 
-// homing 路线 a→b→c：方向向量先算一次，供三条路线复用；热路径无循环、无堆分配。
-    float dx = gF19TargetCenter[0] - gF19HookPos[0];
-    float dy = gF19TargetCenter[1] - gF19HookPos[1];
-    float dz = gF19TargetCenter[2] - gF19HookPos[2];
-    float d = sqrtf(dx * dx + dy * dy + dz * dz);
-    if (!isfinite(d)) {
-        FHF19BreakerOnFault();
-        gF19PassiveFrames++;
-        return;
-    }
+    // homing 路线 a→b→c：方向向量 dx/dy/dz/d 已在状态机前算好并复用；热路径无循环、无堆分配。
     gHomingRoute = 0;
 
     // ── 路线 a（首选）：写游戏自有的「瞄准/目标点」字段，交游戏物理自己拐弯 ──
@@ -1983,10 +2005,12 @@ static void FHF19Update(void *hookThis) {
         }
     }
 
-    // ── 路线 c（末选）：位置 snap（现有 F-19 三处 float 直写；编译期开关，默认 0）──
+    // ── 路线 c（末选）：位置 snap（R106 默认开，写 P+0；可 -DFH19_SNAP_DEFAULT=0 关闭）──
 #if FH19_SNAP_DEFAULT && FH19_WRITE_ALLOWED
     {
-        // R36：恢复 5 格/帧上限与基于当前钩子位置的增量追击（直接瞬移目标中心会破坏钩子形态并卡死）。
+        // R36：5 格/帧上限 + 基于当前钩子位置的增量追击（开关A OFF/盒无效时与旧 snap 逐式一致）。
+        // 本轮：碰撞箱增强 ON 且目标盒有效时，方向仍是盒心（dx/dy/dz），但钩子在盒外时
+        //   最多推进到“盒面外 FH19_BOX_LEAD 格”并保持，不一步穿进盒心；盒内仍朝盒心推进。
         float step[3] = {dx, dy, dz};
         if (d > FH19_MAX_STEP_M) {
             float s = FH19_MAX_STEP_M / d;
@@ -1995,13 +2019,25 @@ static void FHF19Update(void *hookThis) {
             step[2] = dz * s;
             gF19ClampCount++;
         }
+        if (boxActive && d > boxRadius) {
+            float stopDist = boxRadius + FH19_BOX_LEAD;
+            float maxMove = (d > stopDist) ? (d - stopDist) : 0.0f;
+            float curMove = (d > FH19_MAX_STEP_M) ? FH19_MAX_STEP_M : d;
+            if (curMove > maxMove) {
+                float ratio = (d > 1e-6f) ? (maxMove / d) : 0.0f;
+                step[0] = dx * ratio;
+                step[1] = dy * ratio;
+                step[2] = dz * ratio;
+                gF19BoxLeadClamp++;
+            }
+        }
         float newPos[3] = {
             gF19HookPos[0] + step[0],
             gF19HookPos[1] + step[1],
             gF19HookPos[2] + step[2]
         };
-        // R34：newPos 是世界坐标，必须用世界边界(3e7)校验；FHFinite3 是 AABB ±512 专用，
-        // 世界坐标常见超过 ±512，旧守卫会每帧判非法并熔断，导致位置 snap 永远写不出。
+        // R34：newPos 是世界坐标，必须用世界边界(3e7)校验；世界坐标常见超过 ±512，
+        // 旧 ±512 守卫会每帧判非法并熔断，导致位置 snap 永远写不出。
         if (!FH19CoordValidWorld(newPos)) {
             FHF19BreakerOnFault();
             gF19PassiveFrames++;
@@ -2048,16 +2084,9 @@ static void FHF19Update(void *hookThis) {
 #endif
 }
 
-// 接入点 B（每 tick 推进入口）预留 C 侧入口：真机从 FishingHook vtable 槽簇映射出 tick 槽
-// （周期性触发、LR 回溯到 F 0x106FB64A8）后，thunk 序言采集 this/LR、尾调 orig，再调本函数；
-// 未闭合前 gF19TickSlotOff=0，不安装任何槽。当前仅 judge 站点经 FHF19Update 记账推进。
-__attribute__((unused))
-static void FHF19TickEntry(void *hookThis) {
-    CalenorPerfSubsysBegin(CalenorPerfSubsysHook); // DeepDiag：鱼钩判定子系统预算
-    CalenorPerfNoteFishhook(); // DeepDiag：鱼钩判定计数
-    FHF19Update(hookThis);
-    CalenorPerfSubsysEnd(CalenorPerfSubsysHook);
-}
+// 接入点 B（每 tick 推进入口）：真机从 FishingHook vtable 槽簇映射出 tick 槽
+// （周期性触发、LR 回溯到 F 0x106FB64A8）前不安装任何槽（gF19TickSlotOff=0）。
+// 当前唯一驱动入口是 slot91 judge 站点（FHSlot91HookImpl → FHF19Update）。
 
 // slot89 最近一次原始 LR 走现有去重表归一记录；采样为区间最近值，非逐次全量。
 static void FHP3ConsumeStubLR(void *this) {
@@ -2116,8 +2145,8 @@ static void FHDumpJudgeStack(uint64_t entrySp) {
 
 __attribute__((noinline, used))
 static void *FHSlot91HookImpl(void *this, uint64_t rawLR, uint64_t entrySp, uint64_t x21Reg) {
-    // R63：性能面板的「鱼钩判定」计数之前只挂在从未调用的 FHF19TickEntry 上，日志恒为 0，无法判断
-    // 安装/调用是否生效；改挂到真实 slot91 判定入口（每次判定都会经过），日志计数即真实活跃度。
+    // R63：性能面板的「鱼钩判定」计数挂在真实 slot91 判定入口（每次判定都会经过），
+    // 日志计数即真实活跃度（旧的 tick 占位入口已移除）。
     CalenorPerfNoteFishhook();
     // F-10 总开关 OFF：防御性透传——不计数、不采样、不现场装，直接尾调 orig。
     // （正常路径 OFF 时槽位已被 FHTeardownAll 还原，本闸双保险。）
@@ -2181,7 +2210,7 @@ static void *FHSlot91HookImpl(void *this, uint64_t rawLR, uint64_t entrySp, uint
         // FHP3RefreshRadius 落 0），避免帧内重复 atomic 读 FHEnabled()+FHP3Radius()。
         gOmniSearchOn = (gP3RadiusPos > 0.0f) ? 1 : 0;
         gOmniTicks++;
-        // F-18/F-19：判定帧推进强制吸附（R32 暴力路径：帧级 snap 到目标盒心；仅写三处位置 float）。
+        // F-18/F-19：判定帧推进强制吸附（R106：仅写钩子 P=*(hook+0x288) 的 P+0 Vec3）。
         FHF19Update(this);
     }
     // ── P3.12 判定帧上下文（寄存器口径）+ F0 现场装 + 窄相垫现场装 ──
@@ -2531,7 +2560,7 @@ static BOOL FHInstallSlot91(int64_t slide) {
         return NO;
     }
 
-    FHLog(@"✓ slot91 安装成功（纯透传探针）");
+    FHLog(@"✓ slot91 安装成功（判定入口：探针 + F-19 驱动）");
     return YES;
 }
 
@@ -3042,13 +3071,19 @@ NSString *FHGameHookProbeSummary(void) {
                     (long long)gSelPlayerSeen, (long long)gSelMobSeen,
                     (long long)gSelFallbackSeen, (long long)gSelLocalSeen,
                     (long long)gSelOtherSeen, (long long)gSelCandUnreadable];
-    [s appendFormat:@"F-18 玩家层=%p(%s) · 距²=%.2f\n",
+    [s appendFormat:@"F-18 玩家层=%p(%s) · 距²=%.2f · 半盒=(%.2f,%.2f,%.2f) 盒=%s\n",
                     gF18TargetPlayer, gF18TargetName[0] ? gF18TargetName : "?",
-                    (double)gF18TargetDist2];
-    [s appendFormat:@"F-18 生物层=%p(%s) · 距²=%.2f · 策略应选=%s\n",
+                    (double)gF18TargetDist2,
+                    (double)gF18TargetHalf[0], (double)gF18TargetHalf[1], (double)gF18TargetHalf[2],
+                    gF18TargetBoxOk ? "有效" : "无"];
+    [s appendFormat:@"F-18 生物层=%p(%s) · 距²=%.2f · 半盒=(%.2f,%.2f,%.2f) 盒=%s · 策略应选=%s\n",
                     gF18TargetMob, gF18MobName[0] ? gF18MobName : "?",
-                    (double)gF18MobDist2, FHTargetClassName(FHSelectionPolicy())];
-    // F-19 强制吸附（R32 暴力路径：帧级 snap 到目标盒心；写三处位置 float，读回校验）
+                    (double)gF18MobDist2,
+                    (double)gF18MobHalf[0], (double)gF18MobHalf[1], (double)gF18MobHalf[2],
+                    gF18MobBoxOk ? "有效" : "无", FHTargetClassName(FHSelectionPolicy())];
+    [s appendFormat:@"F-18 候选AABB记录：有效累计=%lld · 非法/缺盒=%lld\n",
+                    (long long)gCandBoxRecorded, (long long)gCandBoxBad];
+    // F-19 强制吸附（R106：写 P+0 Vec3，读回校验；本轮：叠加目标 AABB 半径/提前量）
     {
         const char *f19State = gF19State == FH19_LOCKED ? "命中" :
                                gF19State == FH19_TRACK  ? "追踪" : "空闲";
@@ -3060,10 +3095,15 @@ NSString *FHGameHookProbeSummary(void) {
                         (long long)gF19LockCount, FHTargetClassName(gF19VerdictTier),
                         f19Passive, gF19Target, gF19TargetName[0] ? gF19TargetName : "?",
                         (double)gF19Dist2];
-        [s appendFormat:@"  目标坐标(盒心+0x290)=(%.2f, %.2f, %.2f) · 钩子坐标(写前,+0x6F4/6F8/6FC)=(%s%.2f, %.2f, %.2f)\n",
+        [s appendFormat:@"  目标坐标(盒心+0x290)=(%.2f, %.2f, %.2f) · 钩子坐标(写前,P+0)=(%s%.2f, %.2f, %.2f)\n",
                         (double)gF19TargetCenter[0], (double)gF19TargetCenter[1], (double)gF19TargetCenter[2],
                         gF19HookPosOk ? "" : "缺读 ",
                         (double)gF19HookPos[0], (double)gF19HookPos[1], (double)gF19HookPos[2]];
+        [s appendFormat:@"  目标AABB：盒=%s · 半盒=(%.2f,%.2f,%.2f) · 半径=%.2f · 钩到盒面=%.2f · 提前量=%.2f · 截停保持=%lld\n",
+                        gF19TargetBoxOk ? "有效" : "无/开关A关",
+                        (double)gF19TargetHalf[0], (double)gF19TargetHalf[1], (double)gF19TargetHalf[2],
+                        (double)gF19BoxRadius, (double)gF19BoxGap,
+                        (double)FH19_BOX_LEAD, (long long)gF19BoxLeadClamp];
         [s appendFormat:@"  写回：成功=%lld · 跳过无目标=%lld · 跳过坐标非法=%lld · 读回失败回滚=%lld · 位移钳制=%lld\n",
                         (long long)gF19WriteCount, (long long)gF19WriteSkipNoTgt,
                         (long long)gF19WriteSkipBadCoord, (long long)gF19WriteRbFail,
@@ -3076,9 +3116,10 @@ NSString *FHGameHookProbeSummary(void) {
         const char *hRoute = gHomingRoute == 1 ? "a·瞄准点" :
                              gHomingRoute == 2 ? "b·速度" :
                              gHomingRoute == 3 ? "c·位置snap" : "未干预";
-        [s appendFormat:@"  homing：开关B=%s · 路线=%s · 追击帧=%lld · 重新瞄准=%lld · 掉头=%lld\n",
-                        gHomingOn ? "开" : "关", hRoute, (long long)gHomingFrames,
-                        (long long)gHomingReaims, (long long)gHomingTurnarounds];
+        [s appendFormat:@"  homing：开关B=%s · 开关A(盒半径)=%s · 路线=%s · 追击帧=%lld · 重新瞄准=%lld · 掉头=%lld\n",
+                        gHomingOn ? "开" : "关", gF0BoxOn ? "开" : "关", hRoute,
+                        (long long)gHomingFrames, (long long)gHomingReaims,
+                        (long long)gHomingTurnarounds];
         // ── 取证字段：本帧入半径 / 命中兜底写 / 源坐标校验失败 / 追击累计帧 / 帧数熔断 / 变体 ──
         [s appendFormat:@"  取证：本帧入半径=%d · 命中兜底写=%lld · 源坐标校验失败=%lld · 追击帧=%lld · 帧数熔断=%s(触发%lld)\n",
                         gF19InLock, (long long)gF19HitFallbackWrite,
@@ -3130,7 +3171,7 @@ NSString *FHGameHookProbeSummary(void) {
                         (void *)gF12ContPtr, (void *)gF12Begin, (void *)gF12End,
                         (void *)gF12Elem6, gF12Elem6Name[0] ? gF12Elem6Name : "?"];
         if (gF12HookPosOk) {
-            [s appendFormat:@"  钩位置(+0x6F4): %.3f %.3f %.3f\n",
+            [s appendFormat:@"  钩位置(P+0): %.3f %.3f %.3f\n",
                             gF12HookPos[0], gF12HookPos[1], gF12HookPos[2]];
         }
         [s appendFormat:@"F-12③ 最近候选=%p +0x0C=0x%llX +0x18=0x%llX [%s]\n",
@@ -3142,8 +3183,17 @@ NSString *FHGameHookProbeSummary(void) {
                             gF12CandBox[0], gF12CandBox[3], gF12CandBox[1],
                             gF12CandBox[4], gF12CandBox[2], gF12CandBox[5]];
         }
+        for (int i = 0; i < FH_CAND_BOX_SLOTS; i++) {
+            if (!gCandBoxRecs[i].valid) continue;
+            [s appendFormat:@"  候选盒[%d] 实体=%p 心=(%.2f,%.2f,%.2f) 半=(%.2f,%.2f,%.2f)\n",
+                            i, (void *)(uintptr_t)gCandBoxRecs[i].entity,
+                            (double)gCandBoxRecs[i].center[0], (double)gCandBoxRecs[i].center[1],
+                            (double)gCandBoxRecs[i].center[2],
+                            (double)gCandBoxRecs[i].half[0], (double)gCandBoxRecs[i].half[1],
+                            (double)gCandBoxRecs[i].half[2]];
+        }
         if (gF19PosRingN > 0) {
-            [s appendFormat:@"  F-19 位置环 %d/%d 帧（+0x6F4/+0x6F8/+0x6FC，差分对账用）：\n",
+            [s appendFormat:@"  F-19 位置环 %d/%d 帧（P+0，差分对账用）：\n",
                             gF19PosRingN, FH19_RING_N];
             for (int i = 0; i < gF19PosRingN; i++) {
                 if (!gF19PosRingOk[i]) continue;

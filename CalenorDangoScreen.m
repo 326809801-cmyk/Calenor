@@ -20,6 +20,7 @@
 #import "CalenorConfig.h"
 #import "CalenorPerfLog.h"
 #import "MGSettings.h"
+#import <stdio.h>
 
 @interface CalenorToastView : UIView // 前向声明（实现见 Calenor.m）
 + (void)showToast:(NSString *)message isError:(BOOL)isError;
@@ -33,6 +34,24 @@ static const CGFloat MIN_WIN_W = 880;
 static const CGFloat MIN_WIN_H = 480;
 static const CGFloat EDGE_GRAB = 6;
 static const CGFloat MOVE_STRIP = 22;
+
+// 性能日志用页面 key（纯 C 字符串，不分配 ObjC 对象）：日志里直接看当前所在页。
+static const char *DgPagePerfKey(DgPage page) {
+    switch (page) {
+        case DgPageHOME: return "home";
+        case DgPageCHARTS: return "charts";
+        case DgPagePLAYLIST: return "playlist";
+        case DgPageSEARCH: return "search";
+        case DgPageQUEUE: return "queue";
+        case DgPagePARTY: return "party";
+        case DgPageSETTINGS: return "settings";
+        case DgPageARTIST: return "artist";
+        case DgPageOWNED: return "owned";
+        case DgPageCOLLECTED: return "collected";
+        case DgPageROAM: return "roam";
+    }
+    return "unknown";
+}
 
 typedef NS_ENUM(NSInteger, DgGrab) { // [MAP] MusicScreen.kt:324 enum Grab
     DgGrabNone = -1, DgGrabMOVE, DgGrabLEFT, DgGrabRIGHT, DgGrabTOP, DgGrabBOTTOM,
@@ -1881,6 +1900,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     h = [self mix:h v:(uint64_t)lib.recommendLoading];
     h = [self mix:h v:(uint64_t)lib.chartsLoading];
     h = [self mix:h v:(uint64_t)(lib.searchResults ? lib.searchResults.count : 0)];
+    h = [self mix:h v:(uint64_t)(lib.searchArtists ? lib.searchArtists.count : 0)];
+    h = [self mix:h v:(uint64_t)(lib.searchPlaylists ? lib.searchPlaylists.count : 0)];
     h = [self mix:h v:(uint64_t)lib.searching];
     h = [self mix:h v:(uint64_t)(lib.searchError ? lib.searchError.hash : 0)];
     h = [self mix:h v:(uint64_t)(lib.status ? lib.status.hash : 0)];
@@ -2945,7 +2966,10 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         uint64_t sigBAfter = [self barSig];
         BOOL sigChanged = (sigCAfter != sigCBefore) || (sigBAfter != sigBBefore);
         NSString *key = self.screen.lastHitKey.length ? self.screen.lastHitKey : @"tap";
-        CalenorPerfUiAction(key.UTF8String, wasPaused ? 1 : 0, sigChanged ? 1 : 0);
+        const char *hitKeyStr = key.UTF8String ?: "tap";
+        char actionName[96];
+        snprintf(actionName, sizeof(actionName), "%s/%s", DgPagePerfKey(DgScreenState.shared.page), hitKeyStr);
+        CalenorPerfUiAction(actionName, wasPaused ? 1 : 0, sigChanged ? 1 : 0);
     }
     // R34：moved/dragMode 必须在抬手时复位，旧实现只在 touchesBegan 清，导致拖动后 active 恒真、
     // 下一次点击又被复位后停帧（“下滑一下加载出来、点一下又卡住”）。

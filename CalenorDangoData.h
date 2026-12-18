@@ -89,6 +89,8 @@ typedef NS_ENUM(NSInteger, DgPlayState) { // MusicPlayer.kt:19 State
 @property (nonatomic, copy, readonly, nullable) NSArray<DgPlaylist *> *charts;
 @property (nonatomic, readonly) BOOL chartsLoading;
 @property (nonatomic, copy, readonly, nullable) NSArray<DgTrack *> *searchResults;
+@property (nonatomic, copy, readonly, nullable) NSArray<NSDictionary *> *searchArtists;   // 搜索页聚合：歌手结果原字典（name/id/picUrl…）
+@property (nonatomic, copy, readonly, nullable) NSArray<NSDictionary *> *searchPlaylists; // 搜索页聚合：歌单结果原字典（id/name/coverImgUrl…）
 @property (nonatomic, readonly) BOOL searching;
 @property (nonatomic, copy, readonly) NSString *searchError;
 @property (nonatomic, readonly) BOOL stale;

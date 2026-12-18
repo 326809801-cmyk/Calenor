@@ -124,6 +124,21 @@ struct CalenorUiTrace {
 static struct CalenorUiTrace gUiTrace[CalenorUiTraceCap];
 static int gUiTraceCount = 0;
 static uint64_t gUiTraceHead = 0;
+// 最近动作上下文：固定 8 条环形结构体，热路径只 snprintf/写标量，不分配对象。
+// name 存「页面/选项 key」（如 homepage/settings.xxx），与 gUiTrace 同序推进。
+enum { CalenorUiRecentCap = 8 };
+struct CalenorUiRecentCtx {
+    char name[96];
+    uint64_t actionMach;
+    double latencyMs;
+    uint8_t sigChanged;
+    uint8_t linkPaused;
+    uint8_t forced;
+    uint8_t painted;
+};
+static struct CalenorUiRecentCtx gUiRecentCtx[CalenorUiRecentCap];
+static int gUiRecentCount = 0;
+static uint64_t gUiRecentHead = 0;
 static uint64_t gUiActionCount = 0;
 static uint64_t gUiMissSigCount = 0;
 static uint64_t gUiForcedCount = 0;
@@ -177,7 +192,9 @@ static const char *CalenorPanelPerfTagName(CalenorPanelPerfTag tag) {
         "clickRoute",      "pageSwitch",
         "switchTotal",     "pageBuild",    "frameDone",
         "routeResolve",    "routeAction",  "pagePrepare",
-        "frameLayout",     "frameCommit"
+        "frameLayout",     "frameCommit",
+        "gridCoverFetch",  "gridCoverDraw", "gridTextWrap",   "gridPlaceholder",
+        "pageCacheHit",    "pageCacheMiss", "hostShowForce",  "volumeDrag"
     };
     return names[(tag >= 0 && tag < CalenorPanelPerfTagCount) ? (int)tag : 0];
 }
@@ -520,15 +537,26 @@ void CalenorPerfFrameMs(double ms) {
 
 void CalenorPerfUiAction(const char *name, int linkPaused, int sigChanged) {
     if (gDiagAllOff || !gPanelRecordOn) return;
+    const char *safeName = name ? name : "tap";
     struct CalenorUiTrace *e = &gUiTrace[gUiTraceHead % (uint64_t)CalenorUiTraceCap];
     memset(e, 0, sizeof(*e));
-    snprintf(e->name, sizeof(e->name), "%s", name ? name : "tap");
+    snprintf(e->name, sizeof(e->name), "%s", safeName);
     e->actionMach = CalenorPerfNowMach();
     e->linkPaused = linkPaused ? 1 : 0;
     e->sigChanged = sigChanged ? 1 : 0;
     e->latencyMs = -1.0;
     gUiTraceHead++;
     if (gUiTraceCount < CalenorUiTraceCap) gUiTraceCount++;
+    // 最近动作上下文：固定 8 槽环形写入，页面/选项 key 完整保留到 96 字节，零 ObjC 分配。
+    struct CalenorUiRecentCtx *rc = &gUiRecentCtx[gUiRecentHead % (uint64_t)CalenorUiRecentCap];
+    memset(rc, 0, sizeof(*rc));
+    snprintf(rc->name, sizeof(rc->name), "%s", safeName);
+    rc->actionMach = e->actionMach;
+    rc->latencyMs = -1.0;
+    rc->sigChanged = (uint8_t)e->sigChanged;
+    rc->linkPaused = (uint8_t)e->linkPaused;
+    gUiRecentHead++;
+    if (gUiRecentCount < CalenorUiRecentCap) gUiRecentCount++;
     gUiActionCount++;
     if (!sigChanged) gUiMissSigCount++;
 }
@@ -553,6 +581,17 @@ void CalenorPerfUiPaintNow(int forced) {
         gUiLatSumMs += ms;
         if (ms > gUiLatMaxMs) gUiLatMaxMs = ms;
         if (ms > 100.0) gUiSlowCount++;
+        // 同步「最近动作上下文」同序号槽位（两环均在 UiAction 同序推进，按动作序号对齐）
+        uint64_t seq = gUiTraceHead - 1 - (uint64_t)k;
+        if (gUiRecentCount > 0) {
+            struct CalenorUiRecentCtx *rc = &gUiRecentCtx[seq % (uint64_t)CalenorUiRecentCap];
+            if (rc->actionMach == e->actionMach) {
+                rc->painted = 1;
+                rc->forced = (uint8_t)e->forced;
+                rc->sigChanged = (uint8_t)e->sigChanged;
+                rc->latencyMs = ms;
+            }
+        }
         break;
     }
 }
@@ -1495,6 +1534,26 @@ static void panelAppendGaps(NSMutableString *out, const struct CalenorPanelEvent
     return ok ? @"通过" : @"失败";
 }
 
+// 最近动作上下文：固定 8 条环形结构体，快照时刻格式化为一行（不参与热路径动态分配）
+static void panelAppendRecentActionContext(NSMutableString *out) {
+    [out appendString:@"最近动作上下文："];
+    if (gUiRecentCount == 0) {
+        [out appendString:@"（无）\n"];
+        return;
+    }
+    uint64_t oldest = gUiRecentHead - (uint64_t)gUiRecentCount;
+    for (uint64_t i = oldest; i < gUiRecentHead; ++i) {
+        const struct CalenorUiRecentCtx *rc = &gUiRecentCtx[i % (uint64_t)CalenorUiRecentCap];
+        if (i > oldest) [out appendString:@"；"];
+        [out appendFormat:@"[%s] 漏签名=%@ 强制补帧=%@ 耗时=%.1fms",
+            rc->name,
+            rc->sigChanged ? @"否" : @"是",
+            rc->forced ? @"是" : @"否",
+            rc->painted ? rc->latencyMs : -1.0];
+    }
+    [out appendString:@"\n"];
+}
+
 + (NSString *)panelPerfReportText {
     NSMutableString *out = [NSMutableString stringWithCapacity:2048];
     [out appendFormat:@"面板性能 · 停顿间隙 + 事件流水（%@）\n", CalenorPerfStamp()];
@@ -1528,6 +1587,7 @@ static void panelAppendGaps(NSMutableString *out, const struct CalenorPanelEvent
             (unsigned long long)gUiSlowCount,
             gUiPaintedCount ? gUiLatSumMs / (double)gUiPaintedCount : 0.0, gUiLatMaxMs];
     }
+    panelAppendRecentActionContext(out);
     [out appendString:@"\n— 真实绘制遍耗时（drawRect 内，补帧直方图盲区）—\n"];
     for (int p = 0; p < 2; p++) {
         const struct CalenorDrawPassStat *st = &gDrawPassStat[p];
@@ -1813,6 +1873,8 @@ static int healthConstraintCount(UIView *v) {
     memset(gFrameBuckets, 0, sizeof(gFrameBuckets)); gFrameTotal = 0;
     memset(gUiTrace, 0, sizeof(gUiTrace));
     gUiTraceCount = 0; gUiTraceHead = 0;
+    memset(gUiRecentCtx, 0, sizeof(gUiRecentCtx));
+    gUiRecentCount = 0; gUiRecentHead = 0;
     gUiActionCount = gUiMissSigCount = gUiForcedCount = gUiPaintedCount = gUiSlowCount = 0;
     gUiLatSumMs = 0.0; gUiLatMaxMs = 0.0;
     memset(gDrawPassStat, 0, sizeof(gDrawPassStat));

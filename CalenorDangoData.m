@@ -173,6 +173,8 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
 @property (nonatomic, copy, nullable) NSArray<DgPlaylist *> *charts;
 @property (nonatomic) BOOL chartsLoading;
 @property (nonatomic, copy, nullable) NSArray<DgTrack *> *searchResults;
+@property (nonatomic, copy, nullable) NSArray<NSDictionary *> *searchArtists;
+@property (nonatomic, copy, nullable) NSArray<NSDictionary *> *searchPlaylists;
 @property (nonatomic) BOOL searching;
 @property (nonatomic, copy) NSString *searchError;
 @property (nonatomic) int64_t lastLoadAt;
@@ -415,24 +417,75 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
     for (NSNumber *pid in ids) if (![pid isEqual:opened]) [self.tracksCache removeObjectForKey:pid];
     if (opened && [ids containsObject:opened]) [self loadTracks:opened.longLongValue refresh:YES];
 }
-- (void)search:(NSString *)q { // Library.kt:178-200
+- (void)search:(NSString *)q { // Library.kt:178-200；聚合搜索：歌曲/歌手/歌单三路并发，serial 丢弃过期回调
     NSInteger serial = ++self.searchSerial;
     self.searching = YES;
     self.searchResults = nil;
+    self.searchArtists = nil;
+    self.searchPlaylists = nil;
     self.searchError = @"";
     __weak typeof(self) wself = self;
-    [[CalenorNemApi shared] searchSongs:q page:0 completion:^(id result, NSError *error) {
+    __block NSInteger pending = 3;
+    __block BOOL anySuccess = NO;
+    __block BOOL songFailed = NO;
+    void (^finishPart)(void) = ^{
         typeof(self) self = wself; if (!self) return;
         if (serial != self.searchSerial) return;
-        NSMutableArray *out = [NSMutableArray array];
+        if (pending > 0) pending--;
+        if (pending > 0) return;
+        self.searching = NO;
+        BOOL hasAny = self.searchResults.count > 0 || self.searchArtists.count > 0 || self.searchPlaylists.count > 0;
+        self.searchError = (!anySuccess || (songFailed && !hasAny)) ? DgI18nText(@"Source unavailable. Please retry.") : @"";
+    };
+    [[CalenorNemApi shared] searchSongs:q page:0 completion:^(id result, NSError *error) {
+        typeof(self) self = wself; if (!self || serial != self.searchSerial) return;
+        NSMutableArray<DgTrack *> *out = [NSMutableArray array];
         NSArray *songs = nil;
         // R34：searchSongs 已在 keyPath=songs 解开并回调 NSArray；旧代码只认 NSDictionary → 搜索结果永远为空。
         if ([result isKindOfClass:[NSArray class]]) songs = (NSArray *)result;
         else if ([result isKindOfClass:[NSDictionary class]]) songs = [result[@"songs"] isKindOfClass:[NSArray class]] ? result[@"songs"] : nil;
         if (!error && songs) for (NSDictionary *d in songs) { DgTrack *t = [DgTrack fromSongDict:d]; if (t) [out addObject:t]; }
         self.searchResults = error ? @[] : out;
-        self.searchError = error ? DgI18nText(@"Source unavailable. Please retry.") : @"";
-        self.searching = NO;
+        if (error) songFailed = YES; else anySuccess = YES;
+        finishPart();
+        DgNotifyUiDirty();
+    }];
+    [[CalenorNemApi shared] searchArtists:q page:0 completion:^(id result, NSError *error) {
+        typeof(self) self = wself; if (!self || serial != self.searchSerial) return;
+        NSArray *raw = nil;
+        if ([result isKindOfClass:[NSArray class]]) raw = (NSArray *)result;
+        else if ([result isKindOfClass:[NSDictionary class]]) {
+            id v = ((NSDictionary *)result)[@"artists"];
+            if ([v isKindOfClass:[NSArray class]]) raw = (NSArray *)v;
+        }
+        NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+        if (!error && raw) {
+            for (id item in raw) {
+                if ([item isKindOfClass:[NSDictionary class]]) [out addObject:(NSDictionary *)item];
+            }
+        }
+        self.searchArtists = error ? @[] : out;
+        if (!error) anySuccess = YES;
+        finishPart();
+        DgNotifyUiDirty();
+    }];
+    [[CalenorNemApi shared] searchPlaylists:q page:0 completion:^(id result, NSError *error) {
+        typeof(self) self = wself; if (!self || serial != self.searchSerial) return;
+        NSArray *raw = nil;
+        if ([result isKindOfClass:[NSArray class]]) raw = (NSArray *)result;
+        else if ([result isKindOfClass:[NSDictionary class]]) {
+            id v = ((NSDictionary *)result)[@"playlists"];
+            if ([v isKindOfClass:[NSArray class]]) raw = (NSArray *)v;
+        }
+        NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+        if (!error && raw) {
+            for (id item in raw) {
+                if ([item isKindOfClass:[NSDictionary class]]) [out addObject:(NSDictionary *)item];
+            }
+        }
+        self.searchPlaylists = error ? @[] : out;
+        if (!error) anySuccess = YES;
+        finishPart();
         DgNotifyUiDirty();
     }];
 }
@@ -448,7 +501,8 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
     [self.tracksCache removeAllObjects]; [self.tracksLoading removeAllObjects]; [self.tracksFailed removeAllObjects]; [self.progress removeAllObjects];
     self.recommend = nil; self.recommendLoading = NO;
     self.charts = nil; self.chartsLoading = NO;
-    self.searchResults = nil; self.searching = NO; self.searchError = @"";
+    self.searchResults = nil; self.searchArtists = nil; self.searchPlaylists = nil;
+    self.searching = NO; self.searchError = @"";
     self.statusText = @""; self.statusExpiresNanos = 0;
     [[DgCovers shared] clearImageCache]; // -43 R14：刷新失效旧封面，防止同 pid 复用
     [self reloadPlaylists];
