@@ -3742,8 +3742,8 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
         CGFloat cardW = 196.0;
         CGFloat cardH = 60.0;
         CGFloat cardGap = 10.0;
-        NSArray<NSString *> *caps = @[@"歌词显示", @"灵动岛"];
-        NSArray<NSString *> *capIcons = @[@"text.word.spacing", @"capsule"];
+        NSArray<NSString *> *caps = @[@"歌词显示", @"灵动岛", @"网易云账号"];
+        NSArray<NSString *> *capIcons = @[@"text.word.spacing", @"capsule", @"person.crop.circle"];
         CGFloat ly = topY;
         for (NSUInteger i = 0; i < caps.count; i++) {
             UIButton *c = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -3776,8 +3776,17 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
             right.scrollIndicatorInsets = right.contentInset;
         }
         [_content addSubview:right];
-        if (self.hudCat == 0) [self installLyricsSettingsInScrollView:right];
-        else [self buildHudRows:right width:right.bounds.size.width];
+        if (self.hudCat == 0) {
+            [self installLyricsSettingsInScrollView:right];
+        } else if (self.hudCat == 2) {
+            // R94：新增独立「网易云账号」页（从灵动岛设置移出）；无注释小字，直接展示登录/账号视图。
+            UIView *host = [[UIView alloc] initWithFrame:right.bounds];
+            host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [right addSubview:host];
+            [CalenorNeteaseLoginView presentInView:host onClose:nil stateChanged:nil];
+        } else {
+            [self buildHudRows:right width:right.bounds.size.width];
+        }
         [self layoutHudCatSelection];
     } else {
         // —— 窄屏（iPhone）：分类行 → 二级页（保留旧信息架构）——
@@ -3787,7 +3796,8 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
         CGFloat y = 56;
         NSArray<NSDictionary *> *cats = @[
             @{@"t": @"歌词显示", @"s": @"2D 聊天栏 · 3D 空间 · 实时预览", @"i": @"text.word.spacing"},
-            @{@"t": @"灵动岛", @"s": @"顶部胶囊 · 封面/歌名/歌词 · 穿透不挡触摸", @"i": @"capsule"},
+            @{@"t": @"灵动岛", @"s": @"", @"i": @"capsule"},
+            @{@"t": @"网易云账号", @"s": @"", @"i": @"person.crop.circle"},
         ];
         for (NSDictionary *c in cats) {
             UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -3865,12 +3875,14 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
 }
 
 - (void)hudCatTapped:(UIButton *)b {
-    self.hudCat = b.tag - 900;
+    NSInteger idx = b.tag - 900;
+    if (idx < 0 || idx > 2) return;
+    self.hudCat = idx;
     [self showTab:CalenorWbTabSettings]; // 重建（保留 hudCat/hudSearch 状态）
 }
 
 - (void)layoutHudCatSelection {
-    for (NSInteger i = 0; i < 2; i++) {
+    for (NSInteger i = 0; i < 3; i++) {
         UIButton *c = (UIButton *)[_content viewWithTag:900 + i];
         if (![c isKindOfClass:[UIButton class]]) continue;
         BOOL sel = (self.hudCat == i);
@@ -3938,6 +3950,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     if (!cat.length) return;
     if ([cat containsString:@"歌词"]) [self openLyricsSettings];
     else if ([cat containsString:@"灵动岛"]) [self openIslandSettings];
+    else if ([cat containsString:@"网易云"]) [self neteaseAccountTapped];
     // 播放条无独立设置，入口为展示说明（保持信息架构完整，不做假设置页）
 }
 
@@ -4031,29 +4044,29 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     };
     if (!searching) {
         y = [self hudSectionHeader:@"常用" in:sv width:rw y:y];
-        if (match(@"灵动岛开关")) { y = [self islandSwitchRowIn:sv width:rw y:y]; }
+        if (match(@"灵动岛开关")) { y = [self islandSwitchRowIn:sv width:rw y:y] + 8.0; }
         // R26 D5：播放歌词期间强制保持空闲态（只显示 FPS/延迟/时钟，不显示歌词）。
-        if (match(@"歌词期间保持空闲")) { y = [self islandForceIdleRowIn:sv width:rw y:y]; }
+        if (match(@"歌词期间保持空闲")) { y = [self islandForceIdleRowIn:sv width:rw y:y] + 8.0; }
         // v1.8.0：灵动岛独立「液态玻璃」开关删除——随全插件「毛玻璃」总开关联动（视觉美化/首页）
         y = [self hudSectionHeader:@"全部" in:sv width:rw y:y];
     } else {
         y = [self hudSectionHeader:@"搜索结果" in:sv width:rw y:y];
-        if (match(@"灵动岛开关")) { y = [self islandSwitchRowIn:sv width:rw y:y]; }
-        if (match(@"歌词期间保持空闲")) { y = [self islandForceIdleRowIn:sv width:rw y:y]; }
+        if (match(@"灵动岛开关")) { y = [self islandSwitchRowIn:sv width:rw y:y] + 8.0; }
+        if (match(@"歌词期间保持空闲")) { y = [self islandForceIdleRowIn:sv width:rw y:y] + 8.0; }
     }
-    if (match(@"灵动岛样式")) { y = [self islandStyleRowIn:sv width:rw y:y]; }
+    if (match(@"灵动岛样式")) { y = [self islandStyleRowIn:sv width:rw y:y] + 8.0; }
     if (match(@"大小")) {
         UISlider *scaleSl = [self lyrSliderRow:sv y:y width:rw title:@"大小（0.75×–1.3×）"
                          min:0.75 max:1.3 value:[cfg floatForKey:@"ui_island_scale" default:1.0]
                       action:@selector(islandScaleChanged:) fmt:@"%.2f×"];
-        y += _usesDangoLayout ? ((UIView *)scaleSl.superview).frame.size.height : 56.0;
+        y += (_usesDangoLayout ? ((UIView *)scaleSl.superview).frame.size.height : 56.0) + 8.0;
     }
     if (match(@"长度")) {
         // U-补：灵动岛胶囊长度系数 0.75–1.35，默认 1.0；HUD 侧重建胶囊时只读一次（CalenorIslandHUD.m:444）。
         UISlider *lenSl = [self lyrSliderRow:sv y:y width:rw title:@"长度（0.75×–1.35×）"
                          min:0.75 max:1.35 value:[cfg floatForKey:@"ui_island_length" default:1.0]
                       action:@selector(islandLengthChanged:) fmt:@"%.2f×"];
-        y += _usesDangoLayout ? ((UIView *)lenSl.superview).frame.size.height : 56.0;
+        y += (_usesDangoLayout ? ((UIView *)lenSl.superview).frame.size.height : 56.0) + 8.0;
     }
     if (match(@"垂直位置")) {
         // [r9-fix] 量程按屏幕高度给足。旧实现死写 0–60pt，滑杆拖到底胶囊也只下去 60 点，
@@ -4067,13 +4080,10 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
                                     action:@selector(islandYChanged:) fmt:@"%.0f pt"];
         // [r9-fix] 该滑杆的 −/+ 步进改成 6pt（通用行仍是 0.5，互不影响）
         objc_setAssociatedObject(iySl, "wb_fine_step", @(6.0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        y += _usesDangoLayout ? ((UIView *)iySl.superview).frame.size.height : 56.0;
+        y += (_usesDangoLayout ? ((UIView *)iySl.superview).frame.size.height : 56.0) + 8.0;
     }
-    // R26 F1：网易云账号入口（用户口径：放在灵动岛选项下面）。只在非搜索态出现，避免污染搜索结果。
-    if (!searching) {
-        y = [self hudSectionHeader:@"账号" in:sv width:rw y:y];
-        y = [self neteaseAccountRowIn:sv width:rw y:y];
-    }
+    // R94：网易云账号入口已移出灵动岛设置，改为「设置」主页独立分类「网易云账号」。
+    y += 4.0;
     y = [self hudResetButtonIn:sv width:rw y:y action:@selector(islandResetTapped)];
     return y;
 }
