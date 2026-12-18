@@ -20,7 +20,6 @@
 #import <QuartzCore/QuartzCore.h>
 #import <PhotosUI/PhotosUI.h> // v1.9.0：自定义面板背景（相册选图）
 #import <ImageIO/ImageIO.h>
-#import "CalenorPanelBackdropBlur.h" // R27 追加1：面板背后全局背景轻模糊（快照方案，默认关）
 
 @class CalenorMenuPanel;
 @interface CalenorMenuPanel (R10Geometry)
@@ -67,9 +66,6 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
 @property (nonatomic, strong) UIButton *closeButton; // v1.8.0：音乐模式隐藏，改由返回键退出
 @property (nonatomic, strong) UIButton *backButton;  // v1.8.0：音乐模式右上角返回控制台
 @property (nonatomic, strong) CalenorSnowView *snowView;
-// R27 追加1：面板背后背景轻模糊的静态承载层（静态 UIImageView，非 UIVisualEffectView，零每帧模糊开销）
-@property (nonatomic, strong) UIImageView *backdropBlurView;
-@property (nonatomic, assign) BOOL backdropStaticPanel;
 @property (nonatomic, assign) BOOL hiddenForVinyl; // R85 // R52：背景模糊开启时面板本体用静态材质（不再实时模糊/不糊面板后面）
 @property (nonatomic, strong) UIView *musicResizeHandle; // R10：iPad 横屏音乐窗右下角缩放手柄
 @property (nonatomic, strong) UIView *musicFloatingBackContainer; // R10：左下角悬浮返回键容器
@@ -94,8 +90,6 @@ static NSString *const kCalenorMusicTitleText = @"Calenor 音乐"; // -37 J12/G2
 @property (nonatomic, assign) NSUInteger backgroundLoadGeneration;
 @property (nonatomic, copy) NSString *backgroundImageSignature;
 @property (nonatomic, copy) NSString *backgroundLoadingSignature;
-- (void)updateBackdropBlurMask;
-- (void)applyBackdropStaticPanel;
 @end
 
 static const NSInteger kCalenorPanelBgTag   = 0x6199;
@@ -138,12 +132,6 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         CalenorPerfPanelVisible(CalenorPerfAreaMenuShow, YES);
         CalenorPerfScopeEnter(CalenorPerfModulePanel, "menuPanel.show");
         [CalenorUISfx play:CalenorSfxOpen]; // r6：面板开合音效（开关关闭/性能模式时内部静默）
-        // R27 追加1：面板背后背景轻模糊。开关默认关，关掉时这一句内部直接 return（零开销）。
-        // [P9] 快照必须在 ensureWindow/makeKeyAndVisible「之前」截 —— 此刻屏幕上只有游戏画面，没有面板。
-        [CalenorPanelBackdropBlur captureFromHostWindow:mainAppWindow()
-                                            completion:^(UIImage * _Nullable img, NSUInteger gen) {
-            [CalenorMenuPanel applyBackdropBlurImage:img generation:gen];
-        }];
         [p ensureWindow];
         CGRect b = CalenorScreenBounds(p.window);
         p.window.frame = b;
@@ -247,10 +235,6 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
         CalenorPerfScopeEnter(CalenorPerfModulePanel, "menuPanel.dismiss");
         [CalenorUISfx play:CalenorSfxClose]; // r6：面板关闭音效
         // 面板关闭：第一关键帧先隐藏窗口并结束编辑；管理器恢复/焦点归还移到下一轮 main runloop。
-        // R27 追加1：面板关闭 → generation 自增作废在途任务，并立刻把模糊底图从视图层级摘除释放。
-        // 关闭后不允许后台还挂着模糊任务；摘除后背景自动恢复为游戏原始画面。
-        [CalenorPanelBackdropBlur invalidate];
-        [CalenorMenuPanel removeBackdropBlurView];
         [p applySnow:NO];
         [[CalenorFPSHUDManager shared] endEditing];
         [[CalenorCPSHUDManager shared] endEditing];
@@ -285,148 +269,6 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
             [CalenorPerfLog markSlow:"MenuPanel.dismiss.restore" from:restoreT0];
         });
     });
-}
-
-#pragma mark - R27 追加1：面板背后背景轻模糊（快照方案）
-
-// 主线程唯一要做的活：把后台算好的静态模糊图作为 UIImageView 垫到面板最底层。
-// [P7] 整屏铺满，不设 cornerRadius / masksToBounds —— 大图上那样会触发离屏渲染 pass。
-// [P8] frame/bounds 变更全部包在 CATransaction setDisableActions:YES 里；淡入只用一次 0.2s
-//      CABasicAnimation（opacity），不做任何逐帧改 frame。
-// 供 CalenorConsoleUI 调用的类方法包装（避免新内容层触碰面板私有成员）。
-+ (void)removeBackdropBlurView {
-    [[CalenorMenuPanel shared] removeBackdropBlurViewImpl];
-}
-
-// 档位/开关在面板打开期间变化后：若面板正显示，重新截一次快照（旧缓存已 purge），
-// 避免“下次打开面板才生效”导致的轻/中档看起来没区别。
-// 防护：主线程守卫 + 延迟下一 runloop（避开控件事件回调期的布局重入）+ 宿主窗 nil 校验 + @try 兜底。
-+ (void)recaptureBackdropBlurIfShowing {
-    if (![CalenorMenuPanel isShowing]) return;
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self recaptureBackdropBlurIfShowing]; });
-        return;
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIWindow *host = mainAppWindow();
-        if (!host || ![CalenorMenuPanel isShowing]) return;
-        @try {
-            [CalenorPanelBackdropBlur captureFromHostWindow:host completion:^(UIImage *img, NSUInteger gen) {
-                if (img) [CalenorMenuPanel applyBackdropBlurImage:img generation:gen];
-            }];
-        } @catch (NSException *e) {
-            NSLog(@"[Calenor][blur] recapture guarded: %@", e);
-        }
-    });
-}
-
-+ (void)applyBackdropBlurImage:(UIImage *)img generation:(NSUInteger)gen {
-    if (!img) return;
-    CalenorMenuPanel *p = [CalenorMenuPanel shared];
-    if (!p || !p.window) return;
-    UIView *container = p.window.rootViewController.view;
-    if (!container) return;
-
-    UIImageView *iv = p.backdropBlurView;
-    if (!iv) {
-        iv = [[UIImageView alloc] initWithFrame:container.bounds];
-        iv.userInteractionEnabled = NO;               // 绝不抢面板/遮罩的触摸
-        iv.contentMode = UIViewContentModeScaleToFill; // 1/4 位图由 GPU 双线性放大，零 CPU 成本
-        iv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        // [P7] 明确不设 cornerRadius / masksToBounds
-        p.backdropBlurView = iv;
-    }
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES]; // [P8] 禁用隐式动画
-    iv.image = img;
-    iv.frame = container.bounds;
-    if (iv.superview != container) {
-        [container insertSubview:iv atIndex:0]; // 垫在 dimButton / 卡片 / 飘雪的最下面
-    }
-    iv.layer.opacity = 1.0; // 最终态一次写死
-    [CATransaction commit];
-    // R52：只模糊“面板以外”的留白区域；面板内部挖空，面板本体改静态材质（不再实时模糊，
-    // 也不再把面板后面的画面糊掉）——既符合观感，又省掉整屏实时模糊/原生玻璃的双重 GPU 开销。
-    [p updateBackdropBlurMask];
-    [p applyBackdropStaticPanel];
-
-    // [P8] 淡入只用一次 0.2s CABasicAnimation，播完就是最终态（presentation 之外 layer.opacity 已是 1）
-    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    fade.fromValue = @0.0;
-    fade.toValue = @1.0;
-    fade.duration = 0.2;
-    fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-    fade.removedOnCompletion = YES;
-    [iv.layer addAnimation:fade forKey:@"r27_backdrop_fade"];
-}
-
-// 面板关闭立刻摘除并释放；关闭后背景自动恢复成游戏原始画面。
-// 内部实例实现；对外只暴露下面那个类方法包装（CalenorConsoleUI 不碰面板私有成员）。
-- (void)removeBackdropBlurViewImpl {
-    UIImageView *iv = _backdropBlurView;
-    if (!iv) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES]; // [P8]
-    [iv.layer removeAllAnimations];
-    iv.layer.mask = nil;
-    [iv removeFromSuperview];
-    iv.image = nil;
-    [CATransaction commit];
-    _backdropBlurView = nil;
-    if (_backdropStaticPanel) {
-        _backdropStaticPanel = NO;
-        if (_card) [[CalenorTheme shared] applyGlassToPanel:_card]; // 关掉背景模糊后恢复面板玻璃
-    }
-}
-
-// R52：背景模糊只保留“卡片矩形之外”的可见区域（even-odd 挖空卡片）；卡片拖动/缩放/旋转后同步更新。
-- (void)updateBackdropBlurMask {
-    UIImageView *iv = _backdropBlurView;
-    if (!iv || !iv.superview || !_card) return;
-    UIView *container = iv.superview;
-    CGRect cardRect = [_card convertRect:_card.bounds toView:container];
-    CAShapeLayer *mask = (CAShapeLayer *)iv.layer.mask;
-    if (![mask isKindOfClass:[CAShapeLayer class]]) {
-        mask = [CAShapeLayer layer];
-        iv.layer.mask = mask;
-    }
-    UIBezierPath *path = [UIBezierPath bezierPathWithRect:iv.bounds];
-    if (!CGRectIsEmpty(cardRect)) {
-        UIBezierPath *hole = [UIBezierPath bezierPathWithRoundedRect:cardRect
-                                                       cornerRadius:_card.layer.cornerRadius];
-        [path appendPath:hole];
-        path.usesEvenOddFillRule = YES;
-    }
-    mask.frame = iv.bounds;
-    mask.fillRule = kCAFillRuleEvenOdd;
-    mask.path = path.CGPath;
-}
-
-// R52：背景模糊开启时面板本体改用静态材质——自定义背景时清掉玻璃只显示原图（更亮、不模糊）；
-// 普通背景用静态 frost 填充；关闭时恢复玻璃。省掉面板实时模糊，帧率不再砍半。
-- (void)applyBackdropStaticPanel {
-    if (!_card) return;
-    CalenorTheme *theme = [CalenorTheme shared];
-    _backdropStaticPanel = YES;
-    if (theme.customBackgroundActive) {
-        UIVisualEffectView *fx = (UIVisualEffectView *)[_card viewWithTag:0x6101];
-        if (fx) { fx.effect = nil; [fx removeFromSuperview]; }
-        _card.backgroundColor = UIColor.clearColor;
-        UIView *bg = [_card viewWithTag:kCalenorPanelBgTag];
-        if (bg) {
-            bg.hidden = NO;
-            UIView *scrim = [bg viewWithTag:kCalenorPanelBgScrim];
-            if (scrim) {
-                CGFloat raw = [[CalenorConfig shared] floatForKey:@"panel_bg_scrim" default:0.42];
-                raw = MAX(0.0, MIN(0.85, raw));
-                // R52：用户反馈自定义背景偏暗——有效遮罩按 0.55 折算并封顶 0.46（80% 滑杆≈44% 遮罩）。
-                scrim.backgroundColor = [UIColor colorWithWhite:0.0 alpha:MIN(0.46, raw * 0.55)];
-            }
-        }
-    } else {
-        [theme applyVeilToPanel:_card material:CalenorThemeMaterialStandard];
-    }
 }
 
 - (void)ensureWindow {
@@ -658,7 +500,6 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
     [[CalenorTheme shared] refreshChromeForPanel:_card]; // 材质层/高光/阴影路径随 frame 刷新
     // r14：frame/圆角变化后重挂一次自定义背景（尺寸与圆角跟随，避免切换音乐模式后图被裁错位置）
     [self applyBackgroundVisual];
-    [self updateBackdropBlurMask]; // R52：卡片位置/尺寸变化后同步挖空区域
     [self stampVisuals]; // r16：同步视觉指纹，避免下次 show 因尺寸变化再白重挂一遍
     [[CalenorConsoleUI shared] relayoutForCard:_card contentTop:[self currentTitleBarHeight]];
     [self applyTitleBarMode];

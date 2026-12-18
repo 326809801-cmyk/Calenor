@@ -20,8 +20,6 @@ NS_ASSUME_NONNULL_BEGIN
 + (CGRect)homeCardFrameForBounds:(CGRect)b; // -37 F5
 + (CGFloat)homeCardRadiusForBounds:(CGRect)b; // -37 J2 // 音乐页进入/退出：面板跳转放大为大范围布局 / 还原
 + (void)presentPhotoPicker;           // v1.9.0：相册选图设为面板背景（iOS14+ PHPicker）
-+ (void)removeBackdropBlurView;       // R27 追加1：立刻摘除面板背后的静态模糊底图（开关关闭 / 面板关闭时用）
-+ (void)recaptureBackdropBlurIfShowing; // R27 追加1：面板正开着时按新档位立即重截模糊底图
 @end
 
 NS_ASSUME_NONNULL_END

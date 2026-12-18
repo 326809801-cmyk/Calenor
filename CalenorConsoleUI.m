@@ -25,7 +25,6 @@
 #import "MGSettings.h"         // -43 R17：MotionGlass 并入辅助功能页
 #import "MGBlurEngine.h"
 #import "CalenorSelectionOutline.h" // R20：方块选中轮廓（运行时纹理拦截；固定配置键）
-#import "CalenorPanelBackdropBlur.h" // R27 追加1：面板背后背景轻模糊（快照方案，默认关）
 #import "CalenorBuildInfo.h"    // R20 P0：页头短 build UUID（运行时读取，不写死）
 #import "CalenorCrashDump.h"      // R32：崩溃日志双写 + 插件内崩溃日志页
 #import <objc/runtime.h> // r6：性能日志浮层窗口关联引用
@@ -1963,28 +1962,6 @@ static BOOL s_hudEditActive = NO;
     [self switchRowIn:g2 y:r10Beauty ? 64.0 : 52 title:@"页面转场动画" subtitle:@"关闭可进一步降低合成开销"
                      on:[cfg boolForKey:@"ui_transition_on" default:YES] action:@selector(transitionToggled:)];
 
-    // R27 追加1：面板背后全局背景轻模糊（快照方案）。默认关 —— 一旦真机掉帧，用户可一键退回，
-    // 且关掉时整条链路零开销（连快照都不截），不会把今天调好的其他东西一起带走。
-    // 严禁全屏 UIVisualEffectView/UIGlassEffect 实时模糊：那会让游戏每帧都对 2732×2048 做高斯模糊。
-    // 这里是「开面板前截一次快照 → 后台 vImage 模糊 1/4 降采样图 → 静态 UIImageView 垫底 → 关闭立刻摘除」。
-    // 【项 10 修复】卡片高度 92 → 112：cardIn: 里 masksToBounds = YES，内容超出卡片高度会被裁掉。
-    // 本卡内容底边 = segmentRowIn:(y=74, 固定高 32) → 106 > 92，段控件只露出 18/32pt，
-    // 表现为「面板背景模糊」区块被横向一刀斩断、只显示一半。
-    // 对照：同页「玻璃质感」卡 g1b 的 segmentRow 在 y=52（52+32=84 ≤ 92）所以没被截断。
-    UIView *g2c = [self cardIn:sv y:&y width:w height:112];
-    [self switchRowIn:g2c y:6 title:@"面板背景模糊" subtitle:@"打开面板时把背后游戏画面模糊（静态快照 · 不掉帧）"
-                     on:[CalenorPanelBackdropBlur isEnabled] action:@selector(panelBackdropBlurToggled:)];
-    UILabel *bdtS = [[UILabel alloc] initWithFrame:CGRectMake(14, 54, w - 56, 16)];
-    bdtS.text = @"轻：通透磨砂 · 中：略厚（都不重）· 关闭面板后自动恢复";
-    bdtS.font = [UIFont systemFontOfSize:10.5];
-    bdtS.textColor = CalenorTheme.tertiaryLabelColor;
-    bdtS.adjustsFontSizeToFitWidth = YES;
-    bdtS.minimumScaleFactor = 0.85;
-    [g2c addSubview:bdtS];
-    [self segmentRowIn:g2c y:74 items:@[@"轻", @"中"]
-              selected:[CalenorPanelBackdropBlur tier]
-                action:@selector(panelBackdropBlurTierChanged:)];
-
     // v1.9.0 自定义面板背景：相册选图（PHPicker），玻璃之上内容之下
     [self sectionTitle:@"自定义背景" in:sv y:&y width:w];
     UIView *g2b = [self cardIn:sv y:&y width:w height:r10Beauty ? 236.0 : 212];
@@ -2096,34 +2073,6 @@ static BOOL s_hudEditActive = NO;
     [self refreshMusicWorkbenchR10];
     [self refreshWrapScrim];
 }
-// R27 追加1：面板背景模糊开关（默认关）。关掉时立刻摘掉已挂的模糊底图，不留残影。
-- (void)panelBackdropBlurToggled:(UISwitch *)sw {
-    CalenorConfig *cfg = [CalenorConfig shared];
-    [cfg setBool:sw.isOn forKey:@"panel_backdrop_blur_on"];
-    [cfg saveNow];
-    if (!sw.isOn) {
-        // 已打开的面板里若还挂着模糊底图 → 立刻摘除，并作废在途后台任务
-        [CalenorPanelBackdropBlur invalidate];
-        [CalenorMenuPanel removeBackdropBlurView];
-        [CalenorPanelBackdropBlur purgeCache];
-    } else {
-        [CalenorPanelBackdropBlur purgeCache]; // 档位/开关变化后旧缓存作废
-    }
-    [CalenorToastView showToast:sw.isOn ? @"面板背景模糊已开启（下次打开面板生效）"
-                                       : @"面板背景模糊已关闭（已恢复原画面）" isError:NO];
-}
-
-// R27 追加1：模糊强度两档（轻 / 中）。都是「轻模糊不重、通透舒服的磨砂感」。
-- (void)panelBackdropBlurTierChanged:(UISegmentedControl *)seg {
-    NSInteger raw = seg.selectedSegmentIndex;
-    if (raw < 0 || raw > 1) raw = 1; // 两档，越界回「中」（默认档）
-    CalenorConfig *cfg = [CalenorConfig shared];
-    [cfg setInteger:raw forKey:@"panel_backdrop_blur_tier"];
-    [cfg saveNow];
-    [CalenorPanelBackdropBlur purgeCache]; // 半径变了，旧缓存必须作废
-    [CalenorMenuPanel recaptureBackdropBlurIfShowing]; // 面板正开着则立即重截，轻/中档当场可见
-}
-
 - (void)frostedGlassToggled:(UISwitch *)sw {
     [CalenorTheme shared].glassEnabled = sw.isOn;
     [[CalenorConfig shared] saveNow];
