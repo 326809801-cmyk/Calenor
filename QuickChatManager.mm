@@ -421,7 +421,7 @@
         btn.userInteractionEnabled = YES;
         [btn setTitle:QCDoneButtonTitle forState:UIControlStateNormal];
         btn.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
-        [btn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [btn setTitleColor:QCButtonTitleColor() forState:UIControlStateNormal];
         btn.backgroundColor = QCButtonBackgroundColor();
         btn.layer.cornerRadius = QCDoneButtonH / 2.0;
         btn.layer.shadowColor = UIColor.blackColor.CGColor;

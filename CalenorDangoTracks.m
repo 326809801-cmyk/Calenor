@@ -530,11 +530,11 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
     DgPlaylist *p = state.opened;
     if (state.page == DgPagePLAYLIST && p != nil) {
         CGFloat ptA11 = 1.0f / _ui.scale; // 【A11/D-SCALE】pt 锚定换算；【-34 委托定值】头部封面 88→72pt
-        CGRect cv = DgB(x, y, 72.0f * ptA11, 72.0f * ptA11);
+        CGRect cv = DgB(x, y, 76.0f * ptA11, 76.0f * ptA11); // R99：头部歌单封面 72→76pt（只大一点）
         // 【-36 R3】封面 nil 按 stateForKey 三态占位；key 与 playlistRounded 内部构造一致（Data.m:752）
         UIImage *cvTex = [DgCovers.shared playlistRounded:p factor:0.1f];
-        if (cvTex) [_ui drawCover:cv tex:cvTex radius:18.0f * ptA11];
-        else DgDrawCoverPlaceholder(_ui, cv, 18.0f * ptA11, [DgCovers.shared stateForKey:[DgCovers playlistKey:p factor:0.1f]]);
+        if (cvTex) [_ui drawCover:cv tex:cvTex radius:19.0f * ptA11];
+        else DgDrawCoverPlaceholder(_ui, cv, 19.0f * ptA11, [DgCovers.shared stateForKey:[DgCovers playlistKey:p factor:0.1f]]);
         x = CGRectGetMaxX(cv) + 18.0f;
         headerH = 112.0f;
     }
@@ -848,9 +848,14 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
             CGFloat tx = CGRectGetMaxX(thumb) + (DgIsPhone() ? 16.0f : 12.0f); // R21 A6：手机端封面→歌名间距 12→16pt
             CGFloat durW = 44.0f;
             CGFloat avail = CGRectGetMaxX(row) - durW - 12.0f - tx;
-            // R90：删掉列表行里的歌手名，只保留序号/播放图标 + 封面 + 歌名 + 时长；
-            // 歌名固定单行并垂直居中（与 36pt 封面中线对齐：3 + 18 = 21）。
-            [_ui text:DgCachedTrimTag(t, 0, t.name, avail, 17.0f * b1k / _ui.scale, DgFontRegular, _ui.mt) x:tx y:row.origin.y + 10.5f size:17.0f * b1k / _ui.scale color:isCur ? DgRed : DgTextPrimary];
+            // R99：恢复歌手名（比之前小一档），歌名也收小到 15pt；两行都限制在 41pt 行高内：
+            // 歌名 y+5.5 高约 17pt，歌手 y+22.5 高约 12pt，底边 < 37pt，不压选中块也不越界。
+            NSString *artistText = [t.artists componentsJoinedByString:@" / "];
+            artistText = DgCachedTrimTag(t, 1, artistText, avail, 10.5f * b1k / _ui.scale, DgFontRegular, _ui.mt);
+            [_ui text:DgCachedTrimTag(t, 0, t.name, avail, 15.0f * b1k / _ui.scale, DgFontRegular, _ui.mt) x:tx y:row.origin.y + 5.5f size:15.0f * b1k / _ui.scale color:isCur ? DgRed : DgTextPrimary];
+            if (artistText.length) {
+                [_ui text:artistText x:tx y:row.origin.y + 22.5f size:10.5f * b1k / _ui.scale color:DgTextSecondary font:DgFontRegular];
+            }
             NSString *d = DgFmtTime(t.durationMs);
             [_ui text:d x:CGRectGetMaxX(row) - 12.0f - [_ui width:d size:11.0f font:DgFontMedium] y:row.origin.y + 14.5f size:11.0f
                 color:DgTextTertiary font:DgFontMedium];
@@ -1096,7 +1101,7 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
 
 // [MAP] musicui/GridPage.kt:55-99 drawGrid
 - (void)drawGrid:(CGRect)area items:(NSArray<DgPlaylist *> *)items albumWall:(BOOL)albumWall {
-    CGFloat gap = 20.0f; // -43 R15：间距 22→20 内部单位（微微微；cover≈164pt）
+    CGFloat gap = 16.0f; // R99：间距 20→16，歌单封面整体微调大一点（列数变化尽量小）
     int cols;
     CGFloat coverW;
     CGFloat xOff = 0.0f;
@@ -1108,8 +1113,8 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
         // R51：封面网格按“从左到右填满整行、放不下再换行”自适应列数（不再固定最多 6 列 / 右缘留白）。
         // 基础列数 n = floor((W+gap)/(minC+gap))，保证每格 ≥ minC 且整行铺满 area.width；
         // 若单格超过 maxC 则继续加列，直到单格落入 [minC,maxC]（极端宽屏也铺满，不靠裁 maxC 留右白）。
-        CGFloat minC = 110.0f / _ui.scale;
-        CGFloat maxC = 164.0f / _ui.scale;
+        CGFloat minC = 112.0f / _ui.scale;
+        CGFloat maxC = 170.0f / _ui.scale;
         int nStart = MAX(2, (int)floor((area.size.width + gap) / (minC + gap)));
         cols = nStart;
         coverW = (area.size.width - gap * (cols - 1)) / cols;

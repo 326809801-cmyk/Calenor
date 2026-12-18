@@ -780,7 +780,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
     NSString *_lastSubtitle;
     int64_t _subtitleAt, _lastSkipNotice, _lastBlockedNotice;
     NSMutableSet *_failedMembers;
-    CGRect _progRect, _volRect;
+    CGRect _progRect, _volRect, _volHitRect;
     BOOL _seeking;
     BOOL _volDragging;
     CGFloat _seekFraction;
@@ -1069,6 +1069,13 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
     CGFloat volW = rightEdge - clusterMinX - toolFixX - toolBtnW - 46.0f;
     volW = MIN(110.0f, MAX(40.0f, volW));
     _volRect = DgB(rightEdge - volW, vy - 2 * ck, volW, 4 * ck);
+    // R99：音量条可见只有 4pt 高，手指很难按中。命中区单独放大到约 36pt 高、左右各多 12pt，
+    // 和视觉分开；拖出条外也继续跟手到 0/1，不再出现“往左拖不过去”。
+    _volHitRect = DgExpand(_volRect, 12 * ck, 14 * ck);
+    if (_volHitRect.size.height < 36.0f * ck) {
+        CGFloat extra = (36.0f * ck - _volHitRect.size.height) * 0.5f;
+        _volHitRect = CGRectInset(_volHitRect, 0, -extra);
+    }
     [self speaker:_volRect.origin.x - 22 * ck cy:vy loud:NO scale:ck];
     [self speaker:DgRight(_volRect) + 9 * ck cy:vy loud:YES scale:ck];
     [_ui card:_volRect color:DgTrackColor radius:2];
@@ -1194,7 +1201,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
         }
         return YES;
     }
-    if (DgContainsInt(DgExpand(_volRect, 6, 8), mx, my)) {
+    if (DgContainsInt(_volHitRect, mx, my)) {
         _volDragging = YES;
         [self setVolumeAt:mx];
         return YES;
@@ -1207,8 +1214,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
     if (_tune.dragging) { [_tune mouseDrag:mx]; return; }
     if (_eq.dragging) { [_eq mouseDrag:my]; return; }
     if (_seeking) { _seekFraction = [self fractionAt:mx]; return; }
-    if (_volDragging || DgContainsInt(DgExpand(_volRect, 12, 12), mx, my)) {
-        _volDragging = YES;
+    if (_volDragging) {
         [self setVolumeAt:mx];
     }
 }

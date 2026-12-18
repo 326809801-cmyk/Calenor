@@ -882,10 +882,11 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                     } else {
                         // R93 2D 默认：只画朝向相机的方块可见面边线（背面/底面/被挡在后面的棱不画），
                         // 观感接近原版选中框；3D 开关打开才回到 12 边全透视。
+                        const float fe = 0.0005f;
                         int visFace[6] = {
-                            (ctx.eye.x < min.x) ? 1 : 0, (ctx.eye.x > max.x) ? 1 : 0,
-                            (ctx.eye.y < min.y) ? 1 : 0, (ctx.eye.y > max.y) ? 1 : 0,
-                            (ctx.eye.z < min.z) ? 1 : 0, (ctx.eye.z > max.z) ? 1 : 0
+                            (ctx.eye.x < min.x - fe) ? 1 : 0, (ctx.eye.x > max.x + fe) ? 1 : 0,
+                            (ctx.eye.y < min.y - fe) ? 1 : 0, (ctx.eye.y > max.y + fe) ? 1 : 0,
+                            (ctx.eye.z < min.z - fe) ? 1 : 0, (ctx.eye.z > max.z + fe) ? 1 : 0
                         };
                         // 每张面包含的边索引（对应 kOutlineEdges）
                         static const int faceEdges[6][4] = {
@@ -923,9 +924,10 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                         self.lastR = sColorR; self.lastG = sColorG; self.lastB = sColorB; self.lastA = sColorA;
                         self.colorApplied = YES;
                     }
-                    if (self.lastWidth != sWidthPx) {
-                        self.edgeLayer.lineWidth = (CGFloat)sWidthPx;
-                        self.lastWidth = sWidthPx;
+                    int effW = sCfg3D ? sWidthPx : (int)MAX(1, lround(sWidthPx * 0.72)); // R99：2D 收细一档，侧看不再显粗
+                    if (self.lastWidth != effW) {
+                        self.edgeLayer.lineWidth = (CGFloat)effW;
+                        self.lastWidth = effW;
                     }
                     edgeVisible = YES;
                 }

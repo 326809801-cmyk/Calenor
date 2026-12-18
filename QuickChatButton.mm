@@ -34,7 +34,7 @@
     _qcState = QCButtonStatePlaced;
 
     self.backgroundColor       = QCButtonBackgroundColor();
-    self.layer.cornerRadius    = 10.0; // R46：长方形圆角按钮，不做成大胶囊
+    self.layer.cornerRadius    = 9.0; // R99：随按钮缩小
     self.layer.masksToBounds   = NO;
     self.layer.shadowColor     = UIColor.blackColor.CGColor;
     self.layer.shadowRadius    = QCShadowRadius;
@@ -44,8 +44,8 @@
     self.titleLabel.font       = [UIFont systemFontOfSize:QCButtonFontSize
                                                    weight:UIFontWeightMedium];
     self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    self.contentEdgeInsets     = UIEdgeInsetsMake(0, 14, 0, 14);
-    [self setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.contentEdgeInsets     = UIEdgeInsetsMake(0, 12, 0, 12);
+    [self setTitleColor:QCButtonTitleColor() forState:UIControlStateNormal];
 
     // R64：做成真正的悬浮窗按钮——常态就能直接按住拖动到任意位置（无需长按/完成设置），
     // 点按仍直接发送；拖动松手即持久化位置。长按编辑仍保留作为可选入口。
@@ -78,8 +78,8 @@
     UIFont *font = [UIFont systemFontOfSize:QCButtonFontSize weight:UIFontWeightMedium];
     CGFloat textW = [(text ?: @"") sizeWithAttributes:@{NSFontAttributeName: font}].width;
     CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    CGFloat w = ceil(textW) + 34.0;
-    w = MAX(w, 108.0); // “快捷发言”四字长方形按钮：不要太长/太小
+    CGFloat w = ceil(textW) + 28.0;
+    w = MAX(w, 96.0); // R99：“快捷发言”四字按钮缩小一档
     w = MIN(w, floor(screenW * QCMaxWidthRatio));
     return CGSizeMake(w, QCButtonH);
 }

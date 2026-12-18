@@ -10,8 +10,8 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // ---------------- 视觉规范 ----------------
-static const CGFloat QCButtonH          = 36.0f;   // 胶囊高度（最小32 / 最大40）
-static const CGFloat QCButtonFontSize   = 14.0f;   // 字号，字重 Medium
+static const CGFloat QCButtonH          = 32.0f;   // R99：36→32pt，小一点点
+static const CGFloat QCButtonFontSize   = 13.0f;   // R99：14→13pt
 static const CGFloat QCMaxWidthRatio    = 0.55f;   // 最大宽度 = 屏宽 55%
 static const CGFloat QCAlphaNormal      = 0.95f;   // 常态透明度
 static const CGFloat QCAlphaEditing     = 1.0f;   // 编辑（拖拽定位）态透明度
@@ -22,10 +22,11 @@ static const NSTimeInterval QCDurRebound = 0.18;   // 回弹时长
 
 // 胶囊底色（深色实心，不依赖毛玻璃衬底）
 static inline UIColor *QCButtonBackgroundColor(void) {
-    return [UIColor colorWithRed:38.0f / 255.0f
-                           green:38.0f / 255.0f
-                            blue:40.0f / 255.0f
-                           alpha:0.95f];
+    // R99：悬浮快捷发言按钮改白色（不再黑底）。
+    return [UIColor colorWithWhite:1.0 alpha:0.88];
+}
+static inline UIColor *QCButtonTitleColor(void) {
+    return [UIColor colorWithWhite:0.10 alpha:1.0];
 }
 
 // 阴影

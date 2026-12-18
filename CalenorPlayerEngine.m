@@ -747,8 +747,8 @@ static CFTimeInterval gLastLiveVolTs = 0.0;
     [self persistMusicVolume];
 }
 - (CGFloat)musicVolume {
-    if (self.musicVol <= 0) return 0.40;
-    return self.musicVol;
+    // R99：0 是合法音量（拖到最左=静音）；旧实现把 0 偷偷换成 0.40 导致音量条永远拉不到底。
+    return MAX(0.0, MIN(1.0, self.musicVol));
 }
 
 - (void)reloadAudioEffects {

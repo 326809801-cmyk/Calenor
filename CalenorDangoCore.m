@@ -1156,7 +1156,8 @@ NSUInteger DgHitsCreatedTotal = 0;
     BOOL heavyDownscale = (devicePx > 1.0 && (CGFloat)iw > devicePx * 1.6);
     if (cg) {
         CGContextSaveGState(cg);
-        CGContextSetInterpolationQuality(cg, heavyDownscale ? kCGInterpolationLow : kCGInterpolationMedium);
+        // R99：小封面统一低插值，避免首次上屏时 CoreGraphics 中插值重采样拖 200ms 级主线程停顿。
+        CGContextSetInterpolationQuality(cg, kCGInterpolationLow);
         [self.ctx drawImage:fit image:tex];
         CGContextRestoreGState(cg);
     } else {
