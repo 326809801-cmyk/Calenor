@@ -251,17 +251,17 @@ static const NSInteger QCPanelRowTagBase    = 50000;
 #pragma mark - 事件
 
 - (void)addTapped {
+    // R93：不再提示“先输入一句话/已保存…”等小字；空输入直接忽略，有字就存进下面列表。
+    NSString *raw = _inputField.text ?: @"";
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) return;
     NSString *hint = nil;
-    BOOL ok = [[QuickChatManager shared] addItemWithText:_inputField.text ?: @"" hint:&hint];
-    if (!ok) {
-        [self showHint:hint ?: @"添加失败" isError:YES];
-        return;
-    }
+    BOOL ok = [[QuickChatManager shared] addItemWithText:trimmed hint:&hint];
+    if (!ok) return;
     [CalenorUISfx play:CalenorSfxClick];
-    _inputField.text = nil;
+    _inputField.text = @"";
     [_inputField resignFirstResponder];
     [self reloadRow];
-    [self showHint:@"已保存，点悬浮「快捷发言」直接发送" isError:NO];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -297,19 +297,8 @@ static const NSInteger QCPanelRowTagBase    = 50000;
 #pragma mark - 提示行
 
 - (void)showHint:(NSString *)text isError:(BOOL)isError {
-    self.hintGeneration += 1;
-    NSUInteger gen = self.hintGeneration;
-    _hintLabel.text = text;
-    _hintLabel.textColor = isError
-        ? [UIColor colorWithRed:1.0 green:0.48 blue:0.22 alpha:1.0]
-        : (isError ? CalenorTheme.secondaryLabelColor : CalenorTheme.secondaryLabelColor);
-    __weak typeof(self) ws = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (!ws || ws.hintGeneration != gen) return;
-        ws.hintLabel.text = @"点悬浮按钮「快捷发言」直接发送当前选中话术";
-        ws.hintLabel.textColor = CalenorTheme.secondaryLabelColor;
-    });
+    (void)text; (void)isError;
+    _hintLabel.hidden = YES; // R93：快捷发言区不再显示任何提示小字
 }
 
 @end
