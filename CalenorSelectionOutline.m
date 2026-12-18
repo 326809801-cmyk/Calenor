@@ -880,35 +880,52 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                             CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
                         }
                     } else {
-                        // R93 2D 默认：只画朝向相机的方块可见面边线（背面/底面/被挡在后面的棱不画），
-                        // 观感接近原版选中框；3D 开关打开才回到 12 边全透视。
-                        const float fe = 0.0005f;
-                        int visFace[6] = {
-                            (ctx.eye.x < min.x - fe) ? 1 : 0, (ctx.eye.x > max.x + fe) ? 1 : 0,
-                            (ctx.eye.y < min.y - fe) ? 1 : 0, (ctx.eye.y > max.y + fe) ? 1 : 0,
-                            (ctx.eye.z < min.z - fe) ? 1 : 0, (ctx.eye.z > max.z + fe) ? 1 : 0
-                        };
-                        // 每张面包含的边索引（对应 kOutlineEdges）
-                        static const int faceEdges[6][4] = {
-                            {4, 6, 8, 10},  // -X: Y/Z 边
-                            {5, 7, 9, 11},  // +X
-                            {0, 2, 8, 9},   // -Y
-                            {1, 3, 10, 11}, // +Y
-                            {0, 1, 4, 5},   // -Z
-                            {2, 3, 6, 7},   // +Z
-                        };
-                        int drawEdge[12] = {0};
-                        for (int f = 0; f < 6; f++) {
-                            if (!visFace[f]) continue;
-                            for (int k = 0; k < 4; k++) drawEdge[faceEdges[f][k]] = 1;
+                        // R104 2D：不再拼“可见面 9 条边”（侧看时前后/侧面边重叠会显粗、仍像透视）。
+                        // 直接对 8 个角点求屏幕凸包，只画外轮廓 6 边形：背后/底部/被挡的棱一律不出现，
+                        // 线宽均匀，任何角度都不会叠出粗边；3D 开关打开才是 12 边全透视。
+                        typedef struct { CGPoint p; int idx; } OutlineHullPt;
+                        OutlineHullPt hp[8];
+                        for (int i = 0; i < 8; i++) { hp[i].p = pts[i]; hp[i].idx = i; }
+                        // 简单插入排序：x 升序，x 相同 y 升序
+                        for (int i = 1; i < 8; i++) {
+                            OutlineHullPt key = hp[i]; int j = i - 1;
+                            while (j >= 0 && (hp[j].p.x > key.p.x || (hp[j].p.x == key.p.x && hp[j].p.y > key.p.y))) { hp[j+1] = hp[j]; j--; }
+                            hp[j+1] = key;
                         }
-                        BOOL any = NO;
-                        for (int e = 0; e < 12; e++) if (drawEdge[e]) { any = YES; break; }
-                        if (!any) { for (int e = 0; e < 12; e++) drawEdge[e] = 1; } // 相机在方块内等退化情形
-                        for (int e = 0; e < 12; e++) {
-                            if (!drawEdge[e]) continue;
-                            CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
-                            CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
+                        int hull[16]; int hn = 0;
+                        // 下凸包
+                        for (int i = 0; i < 8; i++) {
+                            while (hn >= 2) {
+                                CGPoint a = hp[hull[hn-2]].p, b = hp[hull[hn-1]].p, c = hp[i].p;
+                                CGFloat cr = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                                if (cr > 0.0001) break;
+                                hn--;
+                            }
+                            hull[hn++] = i;
+                        }
+                        // 上凸包
+                        int lower = hn + 1;
+                        for (int i = 6; i >= 0; i--) {
+                            while (hn >= lower) {
+                                CGPoint a = hp[hull[hn-2]].p, b = hp[hull[hn-1]].p, c = hp[i].p;
+                                CGFloat cr = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                                if (cr > 0.0001) break;
+                                hn--;
+                            }
+                            hull[hn++] = i;
+                        }
+                        if (hn > 1) hn--; // 首尾重复
+                        if (hn >= 3) {
+                            for (int i = 0; i < hn; i++) {
+                                CGPoint a = hp[hull[i]].p, b = hp[hull[(i + 1) % hn]].p;
+                                CGPathMoveToPoint(path, NULL, a.x, a.y);
+                                CGPathAddLineToPoint(path, NULL, b.x, b.y);
+                            }
+                        } else {
+                            for (int e = 0; e < 12; e++) {
+                                CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
+                                CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
+                            }
                         }
                     }
                     // 同上：不 release 旧 path（layer 自己管理引用），只释放我们 create 出来的 +1。

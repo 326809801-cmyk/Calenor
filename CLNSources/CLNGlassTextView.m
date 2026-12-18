@@ -135,7 +135,9 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
         // 只留极薄一层白，保证亮背景上还能读出字形；不再大面积泛白压掉背景。
         // R102：跟启动胶囊同一口径——几乎不垫白（0.02），只让 Clear 玻璃本体和字形高光出效果。
-        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.02 : 0.045];
+        // R104：不要白蒙版，极致透——字形内部只留系统 Clear 玻璃与投影。
+        _tintView.backgroundColor = UIColor.clearColor;
+        _tintView.hidden = YES;
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
         [_contentView addSubview:_tintView];
@@ -144,7 +146,8 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
         _overlayView = [[UIImageView alloc] initWithFrame:_contentView.bounds];
         _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _overlayView.userInteractionEnabled = NO;
-        _overlayView.alpha = 1.0;
+        _overlayView.alpha = 0.0; // R104：关掉全部自绘高光/白腹/色散，避免把字标垫实
+        _overlayView.hidden = YES;
         [_contentView addSubview:_overlayView];
 
         // 一道从左扫到右的斜向高光（进入画面时掠过一次）
@@ -158,6 +161,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
         _sheenLayer.startPoint = CGPointMake(0, 0.15);
         _sheenLayer.endPoint = CGPointMake(1, 0.85);
         _sheenLayer.opacity = 0;
+        _sheenLayer.hidden = YES; // R104：扫光层也隐藏
         [_contentView.layer addSublayer:_sheenLayer];
 
         _shadowLayer = [CALayer layer];
@@ -181,6 +185,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
 #pragma mark - 高光扫过
 
 - (void)playSheen {
+    if (_sheenLayer.hidden) return; // R104：纯 Clear 玻璃模式不扫白
     CGFloat width = CGRectGetWidth(self.bounds);
     if (width <= 0) { return; }
     CGFloat band = width * 0.5;
