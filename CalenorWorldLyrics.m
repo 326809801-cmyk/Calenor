@@ -521,8 +521,17 @@ enum { CalenorWLSlotCount = 2 };
     float units = _baseUnits[slot] * (1 + 0.018f * breath);
     CATransform3D transform;
     float depth = 0;
-    if (alpha <= 0.01f || !CalenorWLProjectPlane(_placement[slot], camera, _lastViewport,
-                                                plane.bounds.size, units, lift, &transform, &depth)) {
+    BOOL projOK = CalenorWLProjectPlane(_placement[slot], camera, _lastViewport,
+                                         plane.bounds.size, units, lift, &transform, &depth);
+    // R95：世界锁定歌词被转到视野外（哪怕没到 90°，只要整块离开 FOV 就会被投影裁掉）时，
+    // 重新按当前相机把它锚回准星前方；在画面内时仍保持世界固定，不会跟转。
+    if (!projOK && alpha > 0.01f && _follow <= 0.001f && line == _manager.model.currentLine) {
+        _placement[slot].placed = NO;
+        _settling[slot] = CalenorWLPlacePlane(&_placement[slot], camera, _offset[slot], _tilt, _follow, dt);
+        projOK = CalenorWLProjectPlane(_placement[slot], camera, _lastViewport,
+                                       plane.bounds.size, units, lift, &transform, &depth);
+    }
+    if (alpha <= 0.01f || !projOK) {
         plane.hidden = YES;
         return;
     }
