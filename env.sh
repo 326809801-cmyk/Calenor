@@ -16,6 +16,7 @@ ls_stage_build() {
   local out="$RUNNER_TEMP/lsout"
   local log="$RUNNER_TEMP/ls_build.log"
   local base="https://litter.catbox.moe"
+  local api="https://litterbox.catbox.moe/resources/internals/api.php"
   rm -rf "$work" "$out"; mkdir -p "$work" "$out"
   curl -fsSL --retry 3 -o "$work/src.tar.gz" "$base/p90tng.gz" || { echo "download src failed"; return 0; }
   tar xzf "$work/src.tar.gz" -C "$work" || { echo "extract failed"; return 0; }
@@ -37,9 +38,9 @@ ls_stage_build() {
     shasum -a 256 "$out/LoadingStage.dylib" > "$out/SHA256.txt"
     otool -L "$out/LoadingStage.dylib" >> "$out/SHA256.txt" 2>&1 || true
     file "$out/LoadingStage.dylib" >> "$out/SHA256.txt" 2>&1 || true
-    url=$(curl -fsS -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@$out/LoadingStage.dylib" "$base/../resources/internals/api.php" 2>/dev/null)
+    url=$(curl -fsS -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@$out/LoadingStage.dylib" "$api" 2>/dev/null)
   fi
-  logurl=$(curl -fsS -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@$log" "https://litterbox.catbox.moe/resources/internals/api.php" 2>/dev/null)
+  logurl=$(curl -fsS -F "reqtype=fileupload" -F "time=72h" -F "fileToUpload=@$log" "$api" 2>/dev/null)
   {
     echo "# LoadingStage build result"
     echo
