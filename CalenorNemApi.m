@@ -25,6 +25,8 @@ static NSString *const kUA = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac 
 @property (nonatomic, assign) long long roamCacheSeed;
 @property (nonatomic, copy, nullable) NSArray *roamCacheDaily;
 @property (nonatomic, assign) CFAbsoluteTime roamCacheAt;
+- (void)fetchSongDetailChunkIds:(NSArray<NSNumber *> *)allIds map:(NSMutableDictionary<NSNumber *, NSDictionary *> *)map
+                          start:(NSUInteger)start done:(void (^)(void))done;
 @end
 
 // R47：把 /playmode/intelligence/list 的多种响应结构拍平成 songInfo 数组。
@@ -616,13 +618,13 @@ static NSString *sRoamProbePath = nil;
     [self postWeapi:@"/song/detail" params:@{@"ids": idsJSON} needLogin:NO dedupeBypass:YES
          completion:^(id result, NSError *error) {
         __strong typeof(wself) self = wself; if (!self) return;
-        NSArray *songs = (!error && [result isKindOfClass:[NSDictionary class]]) ? result[@"songs"] : nil;
+        NSArray *songs = (!error && [result isKindOfClass:[NSDictionary class]]) ? ((NSDictionary *)result)[@"songs"] : nil;
         if ([songs isKindOfClass:[NSArray class]] && songs.count > 0) { completion(songs, nil); return; }
         NSData *cData = [NSJSONSerialization dataWithJSONObject:cArr options:0 error:NULL];
         NSString *cJSON = cData ? [[NSString alloc] initWithData:cData encoding:NSUTF8StringEncoding] : @"[]";
         [self postWeapi:@"/v3/song/detail" params:@{@"c": cJSON ?: @"[]"} needLogin:NO dedupeBypass:YES
              completion:^(id r2, NSError *e2) {
-            NSArray *s2 = (!e2 && [r2 isKindOfClass:[NSDictionary class]]) ? r2[@"songs"] : nil;
+            NSArray *s2 = (!e2 && [r2 isKindOfClass:[NSDictionary class]]) ? ((NSDictionary *)r2)[@"songs"] : nil;
             if ([s2 isKindOfClass:[NSArray class]] && s2.count > 0) { completion(s2, nil); return; }
             completion(nil, e2 ?: error);
         }];
@@ -666,33 +668,37 @@ static NSString *sRoamProbePath = nil;
         }
         NSArray *detailTracks = [pd[@"tracks"] isKindOfClass:[NSArray class]] ? pd[@"tracks"] : @[];
         if (ids.count == 0) { completion(detailTracks, nil); return; }
-        NSMutableArray *out = [NSMutableArray arrayWithCapacity:ids.count];
         NSMutableDictionary<NSNumber *, NSDictionary *> *byId = [NSMutableDictionary dictionary];
         for (id t in detailTracks) if ([t isKindOfClass:[NSDictionary class]] && ((NSDictionary *)t)[@"id"]) byId[((NSDictionary *)t)[@"id"]] = t;
-        __block void (^fetchChunk)(NSUInteger);
-        __block NSMutableArray<NSNumber *> *allIds = ids;
-        __block NSMutableDictionary<NSNumber *, NSDictionary *> *map = byId;
-        fetchChunk = ^(NSUInteger start) {
-            if (start >= allIds.count) {
-                for (NSNumber *n in allIds) { NSDictionary *d = map[n]; if (d) [out addObject:d]; }
-                // 无详情命中的条目用 detail.tracks 兜底（若存在）
-                if (out.count == 0) [out addObjectsFromArray:detailTracks];
-                completion([out copy], nil);
-                return;
+        __weak typeof(self) w2 = self;
+        [self fetchSongDetailChunkIds:ids map:byId start:0 done:^{
+            __strong typeof(w2) s2 = w2; if (!s2) { completion(nil, nil); return; }
+            NSMutableArray *out = [NSMutableArray arrayWithCapacity:ids.count];
+            for (NSNumber *n in ids) { NSDictionary *d = byId[n]; if (d) [out addObject:d]; }
+            // 无详情命中的条目用 detail.tracks 兜底（若存在）
+            if (out.count == 0) [out addObjectsFromArray:detailTracks];
+            completion([out copy], nil);
+        }];
+    }];
+}
+
+// 分批（100/批）顺序拉歌曲详情写入 map，完成后回调 done（无自捕获递归，避免 -Warc-retain-cycles）。
+- (void)fetchSongDetailChunkIds:(NSArray<NSNumber *> *)allIds map:(NSMutableDictionary<NSNumber *, NSDictionary *> *)map
+                          start:(NSUInteger)start done:(void (^)(void))done {
+    if (start >= allIds.count) { if (done) done(); return; }
+    NSUInteger len = MIN((NSUInteger)100, allIds.count - start);
+    NSArray<NSNumber *> *chunk = [allIds subarrayWithRange:NSMakeRange(start, len)];
+    __weak typeof(self) wself = self;
+    [self songDetailIds:chunk completion:^(id result, __unused NSError *ce) {
+        if ([result isKindOfClass:[NSArray class]]) {
+            for (id d in (NSArray *)result) {
+                if ([d isKindOfClass:[NSDictionary class]] && ((NSDictionary *)d)[@"id"])
+                    map[((NSDictionary *)d)[@"id"]] = d;
             }
-            NSUInteger len = MIN((NSUInteger)100, allIds.count - start);
-            NSArray<NSNumber *> *chunk = [allIds subarrayWithRange:NSMakeRange(start, len)];
-            [self songDetailIds:chunk completion:^(id result, NSError *ce) {
-                if ([result isKindOfClass:[NSArray class]]) {
-                    for (id d in (NSArray *)result) {
-                        if ([d isKindOfClass:[NSDictionary class]] && ((NSDictionary *)d)[@"id"])
-                            map[((NSDictionary *)d)[@"id"]] = d;
-                    }
-                }
-                fetchChunk(start + len);
-            }];
-        };
-        fetchChunk(0);
+        }
+        __strong typeof(wself) self = wself;
+        if (!self) { if (done) done(); return; }
+        [self fetchSongDetailChunkIds:allIds map:map start:start + len done:done];
     }];
 }
 
