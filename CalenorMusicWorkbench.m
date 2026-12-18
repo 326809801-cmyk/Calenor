@@ -262,6 +262,8 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
 @property (nonatomic, strong) UIScrollView *playScroll;
 @property (nonatomic, strong) UIView *content;
 @property (nonatomic, strong) CalenorLyricSettingsView *lyricsSettingsView; // P0-1：设置视图单例复用，避免反复进出重复建约束
+@property (nonatomic, strong) UIScrollView *hudSettingsRight; // R96：设置页右侧滚动区引用，切分类时只重建右栏
+@property (nonatomic, copy) NSArray<UIButton *> *hudCatButtons;
 @property (nonatomic, strong) UIView *playerBar;
 @property (nonatomic, assign) CalenorWbTab tab;
 @property (nonatomic, assign) long long lastRecentTrackId; // v1.9.2.2：最近播放换歌才写盘（去 1Hz 重复）
@@ -455,7 +457,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R95·REVIEW";
+        fpLabel.text = @"R96·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -1207,7 +1209,10 @@ static NSString *const kCalenorWbNavTag = @"nav";
 
 - (void)navTapped:(UIButton *)b {
     if (_usesDangoLayout) [CalenorUISfx play:CalenorSfxPage];
-    [self showTab:(CalenorWbTab)(b.tag - 100)];
+    CalenorWbTab target = (CalenorWbTab)(b.tag - 100);
+    // R96：点当前已打开的分类不再整页 clearContent+build 重建（列表页/歌单详情仍需走各自返回链路）。
+    if (target == self.tab && !self.detail && target != CalenorWbTabSettings) return;
+    [self showTab:target];
 }
 
 - (void)accountTapped {
@@ -1291,6 +1296,8 @@ static NSString *const kCalenorWbNavTag = @"nav";
     [self.lyricsSettingsView detachFromSuperview];
     [_content.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
     self.trackTable = nil;
+    self.hudSettingsRight = nil;
+    self.hudCatButtons = nil;
 }
 
 // R55：液态玻璃/毛玻璃开关变化后，音乐 HUD 设置（左侧「歌词显示/灵动岛」两枚分类卡 + 右侧全部设置块）
@@ -3744,6 +3751,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
         CGFloat cardGap = 10.0;
         NSArray<NSString *> *caps = @[@"歌词显示", @"灵动岛", @"网易云账号"];
         NSArray<NSString *> *capIcons = @[@"text.word.spacing", @"capsule", @"person.crop.circle"];
+        NSMutableArray<UIButton *> *catButtons = [NSMutableArray arrayWithCapacity:caps.count];
         CGFloat ly = topY;
         for (NSUInteger i = 0; i < caps.count; i++) {
             UIButton *c = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -3762,8 +3770,10 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
             [c addTarget:self action:@selector(hudCatTapped:) forControlEvents:UIControlEventTouchUpInside];
             [CalenorTheme applySettingsBlockStyle:c];
             [_content addSubview:c];
+            [catButtons addObject:c];
             ly += cardH + cardGap;
         }
+        self.hudCatButtons = catButtons;
         // —— 右侧：设置滚动区，铺满整个剩余宽度 ——
         CGFloat rightX = pad + cardW + 18.0;
         UIScrollView *right = [[UIScrollView alloc] initWithFrame:CGRectMake(rightX, topY, MAX(160.0, W - rightX - pad), H - topY - pad)];
@@ -3776,6 +3786,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
             right.scrollIndicatorInsets = right.contentInset;
         }
         [_content addSubview:right];
+        self.hudSettingsRight = right;
         if (self.hudCat == 0) {
             [self installLyricsSettingsInScrollView:right];
         } else if (self.hudCat == 2) {
@@ -3874,16 +3885,46 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     if (s.coverURL.length) CalenorWbLoadImage(cov, s.coverURL);
 }
 
+// R96：设置页内切「歌词显示 / 灵动岛 / 网易云账号」只重建右栏内容，不再整页 clearContent+buildSettings
+// （日志 buildSettings 116ms / showTab 126ms 的主要来源；左栏分类卡和返回键保持不动）。
+- (void)rebuildSettingsRightPane {
+    UIScrollView *right = self.hudSettingsRight;
+    if (!right) return;
+    [right.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    right.contentOffset = CGPointZero;
+    CGFloat w = MAX(160.0, right.bounds.size.width);
+    if (self.hudCat == 0) {
+        [self installLyricsSettingsInScrollView:right];
+    } else if (self.hudCat == 2) {
+        UIView *host = [[UIView alloc] initWithFrame:right.bounds];
+        host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [right addSubview:host];
+        [CalenorNeteaseLoginView presentInView:host onClose:nil stateChanged:nil];
+    } else {
+        [self buildHudRows:right width:w];
+    }
+    if (_usesDangoLayout) [self applyDangoFontsToView:right];
+    CalenorWbStripAnnotationLabels(right);
+}
+
 - (void)hudCatTapped:(UIButton *)b {
     NSInteger idx = b.tag - 900;
     if (idx < 0 || idx > 2) return;
+    if (self.hudSplitLayout && self.hudSettingsRight && self.hudSettingsRight.superview) {
+        if (idx == self.hudCat) { [self layoutHudCatSelection]; return; }
+        self.hudCat = idx;
+        [self rebuildSettingsRightPane];
+        [self layoutHudCatSelection];
+        return;
+    }
     self.hudCat = idx;
-    [self showTab:CalenorWbTabSettings]; // 重建（保留 hudCat/hudSearch 状态）
+    [self showTab:CalenorWbTabSettings]; // 窄屏：保留二级页重建路径
 }
 
 - (void)layoutHudCatSelection {
+    NSArray<UIButton *> *btns = self.hudCatButtons;
     for (NSInteger i = 0; i < 3; i++) {
-        UIButton *c = (UIButton *)[_content viewWithTag:900 + i];
+        UIButton *c = (i < (NSInteger)btns.count) ? btns[(NSUInteger)i] : (UIButton *)[_content viewWithTag:900 + i];
         if (![c isKindOfClass:[UIButton class]]) continue;
         BOOL sel = (self.hudCat == i);
         // 选中态：玻璃上叠一层很淡的强调色 + 强调描边/文字，而不是整块紫色

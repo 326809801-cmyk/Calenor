@@ -1739,7 +1739,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     // R73：切换榜单/网格时 UILabel 池一次性膨胀会集中分配 layer backing（日志 gridCell 291ms malloc + 267ms
     // CGBitmapFillBytes 急停）。现在每帧最多新建 8 个，分帧补齐；文字逐帧出现，不再单帧冻结数百毫秒。
     NSUInteger newThisFrame = 0;
-    while (pool.count < need && newThisFrame < 8) {
+    while (pool.count < need && newThisFrame < 24) { // R96：首屏最多 24 个/帧，减少文字逐帧冒出与反复 layout
         UILabel *lb = [[UILabel alloc] initWithFrame:CGRectZero];
         lb.backgroundColor = [UIColor clearColor];
         lb.userInteractionEnabled = NO;
