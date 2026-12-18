@@ -68,6 +68,8 @@
 @end
 
 static const NSInteger kCalenorNavTagBase = 0x6200;
+static char kCalenorControlActionKey; // R107：记录控件 action 名，页缓存复用时按最新状态刷新
+static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVersion
 
 @implementation CalenorConsoleUI {
     __weak UIView *_card;
@@ -133,6 +135,15 @@ static const NSInteger kCalenorNavTagBase = 0x6200;
     // 快速开关面板时等于反复构建/销毁整棵页面树 → 主线程 HANG 117ms 的直接来源。
     NSUInteger ver = [CalenorConfig shared].configVersion;
     if (ver == _lastBuiltConfigVersion && _currentPage && _currentPage.superview) return;
+    // R107：面板 show 后配置变化不再整页重建（64ms）；当前页在屏时按最新状态原地刷新控件值。
+    if (_currentPage && _currentPage.superview && _currentIndex != 3) {
+        [self refreshCachedPageControls:_currentPage];
+        objc_setAssociatedObject(_currentPage, &kCalenorPageCfgVersionKey, @(ver), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (_pageCache[@(_currentIndex)] == _currentPage) _pageCacheVersion = ver;
+        _lastBuiltConfigVersion = ver;
+        CalenorPerfAreaRecord(CalenorPerfAreaConsoleSync, "syncRefresh", (CACurrentMediaTime() - __areaT0) * 1000.0);
+        return;
+    }
     [self rebuildCurrentPageAnimated:NO];
 
     CalenorPerfAreaRecord(CalenorPerfAreaConsoleSync, "syncFromConfig", (CACurrentMediaTime() - __areaT0) * 1000.0);
@@ -355,10 +366,8 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
     if (!_contentWrap) return;
     NSUInteger curCfgVer = [CalenorConfig shared].configVersion;
     _lastBuiltConfigVersion = curCfgVer; // r7：记录本次构建对应的配置版本
-    if (_pageCacheVersion != curCfgVer) {
-        [_pageCache removeAllObjects];
-        _pageCacheVersion = curCfgVer;
-    }
+    // R107：不再因 configVersion 变化清空所有页缓存（任何开关/滑杆都会 bump 版本，导致每次切页重建成 64ms）。
+    // 缓存页保留，复用时按最新配置原地刷新控件值；只有显式重建当前页时才重新 build。
     UIView *old = _currentPage;
     // R25 需求2：切页/返回前先把旧页可能挂在 window 上的全屏音乐面板立刻撤下，
     // 不等锚点 dealloc（原来要等 0.3s 动画 completion）→ 消除「卡一下 + 两层内容穿模」。
@@ -370,16 +379,24 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
     BOOL cacheable = (_currentIndex != 3);
     UIView *next = cacheable ? _pageCache[@(_currentIndex)] : nil;
     if (next) {
+        CalenorPanelPerfScopeEnter(CalenorPanelPerfTagPageCacheHit);
         [next removeFromSuperview];
         next.hidden = NO;
         next.alpha = 1.0;
         next.transform = CGAffineTransformIdentity;
         next.userInteractionEnabled = YES;
         next.frame = _contentWrap.bounds;
+        NSNumber *builtVer = objc_getAssociatedObject(next, &kCalenorPageCfgVersionKey);
+        if (!builtVer || builtVer.unsignedIntegerValue != curCfgVer) {
+            [self refreshCachedPageControls:next];
+            objc_setAssociatedObject(next, &kCalenorPageCfgVersionKey, @(curCfgVer), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         [next setNeedsLayout];
         [next layoutIfNeeded];
         [_contentWrap addSubview:next];
+        CalenorPanelPerfScopeExit(CalenorPanelPerfTagPageCacheHit);
     } else {
+        CalenorPanelPerfScopeEnter(CalenorPanelPerfTagPageCacheMiss);
         next = [self buildPage:_currentIndex];
         next.frame = _contentWrap.bounds;
         next.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -387,8 +404,13 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
         [next setNeedsLayout];
         [next layoutIfNeeded];
         [_contentWrap addSubview:next];
-        if (cacheable) _pageCache[@(_currentIndex)] = next;
+        if (cacheable) {
+            objc_setAssociatedObject(next, &kCalenorPageCfgVersionKey, @(curCfgVer), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            _pageCache[@(_currentIndex)] = next;
+        }
+        CalenorPanelPerfScopeExit(CalenorPanelPerfTagPageCacheMiss);
     }
+    _pageCacheVersion = curCfgVer;
     _currentPage = next;
     if (animated) {
         NSTimeInterval dur = CalenorTheme.transitionDuration;
@@ -414,6 +436,97 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
 
     CalenorConsoleStripAnnotationLabels(_contentWrap);
     CalenorPerfAreaRecord(CalenorPerfAreaConsolePage, "rebuildPage", (CACurrentMediaTime() - __areaT0) * 1000.0);
+}
+
+// R107：缓存页原地刷新（按控件记录的 action 名读取最新运行态，不重建控件树/玻璃层）。
+- (BOOL)currentSwitchValueForAction:(SEL)action current:(BOOL)cur {
+    NSString *n = NSStringFromSelector(action);
+    CalenorConfig *cfg = [CalenorConfig shared];
+    if ([n isEqualToString:@"fpsToggled:"]) return [CalenorFPSHUDManager shared].isEnabled;
+    if ([n isEqualToString:@"cpsToggled:"]) return [CalenorCPSHUDManager shared].isEnabled;
+    if ([n isEqualToString:@"cpsColorToggled:"]) return cfg.cpsColorMode == 1;
+    if ([n isEqualToString:@"cpsProbeToggled:"]) return [cfg boolForKey:@"cps_probe_on" default:NO];
+    if ([n isEqualToString:@"outlineEnabledToggled:"]) return [cfg boolForKey:@"outline_enabled" default:NO];
+    if ([n isEqualToString:@"outline3DToggled:"]) return [cfg boolForKey:@"outline_mode_3d" default:NO];
+    if ([n isEqualToString:@"motionBlurToggled:"]) return [MGSettings sharedSettings].masterEnabled;
+    if ([n isEqualToString:@"motionFocusToggled:"]) return [MGSettings sharedSettings].focusEnabled;
+    if ([n isEqualToString:@"musicAnimationToggled:"]) return [CalenorTheme shared].musicAnimationsEnabled;
+    if ([n isEqualToString:@"uiSfxToggled:"]) return [cfg boolForKey:@"ui_sfx_on" default:YES];
+    if ([n isEqualToString:@"perfLogToggled:"]) return [CalenorPerfLog isEnabled];
+    if ([n isEqualToString:@"perfToggled:"]) return cfg.perfMode;
+    if ([n isEqualToString:@"hideBallToggled:"]) return [cfg boolForKey:@"fb_hidden" default:NO];
+    if ([n isEqualToString:@"frostedGlassToggled:"]) return [CalenorTheme shared].glassEnabled;
+    if ([n isEqualToString:@"liquidGlassToggled:"]) return [CalenorTheme shared].liquidGlassEnabled;
+    if ([n isEqualToString:@"panelSnowToggled:"]) return cfg.menuSnowOn;
+    if ([n isEqualToString:@"transitionToggled:"]) return [cfg boolForKey:@"ui_transition_on" default:YES];
+    if ([n isEqualToString:@"panelBgToggled:"]) return [cfg boolForKey:@"panel_bg_on" default:NO];
+    if ([n isEqualToString:@"fxSnowToggled:"]) return cfg.fxSnowOn;
+    if ([n isEqualToString:@"fhMasterToggled:"]) return FHEnabled();
+    if ([n isEqualToString:@"fhF0BoxToggled:"]) return FHF0BoxEnabled();
+    if ([n isEqualToString:@"fhHomingToggled:"]) return FHHomingEnabled();
+    return cur;
+}
+- (float)currentSliderValueForAction:(SEL)action current:(float)cur {
+    NSString *n = NSStringFromSelector(action);
+    CalenorConfig *cfg = [CalenorConfig shared];
+    if ([n isEqualToString:@"outlineBorderChanged:"]) return [cfg floatForKey:@"outline_border_percent" default:0.08f];
+    if ([n isEqualToString:@"fhF0WChanged:"]) return FHGetF0BoxW();
+    if ([n isEqualToString:@"fhF0HChanged:"]) return FHGetF0BoxH();
+    if ([n isEqualToString:@"probeAlphaChanged:"]) return [cfg floatForKey:@"cps_probe_alpha" default:0.55f];
+    if ([n isEqualToString:@"motionIntensityChanged:"]) return (float)[MGSettings sharedSettings].intensity;
+    if ([n isEqualToString:@"motionFocusIntensityChanged:"]) return (float)[MGSettings sharedSettings].focusIntensity;
+    if ([n isEqualToString:@"motionFocusRadiusChanged:"]) return (float)[MGSettings sharedSettings].focusRadius;
+    if ([n isEqualToString:@"motionFocusFeatherChanged:"]) return (float)[MGSettings sharedSettings].focusFeather;
+    if ([n isEqualToString:@"bgScrimChanged:"]) return [cfg floatForKey:@"panel_bg_scrim" default:0.42f];
+    if ([n isEqualToString:@"bgTextAlphaChanged:"]) return [cfg floatForKey:@"panel_text_alpha" default:1.0f];
+    if ([n isEqualToString:@"fxSnowDensityChanged:"]) return [cfg floatForKey:@"fx_snow_density" default:39.0f];
+    if ([n isEqualToString:@"fxSnowSizeChanged:"]) return [cfg floatForKey:@"fx_snow_size" default:1.0f];
+    if ([n isEqualToString:@"fxSnowSpeedChanged:"]) return [cfg floatForKey:@"fx_snow_speed" default:1.0f];
+    if ([n isEqualToString:@"fxSnowGlowChanged:"]) return [cfg floatForKey:@"fx_snow_glow" default:1.6f];
+    return cur;
+}
+- (NSString *)formattedSliderValueForAction:(SEL)action value:(float)v {
+    NSString *n = NSStringFromSelector(action);
+    if ([n isEqualToString:@"outlineBorderChanged:"]) return [NSString stringWithFormat:@"%.0f%%", v * 100.0f];
+    if ([n isEqualToString:@"fhF0WChanged:"] || [n isEqualToString:@"fhF0HChanged:"]) return [NSString stringWithFormat:@"%.1f", v];
+    if ([n isEqualToString:@"probeAlphaChanged:"]) return (v <= 0.001f) ? @"隐形" : [NSString stringWithFormat:@"%.0f%%", v * 100.0f];
+    if ([n isEqualToString:@"fxSnowDensityChanged:"]) return [NSString stringWithFormat:@"%ld 颗", (long)lroundf(v)];
+    if ([n isEqualToString:@"fxSnowSpeedChanged:"]) return [NSString stringWithFormat:@"%.1f×", v];
+    if ([n isEqualToString:@"bgScrimChanged:"] || [n isEqualToString:@"bgTextAlphaChanged:"]) return [NSString stringWithFormat:@"%d%%", (int)lroundf(v * 100.0f)];
+    if ([n hasPrefix:@"motion"] || [n isEqualToString:@"fxSnowSizeChanged:"] || [n isEqualToString:@"fxSnowGlowChanged:"])
+        return [NSString stringWithFormat:@"%.0f%%", v * 100.0f];
+    return nil;
+}
+- (void)refreshCachedPageControls:(UIView *)root {
+    if (!root) return;
+    for (UIView *v in [root.subviews copy]) [self refreshCachedPageControls:v];
+    if ([root isKindOfClass:[UISwitch class]]) {
+        UISwitch *sw = (UISwitch *)root;
+        BOOL val = sw.isOn;
+        NSString *act = objc_getAssociatedObject(sw, &kCalenorControlActionKey);
+        if (act.length) val = [self currentSwitchValueForAction:NSSelectorFromString(act) current:sw.isOn];
+        switch (sw.tag) {
+            case 0x6400: val = [CalenorFPSHUDManager shared].isEnabled; break;
+            case 0x6401: val = [CalenorCPSHUDManager shared].isEnabled; break;
+            case 0x6402: val = [CalenorTheme shared].glassEnabled; break;
+            case 0x6403: val = [CalenorConfig shared].fxSnowOn; break;
+            case 0x6F20: val = FHEnabled(); break;
+            case 0x6F23: val = FHF0BoxEnabled(); break;
+            case 0x6F24: val = FHHomingEnabled(); break;
+            default: break;
+        }
+        if (sw.isOn != val) sw.on = val;
+    } else if ([root isKindOfClass:[UISlider class]]) {
+        UISlider *sl = (UISlider *)root;
+        NSString *act = objc_getAssociatedObject(sl, &kCalenorControlActionKey);
+        if (act.length) {
+            SEL a = NSSelectorFromString(act);
+            float val = [self currentSliderValueForAction:a current:sl.value];
+            if (fabsf(sl.value - val) > 0.0005f) sl.value = val;
+            UILabel *lab = [self valueLabelForSlider:sl];
+            if (lab) { NSString *txt = [self formattedSliderValueForAction:a value:val]; if (txt) lab.text = txt; }
+        }
+    }
 }
 
 - (UIView *)buildPage:(NSInteger)idx {
@@ -586,6 +699,7 @@ static char kCalenorAssistSectionKwKey;
     sw.center = CGPointMake(rowRight - 20.0 - controlWidth / 2.0, y + rowH / 2.0);
     sw.onTintColor = [[CalenorTheme shared] accentColor];
     sw.on = on;
+    if (action) objc_setAssociatedObject(sw, &kCalenorControlActionKey, NSStringFromSelector(action), OBJC_ASSOCIATION_COPY_NONATOMIC);
     [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
     [sw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
     [card addSubview:sw];
@@ -621,6 +735,7 @@ static char kCalenorAssistSectionKwKey;
     sl.maximumValue = maxV;
     sl.value = v;
     sl.minimumTrackTintColor = [[CalenorTheme shared] accentColor];
+    if (action) objc_setAssociatedObject(sl, &kCalenorControlActionKey, NSStringFromSelector(action), OBJC_ASSOCIATION_COPY_NONATOMIC);
     [sl addTarget:self action:action forControlEvents:UIControlEventValueChanged];
     [sl addTarget:self action:@selector(sliderTouchEnded:)
         forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];

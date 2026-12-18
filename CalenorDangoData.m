@@ -776,20 +776,14 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
 - (NSArray<DgTrack *> *)queue { return self.queueMirror; }
 - (int64_t)blockedNotice { return 0; } // 无一起听后端
 - (int64_t)skipNotice { return self.skipNoticeAt; }
-- (CGFloat)volume { return [CalenorPlayerEngine shared].musicVolume; }
+- (CGFloat)volume { return [CalenorPlayerEngine shared].musicVolume; } // R107：引擎目标值主线程同步更新，UI 当帧跟手
 - (void)setVolume:(CGFloat)v { [CalenorPlayerEngine shared].musicVolume = MIN(1, MAX(0, v)); } // 离散提交（设置页等）：实时落盘
-static CGFloat gDgPendingVol = -1.0;
 - (void)setVolumeLive:(CGFloat)v {
     v = MIN(1, MAX(0, v));
-    gDgPendingVol = v;
     [[CalenorPlayerEngine shared] applyMusicVolumeLiveThrottled:v force:NO];
 }
 - (void)persistVolume {
-    // 抬手强制应用最终值再落盘，避免限频丢掉最后一小段音量
-    if (gDgPendingVol >= 0.0) {
-        [[CalenorPlayerEngine shared] applyMusicVolumeLiveThrottled:gDgPendingVol force:YES];
-        gDgPendingVol = -1.0;
-    }
+    // R107：抬手强制把最终值写入播放器并落盘（引擎内部串行队列保序，最终值一定最后写）
     [[CalenorPlayerEngine shared] persistMusicVolume];
 }
 
@@ -874,7 +868,7 @@ static CGFloat gDgPendingVol = -1.0;
 @property (nonatomic, strong) NSMutableSet<NSString *> *requested;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *failedAt;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *coverState;
-@property (nonatomic, copy) NSDictionary<NSString *, NSNumber *> *stateSnapshot; // -43 R16：主线程只读快照，移除 stateForKey dispatch_sync
+@property (atomic, copy) NSDictionary<NSString *, NSNumber *> *stateSnapshot; // -43 R16：主线程只读快照；R107 改 atomic，跨线程读写安全
 @property (nonatomic, strong) NSMutableSet<NSString *> *retriedKeys;
 @property (nonatomic, strong) dispatch_queue_t stateQueue;
 // -37 J10：master 裸图层（CoverCache.sources 口径）+ 同身份变体登记 + plain 级 fetch 去重
@@ -883,6 +877,16 @@ static CGFloat gDgPendingVol = -1.0;
 @property (nonatomic, strong) NSMutableSet<NSString *> *fetchingPlain;
 @property (nonatomic, strong) NSLock *stateLock; // R20-P4：共享状态容器短临界区锁（替代主线程 dispatch_sync 排队）
 @end
+
+// R107：封面就绪通知合并（16ms 内的多次变更只发一次），避免 30 张封面到达触发 30 次整页重绘。
+static void DgCoversNotifyChange(void) {
+    static _Atomic int pending = 0;
+    if (atomic_exchange(&pending, 1)) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        atomic_store(&pending, 0);
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"CalenorDangoCoverCacheDidChange" object:nil];
+    });
+}
 
 @implementation DgCovers {
     _Atomic NSUInteger _fetchAttempt;
@@ -1142,7 +1146,7 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
                     [self.stateLock unlock];
                     [self publishStateSnapshot];
                 });
-                [[NSNotificationCenter defaultCenter] postNotificationName:@"CalenorDangoCoverCacheDidChange" object:nil];
+                DgCoversNotifyChange();
             });
         });
     });
@@ -1253,7 +1257,7 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
                         [self publishStateSnapshot];
                     });
                 }
-                [[NSNotificationCenter defaultCenter] postNotificationName:@"CalenorDangoCoverCacheDidChange" object:nil];
+                DgCoversNotifyChange();
             });
         });
         return nil;

@@ -46,6 +46,8 @@ typedef void (^CalenorNemApiCompletion)(id _Nullable result, NSError *_Nullable 
 
 // 歌单详情与曲目（无需登录）→ NSDictionary（playlist：name/coverImgUrl/creator/tracks…）
 - (void)playlistDetail:(long long)playlistId completion:(CalenorNemApiCompletion)completion;
+// R107：歌曲详情（歌单 /playlist/track/all 404 回退用）
+- (void)songDetailIds:(NSArray<NSNumber *> *)ids completion:(CalenorNemApiCompletion)completion;
 
 // P0-2：歌单全量曲目（/playlist/track/all 分页续载到 count 为止）→ NSArray（song 结构，可直接进队列）。
 // 详情接口 tracks 仅返回首屏子集（约 10 条），全量列表与播放队列必须走本接口分页拉取。

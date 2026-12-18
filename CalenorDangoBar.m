@@ -13,6 +13,7 @@
 #import "CalenorOverlay.h"          // R26 C7：歌单选择器要找宿主窗口（CalenorActiveWindowScene）
 #import "CalenorMusicAuth.h"       // R26 C7：收藏/点赞必须真写网易云账号，先判登录态
 #import "CalenorPlayerEngine.h"    // R27 J2：变速变调必须真正落到播放引擎（原来只存配置，从未接引擎）
+#import "CalenorPerfLog.h"          // R107：volumeDrag 会话打点
 #import <math.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -1190,6 +1191,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
 - (BOOL)isAdjusting {
     return _seeking || _volDragging || [_tune dragging] || [_eq dragging];
 }
+- (BOOL)isVolumeDragging { return _volDragging; } // R107：宿主逐帧记录 volumeDrag 会话
 
 - (BOOL)mouseDown:(int)mx my:(int)my {
     if ([_tune mouseDown:mx my:my]) return YES;
@@ -1203,6 +1205,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
     }
     if (DgContainsInt(_volHitRect, mx, my)) {
         _volDragging = YES;
+        CalenorPerfVolumeDragBegin(); // R107：音量拖动会话开始（帧耗/UI 值/引擎值/音频写入）
         [self setVolumeAt:mx];
         return YES;
     }
@@ -1223,6 +1226,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
 - (void)mouseUp {
     [_tune mouseUp];
     [_eq mouseUp];
+    if (_volDragging) CalenorPerfVolumeDragEnd(); // R107：会话收口
     _volDragging = NO;
     [DgPlayer.shared persistVolume]; // R68：抬手强制应用最终音量并落盘
     if (!_seeking) return;
@@ -1241,9 +1245,11 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
 // [MAP] PlayerBar.kt:343-349 setVolumeAt
 - (void)setVolumeAt:(int)x {
     if (_volRect.size.width <= 0) return; // 音量条还没画出来（宽度是 0）时算出来是 NaN
+    CalenorPanelPerfScopeEnter(CalenorPanelPerfTagVolumeDrag);
     CGFloat v = (x - _volRect.origin.x) / _volRect.size.width;
     v = MIN(1, MAX(0, v));
-    [DgPlayer.shared setVolumeLive:v]; // 拖动中只调增益；mouseUp 统一 persistVolume 落盘
+    [DgPlayer.shared setVolumeLive:v]; // R107：主线程立即更新目标值；音频写入串行队列限频后台执行
+    CalenorPanelPerfScopeExit(CalenorPanelPerfTagVolumeDrag);
 }
 @end
 

@@ -275,7 +275,7 @@ static volatile int      gScanMode        = 1;    // P3.11：扫描模式（1=�
 // 不校验类身份，若 x21 不是 Level/Region 对象就会劫持一个无关虚方法（签名不符 → 崩）。
 // 该通道历史上从未被真机调用过（总=0），停用零损失；窄相垫通道不受影响。
 static volatile int      gF0Enable        = 1;    // P3.14：1=F0 宽相盒现场装启用（已加 sret 透传 + BlockSource 类守卫）
-static volatile int      gPadInstallEnable = 1;   // P3.14：1=窄相垫现场装启用（已证机械正确，装真实体）
+static volatile int      gPadInstallEnable = 0;   // R107：关候选 vtable+0x158 thunk 现场装（窄相垫唯一来源=slot89 stub，避免双写源/劫持他类 vtable）
 static volatile long long gF0X21Last      = 0;    // 上次判定 x21
 static volatile long long gF0X21Changes   = 0;    // x21 变更次数（判定间）
 static volatile long long gF0VtLast       = 0;    // 上次判定 [x21]
@@ -763,7 +763,7 @@ static float              gF19TargetCenter[3];
 static float              gF19HookCenter[3];
 static volatile float     gF19Dist2      = -1.0f;
 // 目标 AABB 半径/提前量（开关A ON 且目标盒有效时生效；OFF/无效时全 0 → 退回纯盒心 snap）
-#define FH19_BOX_LEAD        0.15f   // 盒外提前量（格）：接近时停在盒面外 0.15 格，前进方向仍指盒心
+#define FH19_BOX_LEAD        0.05f   // R107：盒外提前量 0.15→0.05（贴盒面，扩大进入判定盒的重叠窗口）
 #define FH19_BOX_HALF_MAX    8.0f    // 单轴半尺寸夹紧上限（格）
 static float              gF19TargetHalf[3] = {0, 0, 0};
 static volatile int       gF19TargetBoxOk = 0;     // 1=本帧使用目标 AABB 半径/提前量
@@ -1084,7 +1084,7 @@ static void FHPadRefresh(void) {
     if (!(R >= 0.0f)) R = 0.0f;
     if (R > FH_MAX_RANGE) R = FH_MAX_RANGE;
     float basePad = (R > 0.0f) ? (FH_PAD_BASE * (1.0f + R)) : FH_PAD_BASE;
-    if (basePad > 1.80f) basePad = 1.80f; // R73：判定半径再大也封顶 1.8 pad，防爆炸/穿体
+    if (basePad > 2.10f) basePad = 2.10f;
     float padX = basePad, padY = basePad, padZ = basePad;
     if (FHEnabled() && FHF0BoxEnabled()) {
         float W = FHGetF0BoxW();
@@ -1093,20 +1093,20 @@ static void FHPadRefresh(void) {
         if (!(H > 0.0f)) H = FH_F0_H_DEFAULT;
         if (W > FH_MAX_RANGE) W = FH_MAX_RANGE;
         if (H > FH_MAX_RANGE) H = FH_MAX_RANGE;
-        // R73：W/H 滑杆是“视觉增强档位”，不能直接当 8 格 pad——大 pad 会让候选盒膨胀过头、
-        // 线段起点落入盒内/候选爆炸，表现为鱼钩穿体而过。改为有界映射：
-        //   W 1..4 → padX/Z 0.30..0.942（默认 W=3 → 0.728）；H 0.5..4 → padY 0.30..1.50（默认 H=2 → 0.60）
-        // 宽相查询 = pad + 1.0 余量，封顶 4 格；宽度/高度越大仍可感知增强，但不会失真穿模。
-        float mappedW = 0.30f + 0.214f * (W - 1.0f);
+        // R107：碰撞箱增强 ON 时，W/H 是窄相 pad 的唯一映射源（旧实现先用默认 R=4 算 basePad=1.5，
+        // 再取 max → 默认 W=3/H=2 的映射永远被 basePad 盖住，滑杆调小/调中间几乎无感）。
+        // 映射：W/H 1..4 → pad 0.30..2.10（每 +1 → +0.60）；默认 W=3→1.50、H=2→0.90：
+        // 目标 AABB 半宽约 0.3~0.9，命中盒总宽约 3.6~4.2 格，达到用户要求的 3–4 格碰撞箱。
+        // 宽相查询 = pad + 1.8 余量（1.5~4.0），保证 3–4 格外候选能被宽相捞到，不再“调大无感”。
+        float mappedW = 0.30f + 0.60f * (W - 1.0f);
         if (mappedW < 0.30f) mappedW = 0.30f;
-        if (mappedW > 1.80f) mappedW = 1.80f;
-        float mappedH = 0.30f + 0.30f * (H - 1.0f);
+        if (mappedW > 2.10f) mappedW = 2.10f;
+        float mappedH = 0.30f + 0.60f * (H - 1.0f);
         if (mappedH < 0.30f) mappedH = 0.30f;
-        if (mappedH > 1.50f) mappedH = 1.50f;
-        if (mappedW > padX) { padX = mappedW; padZ = mappedW; }
-        if (mappedH > padY) { padY = mappedH; }
-        gWideHalfX = fminf(fmaxf(padX + 1.0f, 1.2f), 4.0f);
-        gWideHalfY = fminf(fmaxf(padY + 1.0f, 1.2f), 4.0f);
+        if (mappedH > 2.10f) mappedH = 2.10f;
+        padX = mappedW; padZ = mappedW; padY = mappedH;
+        gWideHalfX = fminf(fmaxf(padX + 1.8f, 1.5f), 4.0f);
+        gWideHalfY = fminf(fmaxf(padY + 1.8f, 1.5f), 4.0f);
     }
     gPadNegXY = FHPackFloatPair(-padX, -padY);
     gPadPosXY = FHPackFloatPair( padX,  padY);
@@ -1121,6 +1121,7 @@ static void FHPadRefresh(void) {
 static void FHPadInstallForVtable(uint64_t vt) {
     // F-10 总开关：禁用时不现场装任何谓词 thunk，候选 vtable 保持原版。
     if (!FHEnabled()) return;
+    if (!gPadInstallEnable) return; // R107：双写源去重，只保留 slot89 stub 写 d9–d12
     if (!FHReadablePointer(vt)) return;
     if (!FHAddrInDataConst(vt - (uint64_t)gSlide)) { gPadVtOutRange++; return; }
     for (int i = 0; i < FH_PAD_MAX; i++) {

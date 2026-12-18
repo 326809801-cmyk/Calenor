@@ -73,7 +73,7 @@ static CFAbsoluteTime gPanelWindowStart = 0.0;
 
 // ===== R32 PanelPerf4：常开环形事件流水（预分配、写满覆盖最旧、热路径零分配）=====
 // 每个事件 = tag + mach 时间戳 + enter/exit/activity 类型；不依赖滚动/点击触发，记录开关默认开。
-enum { CalenorPanelRingCap = 2048 };   // ~16s @120 事件/s（帧 enter+exit 双写），静态 32KB 以内
+enum { CalenorPanelRingCap = 4096 };   // R107：2048→4096（每格 4 段打点后约 20 帧；快照栈 64KB）
 struct CalenorPanelEvent { uint64_t machTs; int32_t tag; int8_t kind; }; // kind:0=enter 1=exit 2=activity
 static struct CalenorPanelEvent gPanelRing[CalenorPanelRingCap];
 static uint64_t gPanelRingHead = 0;      // 下一个写入槽位（单调递增，取模落环）
@@ -148,6 +148,14 @@ static double gUiLatSumMs = 0.0;
 static double gUiLatMaxMs = 0.0;
 struct CalenorDrawPassStat { int count; double sumMs; double maxMs; int over16; int over33; };
 static struct CalenorDrawPassStat gDrawPassStat[2];
+// R107：音量拖动会话统计（预分配标量，热路径零分配）
+static struct {
+    int sessions; int active; int frames;
+    double frameSumMs; double frameMaxMs;
+    int audioWrites; double audioSumMs; double audioMaxMs;
+    float lastUiVol; float lastEngVol;
+} gVolDrag;
+
 static uint64_t gTouchStageTs[7];                       // 触摸链路各阶段 mach 时间戳（0=未到）
 static volatile atomic_int gScrollNew, gScrollReuse;
 static volatile atomic_llong gScrollMaxFrameUs;
@@ -596,6 +604,31 @@ void CalenorPerfUiPaintNow(int forced) {
     }
 }
 
+void CalenorPerfVolumeDragBegin(void) {
+    if (gDiagAllOff) return;
+    if (!gVolDrag.active) { gVolDrag.active = 1; gVolDrag.sessions++; }
+    gVolDrag.frames = 0; gVolDrag.frameSumMs = 0.0; gVolDrag.frameMaxMs = 0.0;
+    gVolDrag.audioWrites = 0; gVolDrag.audioSumMs = 0.0; gVolDrag.audioMaxMs = 0.0;
+}
+void CalenorPerfVolumeDragEnd(void) {
+    if (gDiagAllOff) return;
+    gVolDrag.active = 0;
+}
+void CalenorPerfVolumeDragFrame(double frameMs, float uiVol, float engVol) {
+    if (gDiagAllOff || !gVolDrag.active) return;
+    if (!isfinite(frameMs) || frameMs < 0.0) frameMs = 0.0;
+    gVolDrag.frames++;
+    gVolDrag.frameSumMs += frameMs;
+    if (frameMs > gVolDrag.frameMaxMs) gVolDrag.frameMaxMs = frameMs;
+    gVolDrag.lastUiVol = uiVol; gVolDrag.lastEngVol = engVol;
+}
+void CalenorPerfVolumeAudioWrite(double ms) {
+    if (gDiagAllOff) return;
+    if (!isfinite(ms) || ms < 0.0) ms = 0.0;
+    gVolDrag.audioWrites++;
+    gVolDrag.audioSumMs += ms;
+    if (ms > gVolDrag.audioMaxMs) gVolDrag.audioMaxMs = ms;
+}
 void CalenorPerfDrawPass(int pass, double ms) {
     if (gDiagAllOff || !gPanelRecordOn || pass < 1 || pass > 2) return;
     struct CalenorDrawPassStat *st = &gDrawPassStat[pass - 1];
@@ -1588,6 +1621,16 @@ static void panelAppendRecentActionContext(NSMutableString *out) {
             gUiPaintedCount ? gUiLatSumMs / (double)gUiPaintedCount : 0.0, gUiLatMaxMs];
     }
     panelAppendRecentActionContext(out);
+    // R107：音量拖动会话取证（UI 值/引擎值/帧耗/音频写入耗时）
+    if (gVolDrag.sessions > 0) {
+        [out appendFormat:@"音量拖动会话：%d 次（当前%@）· 帧 %d · 均帧 %.2fms · 最大帧 %.2fms · 音频写入 %d 次 avg %.2fms max %.2fms · 末次 UI=%.2f 引擎=%.2f\n",
+            gVolDrag.sessions, gVolDrag.active ? @"进行中" : @"结束",
+            gVolDrag.frames,
+            gVolDrag.frames ? gVolDrag.frameSumMs / (double)gVolDrag.frames : 0.0, gVolDrag.frameMaxMs,
+            gVolDrag.audioWrites,
+            gVolDrag.audioWrites ? gVolDrag.audioSumMs / (double)gVolDrag.audioWrites : 0.0, gVolDrag.audioMaxMs,
+            gVolDrag.lastUiVol, gVolDrag.lastEngVol];
+    }
     [out appendString:@"\n— 真实绘制遍耗时（drawRect 内，补帧直方图盲区）—\n"];
     for (int p = 0; p < 2; p++) {
         const struct CalenorDrawPassStat *st = &gDrawPassStat[p];
@@ -1871,6 +1914,7 @@ static int healthConstraintCount(UIView *v) {
     memset(gSubsys, 0, sizeof(gSubsys));
     memset(gSubsysActive, 0, sizeof(gSubsysActive));
     memset(gFrameBuckets, 0, sizeof(gFrameBuckets)); gFrameTotal = 0;
+    memset(&gVolDrag, 0, sizeof(gVolDrag));
     memset(gUiTrace, 0, sizeof(gUiTrace));
     gUiTraceCount = 0; gUiTraceHead = 0;
     memset(gUiRecentCtx, 0, sizeof(gUiRecentCtx));

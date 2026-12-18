@@ -146,6 +146,11 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         [CalenorPerfLog markSlow:"MenuPanel.show.card" from:yxCardT0];
         CFTimeInterval yxVisT0 = CACurrentMediaTime();
         [p restorePanelVisualsIfNeeded]; // r16：视觉指纹未变则整段跳过
+        // R107：窗口重新 key/显示后强制清卡片玻璃签名并补一次 apply（修 host_back 旧签名早退漏刷）
+        CalenorPanelPerfScopeEnter(CalenorPanelPerfTagHostShowForce);
+        [[CalenorTheme shared] invalidateGlassForPanel:p->_card];
+        [[CalenorTheme shared] applyGlassToPanel:p->_card];
+        CalenorPanelPerfScopeExit(CalenorPanelPerfTagHostShowForce);
         [CalenorPerfLog markSlow:"MenuPanel.show.visual" from:yxVisT0];
         // [修复-GLASS] 动态系统材质无需 makeKey 前截屏。
         // v1.8.0：面板打开期间抑制 3D 歌词与灵动岛（隐藏窗+停渲染），防透过玻璃穿模
@@ -207,6 +212,10 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
     p.hiddenForVinyl = NO;
     if (p.window) {
         p.window.hidden = NO;
+        CalenorPanelPerfScopeEnter(CalenorPanelPerfTagHostShowForce);
+        [[CalenorTheme shared] invalidateGlassForPanel:p->_card];
+        [[CalenorTheme shared] applyGlassToPanel:p->_card];
+        CalenorPanelPerfScopeExit(CalenorPanelPerfTagHostShowForce);
         CalenorMenuPanelSetDangoSuspended(p.window, NO);
     }
 }

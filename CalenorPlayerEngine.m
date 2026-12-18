@@ -176,6 +176,8 @@ static void CalenorXTapProcess(MTAudioProcessingTapRef tap, CMItemCount numberFr
 @property (nonatomic, strong, nullable) AVAudioPlayer *localPlayer;
 @property (nonatomic, assign) BOOL localMode;
 @property (nonatomic, assign) CGFloat musicVol; // 0~1，仅本播放器生效
+@property (nonatomic, strong) dispatch_queue_t volumeQueue; // R107：音量写入串行后台队列（主线程不再同步写 AVPlayer.volume）
+@property (nonatomic, assign) CFTimeInterval lastVolumeWriteTs; // 仅 volumeQueue 访问
 @property (nonatomic, strong, nullable) id timeObserver;
 @property (nonatomic, copy) NSArray<NSDictionary *> *queue;
 @property (nonatomic) NSInteger index;
@@ -261,11 +263,16 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
         s.index = -1;
         s.loopQueue = YES; // 旧「列表循环」默认；持续漫游由供曲方置 NO
         s.workQueue = dispatch_queue_create("com.yxtools.player-engine", DISPATCH_QUEUE_SERIAL);
-        // v1.9.13c 修复（音乐无声元凶）：12b 版此处直接读 floatForKey，从未设置过时返回 0 →
-        // 每次起播 player.volume=0（无声）。改为：键不存在时默认满音量。
-        // R78：所有音乐（本地/内置/网易云）进来统一 40% 音量
-        s.musicVol = 0.40;
-        [[NSUserDefaults standardUserDefaults] setFloat:0.40f forKey:@"yx_music_vol"];
+        s.volumeQueue = dispatch_queue_create("com.yxtools.player-volume", DISPATCH_QUEUE_SERIAL);
+        // R107：启动读回用户上次音量（0 合法）；首次无存档才落 0.40。不再每次启动强制覆盖成 0.40。
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        if ([ud objectForKey:@"yx_music_vol"]) {
+            CGFloat saved = (CGFloat)[ud floatForKey:@"yx_music_vol"];
+            s.musicVol = MAX(0.0, MIN(1.0, saved));
+        } else {
+            s.musicVol = 0.40;
+            [ud setFloat:0.40f forKey:@"yx_music_vol"];
+        }
         // 电话/闹钟等中断：暂停；结束后不自动恢复（游戏场景避免突兀出声）
         [[NSNotificationCenter defaultCenter] addObserver:s
                                                  selector:@selector(onInterruption:)
@@ -587,7 +594,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
 }
 
 - (void)playQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(NSString *)queueTitle {
-    self.musicVol = 0.40; [self applyMusicVolumeLive:0.40]; [self persistMusicVolume]; // R78：每首/每队列进来音量 40
+    // R107：切歌/切队列不再覆盖用户音量（全局记住当前音量）
     if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) return;
     CalenorRoamQueue *roam = [CalenorRoamQueue shared];
     if (roam.active) {
@@ -607,7 +614,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
 
 // R47：漫游供曲方专用起播入口（不走上面的外部退出逻辑，避免自己停掉自己）。
 - (void)playRoamQueue:(NSArray<NSDictionary *> *)tracks startIndex:(NSInteger)index queueTitle:(NSString *)queueTitle {
-    self.musicVol = 0.40; [self applyMusicVolumeLive:0.40]; [self persistMusicVolume]; // R78：漫游同样 40
+    // R107：漫游起播同样保持用户音量
     if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) return;
     self.roamQueueOwned = YES;
     [self startQueue:tracks startIndex:index queueTitle:queueTitle];
@@ -723,31 +730,50 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
     return (CGFloat)pow(value, 1.35) * 0.72;
 }
 
-static CFTimeInterval gLastLiveVolTs = 0.0;
-- (void)applyMusicVolumeLiveThrottled:(CGFloat)v force:(BOOL)force {
-    CFTimeInterval now = CACurrentMediaTime();
-    if (!force && now - gLastLiveVolTs < 0.025) return; // 约 40Hz 上限：拖动跟手且不逐 tick 压音频管线
-    gLastLiveVolTs = now;
-    [self applyMusicVolumeLive:v];
+// R107：音量重构——主线程只更新目标值（UI 立即跟手），AVPlayer/AVAudioPlayer.volume 写入
+// 全部丢到串行后台队列并按 ~20Hz 合并；松手 force 强制落最终值并写 NSUserDefaults。
+// 旧实现主线程 40Hz 直接写 player.volume，且拖事件被限频丢弃时 UI 读回旧值 → 拖动卡顿/回弹。
+- (void)enqueueAudioVolumeWrite:(CGFloat)v force:(BOOL)force {
+    v = MAX(0.0, MIN(1.0, v));
+    CGFloat gain = CalenorBalancedMusicGain(v);
+    AVPlayer *remote = self.player;
+    AVAudioPlayer *local = self.localPlayer;
+    dispatch_queue_t q = self.volumeQueue;
+    __weak typeof(self) wself = self;
+    dispatch_async(q, ^{
+        __strong typeof(wself) self = wself;
+        if (!self) return;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (!force && now - self.lastVolumeWriteTs < 0.05) return; // 约 20Hz 上限
+        self.lastVolumeWriteTs = now;
+        CFTimeInterval t0 = CACurrentMediaTime();
+        if (remote && fabs(remote.volume - gain) > 0.002) remote.volume = gain;
+        if (local && fabs(local.volume - gain) > 0.002) local.volume = gain;
+        CalenorPerfVolumeAudioWrite((CACurrentMediaTime() - t0) * 1000.0);
+    });
 }
-
+- (void)applyMusicVolumeLiveThrottled:(CGFloat)v force:(BOOL)force {
+    v = MAX(0.0, MIN(1.0, v));
+    // 目标值在主线程同步更新：任何 getter/UI 当帧就能读到最新值（跟手、不回弹）。
+    self.musicVol = v;
+    [self enqueueAudioVolumeWrite:v force:force];
+}
 - (void)applyMusicVolumeLive:(CGFloat)v {
     v = MAX(0.0, MIN(1.0, v));
-    if (fabs(self.musicVol - v) < 0.003) return; // R68：相同音量不重复写 AVPlayer.volume（避免音频管线抖动）
     self.musicVol = v;
-    CGFloat gain = CalenorBalancedMusicGain(v);
-    if (fabs(self.player.volume - gain) > 0.002) self.player.volume = gain;
-    if (fabs(self.localPlayer.volume - gain) > 0.002) self.localPlayer.volume = gain;
+    [self enqueueAudioVolumeWrite:v force:YES];
 }
 - (void)persistMusicVolume {
-    [[NSUserDefaults standardUserDefaults] setFloat:(float)self.musicVol forKey:@"yx_music_vol"];
+    CGFloat v = MAX(0.0, MIN(1.0, self.musicVol));
+    [self enqueueAudioVolumeWrite:v force:YES]; // 确保最后一小段音量真正落到播放器
+    [[NSUserDefaults standardUserDefaults] setFloat:(float)v forKey:@"yx_music_vol"];
 }
 - (void)setMusicVolume:(CGFloat)v {
     [self applyMusicVolumeLive:v];
     [self persistMusicVolume];
 }
 - (CGFloat)musicVolume {
-    // R99：0 是合法音量（拖到最左=静音）；旧实现把 0 偷偷换成 0.40 导致音量条永远拉不到底。
+    // R99：0 是合法音量（拖到最左=静音）；R107：主线程同步目标值，拖动零滞后。
     return MAX(0.0, MIN(1.0, self.musicVol));
 }
 

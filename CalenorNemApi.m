@@ -5,6 +5,8 @@
 #import "CalenorConfig.h" // v1.9.0：音质档位（music_quality，仅 standard/exhigh）
 #import "CalenorPlayerEngine.h"
 #import "CalenorPlaybackStore.h"
+#include <sys/time.h>
+#include <stdatomic.h>
 
 NSString *const CalenorNemApiErrorDomain = @"com.yxtools.nemapi";
 
@@ -56,6 +58,11 @@ static NSArray *CalenorNemDictArray(id v) {
 
 @implementation CalenorNemApi
 
+static _Atomic int64_t gPlaylistAllDownUntilMs = 0;
+static inline int64_t DgNowMillisForNem(void) {
+    struct timeval tv; gettimeofday(&tv, NULL);
+    return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
 static BOOL sCryptoOK = NO;
 static BOOL sCryptoTested = NO;
 
@@ -152,8 +159,10 @@ static void CalenorNemFailNote(NSString *path, NSInteger httpStatus, NSInteger b
                       [df stringFromDate:[NSDate date]], path ?: @"?", (long)httpStatus, (long)bizCode,
                       CalenorNemSanitize(bodyStr)];
     dispatch_async(sNemFailQueue, ^{
-        [sNemFailRing insertObject:line atIndex:0];
-        while (sNemFailRing.count > kCalenorNemFailRingCap) [sNemFailRing removeLastObject];
+        @synchronized (sNemFailRing) {
+            [sNemFailRing insertObject:line atIndex:0];
+            while (sNemFailRing.count > kCalenorNemFailRingCap) [sNemFailRing removeLastObject];
+        }
         // 落盘：追加；超 128KB 轮转为 .prev（只留一代，防无界增长）
         NSFileManager *fm = [NSFileManager defaultManager];
         NSDictionary *attr = [fm attributesOfItemAtPath:sNemFailPath error:NULL];
@@ -178,8 +187,8 @@ static void CalenorNemTraceStep(NSString *step, NSString *detail) {
 
 + (NSString *)failureReportText {
     CalenorNemFailInit();
-    __block NSArray<NSString *> *snap = nil;
-    dispatch_sync(sNemFailQueue, ^{ snap = [sNemFailRing copy]; });
+    NSArray<NSString *> *snap = nil;
+    @synchronized (sNemFailRing) { snap = [sNemFailRing copy]; } // R107：不再 dispatch_sync 等后台落盘队列
     if (snap.count == 0) return @"\n◆ NemApi 失败取证（无异常记录）\n";
     NSMutableString *s = [NSMutableString stringWithFormat:@"\n◆ NemApi 失败取证（最近 %lu 条 · 落盘 %@）\n",
                           (unsigned long)snap.count, sNemFailPath];
@@ -190,7 +199,7 @@ static void CalenorNemTraceStep(NSString *step, NSString *detail) {
 + (void)clearFailureLog {
     CalenorNemFailInit();
     dispatch_async(sNemFailQueue, ^{
-        [sNemFailRing removeAllObjects];
+        @synchronized (sNemFailRing) { [sNemFailRing removeAllObjects]; }
         NSFileManager *fm = [NSFileManager defaultManager];
         [fm removeItemAtPath:sNemFailPath error:NULL];
         [fm removeItemAtPath:[sNemFailPath stringByAppendingString:@".prev"] error:NULL];
@@ -284,11 +293,12 @@ static NSString *sRoamProbePath = nil;
     NSString *dedupKey = nil;
     if (!bypass) {
         dedupKey = [NSString stringWithFormat:@"%@|%@", path, [@(p.hash) stringValue]];
-        __block BOOL dup = NO;
-        dispatch_sync(self.workQueue, ^{
-            if ([self.inflight containsObject:dedupKey]) dup = YES; // 已在飞：丢弃本次（去抖）
+        BOOL dup = NO;
+        // R107：inflight 去重改用短临界区锁，不再从主线程 dispatch_sync 等 workQueue（JSON 解析排队时会卡 277–341ms）
+        @synchronized (self.inflight) {
+            if ([self.inflight containsObject:dedupKey]) dup = YES;
             else [self.inflight addObject:dedupKey];
-        });
+        }
         if (dup) {
             // R27 J3：这里原来是 `if (dup) return;` —— 在飞去重丢弃重复请求时**永不回调 completion**。
             // 后果：调用方的互斥锁（CalenorDangoData.m 的 adding / liking）永久停在 YES，
@@ -372,7 +382,7 @@ static NSString *sRoamProbePath = nil;
 
 - (void)clearInflight:(NSString *)key {
     if (!key) return;
-    dispatch_sync(self.workQueue, ^{ [self.inflight removeObject:key]; });
+    @synchronized (self.inflight) { [self.inflight removeObject:key]; }
 }
 
 - (NSString *)urlEncode:(NSString *)s {
@@ -591,6 +601,34 @@ static NSString *sRoamProbePath = nil;
     }];
 }
 
+// R107：歌曲详情（用于 /playlist/track/all 404 时按 trackIds 回退取全量歌曲）。
+// 先试 weapi /song/detail（ids JSON 字符串），失败再试 /v3/song/detail（c=[{id}]）。
+- (void)songDetailIds:(NSArray<NSNumber *> *)ids completion:(CalenorNemApiCompletion)completion {
+    if (ids.count == 0) { completion(@[], nil); return; }
+    NSMutableArray<NSString *> *idStrs = [NSMutableArray arrayWithCapacity:ids.count];
+    NSMutableArray<NSDictionary *> *cArr = [NSMutableArray arrayWithCapacity:ids.count];
+    for (NSNumber *n in ids) {
+        [idStrs addObject:[NSString stringWithFormat:@"%lld", [n longLongValue]]];
+        [cArr addObject:@{@"id": @([n longLongValue])}];
+    }
+    NSString *idsJSON = [NSString stringWithFormat:@"[%@]", [idStrs componentsJoinedByString:@","]];
+    __weak typeof(self) wself = self;
+    [self postWeapi:@"/song/detail" params:@{@"ids": idsJSON} needLogin:NO dedupeBypass:YES
+         completion:^(id result, NSError *error) {
+        __strong typeof(wself) self = wself; if (!self) return;
+        NSArray *songs = (!error && [result isKindOfClass:[NSDictionary class]]) ? result[@"songs"] : nil;
+        if ([songs isKindOfClass:[NSArray class]] && songs.count > 0) { completion(songs, nil); return; }
+        NSData *cData = [NSJSONSerialization dataWithJSONObject:cArr options:0 error:NULL];
+        NSString *cJSON = cData ? [[NSString alloc] initWithData:cData encoding:NSUTF8StringEncoding] : @"[]";
+        [self postWeapi:@"/v3/song/detail" params:@{@"c": cJSON ?: @"[]"} needLogin:NO dedupeBypass:YES
+             completion:^(id r2, NSError *e2) {
+            NSArray *s2 = (!e2 && [r2 isKindOfClass:[NSDictionary class]]) ? r2[@"songs"] : nil;
+            if ([s2 isKindOfClass:[NSArray class]] && s2.count > 0) { completion(s2, nil); return; }
+            completion(nil, e2 ?: error);
+        }];
+    }];
+}
+
 - (void)playlistDetail:(long long)playlistId completion:(CalenorNemApiCompletion)completion {
     if (playlistId <= 0) { completion(nil, CalenorXErr(CalenorNemApiErrorProtocol, @"歌单 id 无效")); return; }
     [self postWeapi:@"/v6/playlist/detail"
@@ -609,8 +647,61 @@ static NSString *sRoamProbePath = nil;
     [self playlistAllTracks:playlistId referenceTotal:0 completion:completion];
 }
 
+// R107：/playlist/track/all 失效（404 接口未找到）时的回退：playlistDetail(trackIds) → songDetailIds 分批 100。
+// 失败后 5 分钟内直接走回退，避免每次进歌单都重复打 404 并刷失败日志。
+- (void)playlistTracksViaDetail:(long long)playlistId completion:(CalenorNemApiCompletion)completion {
+    __weak typeof(self) wself = self;
+    [self playlistDetail:playlistId completion:^(id pl, NSError *e) {
+        __strong typeof(wself) self = wself; if (!self) return;
+        if (e || ![pl isKindOfClass:[NSDictionary class]]) { completion(nil, e); return; }
+        NSDictionary *pd = (NSDictionary *)pl;
+        NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
+        NSArray *tids = [pd[@"trackIds"] isKindOfClass:[NSArray class]] ? pd[@"trackIds"] : nil;
+        for (id t in tids) {
+            if (![t isKindOfClass:[NSDictionary class]]) continue;
+            id tid = ((NSDictionary *)t)[@"id"];
+            if ([tid respondsToSelector:@selector(longLongValue)] && [tid longLongValue] > 0)
+                [ids addObject:@([tid longLongValue])];
+            if (ids.count >= 3000) break;
+        }
+        NSArray *detailTracks = [pd[@"tracks"] isKindOfClass:[NSArray class]] ? pd[@"tracks"] : @[];
+        if (ids.count == 0) { completion(detailTracks, nil); return; }
+        NSMutableArray *out = [NSMutableArray arrayWithCapacity:ids.count];
+        NSMutableDictionary<NSNumber *, NSDictionary *> *byId = [NSMutableDictionary dictionary];
+        for (id t in detailTracks) if ([t isKindOfClass:[NSDictionary class]] && ((NSDictionary *)t)[@"id"]) byId[((NSDictionary *)t)[@"id"]] = t;
+        __block void (^fetchChunk)(NSUInteger);
+        __block NSMutableArray<NSNumber *> *allIds = ids;
+        __block NSMutableDictionary<NSNumber *, NSDictionary *> *map = byId;
+        fetchChunk = ^(NSUInteger start) {
+            if (start >= allIds.count) {
+                for (NSNumber *n in allIds) { NSDictionary *d = map[n]; if (d) [out addObject:d]; }
+                // 无详情命中的条目用 detail.tracks 兜底（若存在）
+                if (out.count == 0) [out addObjectsFromArray:detailTracks];
+                completion([out copy], nil);
+                return;
+            }
+            NSUInteger len = MIN((NSUInteger)100, allIds.count - start);
+            NSArray<NSNumber *> *chunk = [allIds subarrayWithRange:NSMakeRange(start, len)];
+            [self songDetailIds:chunk completion:^(id result, NSError *ce) {
+                if ([result isKindOfClass:[NSArray class]]) {
+                    for (id d in (NSArray *)result) {
+                        if ([d isKindOfClass:[NSDictionary class]] && ((NSDictionary *)d)[@"id"])
+                            map[((NSDictionary *)d)[@"id"]] = d;
+                    }
+                }
+                fetchChunk(start + len);
+            }];
+        };
+        fetchChunk(0);
+    }];
+}
+
 - (void)playlistAllTracks:(long long)playlistId referenceTotal:(NSInteger)referenceTotal completion:(CalenorNemApiCompletion)completion {
     if (playlistId <= 0) { completion(nil, CalenorXErr(CalenorNemApiErrorProtocol, @"歌单 id 无效")); return; }
+    if (DgNowMillisForNem() < atomic_load(&gPlaylistAllDownUntilMs)) {
+        [self playlistTracksViaDetail:playlistId completion:completion];
+        return;
+    }
     const NSInteger kLimit = 100;
     const NSInteger kMaxPages = 30;   // 3000 首 / 100 每页
     const NSInteger kMaxTotal = 3000; // 超大歌单硬上限
@@ -626,8 +717,19 @@ static NSString *sRoamProbePath = nil;
         NSInteger offset = (NSInteger)all.count;
         [self postWeapi:@"/playlist/track/all"
                  params:@{@"id": @(playlistId), @"limit": @(kLimit), @"offset": @(offset)}
-               needLogin:NO completion:^(id result, NSError *error) {
-            if (error) { completion(all.count ? [all copy] : nil, error); return; }
+               needLogin:NO dedupeBypass:YES completion:^(id result, NSError *error) {
+            if (error) {
+                // 404/接口失效：标记 5 分钟内直接回退，并立刻走 trackIds+songDetail 路径
+                if (error.code == CalenorNemApiErrorProtocol) {
+                    atomic_store(&gPlaylistAllDownUntilMs, DgNowMillisForNem() + 300000);
+                }
+                if (all.count == 0) {
+                    [self playlistTracksViaDetail:playlistId completion:completion];
+                } else {
+                    completion([all copy], nil);
+                }
+                return;
+            }
             NSArray *songs = CalenorNemDictArray([result isKindOfClass:[NSDictionary class]] ? result[@"songs"] : nil);
             NSMutableSet<NSNumber *> *pageIds = [NSMutableSet set];
             NSMutableArray *fresh = [NSMutableArray array];

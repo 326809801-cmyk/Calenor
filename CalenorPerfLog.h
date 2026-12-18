@@ -182,6 +182,11 @@ void CalenorPerfPanelVisible(int area, BOOL visible);
 // R34 交互→重绘黑匣子：抓“点了选项但没触发重绘/首帧延迟大”的漏刷问题。
 void CalenorPerfUiAction(const char *name, int linkPaused, int sigChanged);
 void CalenorPerfUiPaintNow(int forced);
+// R107：音量拖动会话（帧耗时 / UI 值 vs 引擎值 / 音频写入耗时），供「音量跟手」验收取证。
+void CalenorPerfVolumeDragBegin(void);
+void CalenorPerfVolumeDragEnd(void);
+void CalenorPerfVolumeDragFrame(double frameMs, float uiVol, float engVol);
+void CalenorPerfVolumeAudioWrite(double ms);
 // R34 真实绘制遍耗时（drawRect 内 pass1/pass2，补 frameTick 外绘制耗时盲区）。
 void CalenorPerfDrawPass(int pass, double ms);
 

@@ -1049,23 +1049,58 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
 //   1) 面板当前不在窗内，签名还停在旧档；
 //   2) 面板走的是 applyVeilToPanel: 的 frost 替代层（那种路径签名恒为 nil，阴影签名却可能是旧的）。
 // 只清三个关联键，不动已挂载的 UIVisualEffectView——不产生层增删，无重排开销。
+- (void)invalidateGlassForPanel:(UIView *)panel {
+    if (!panel) return;
+    objc_setAssociatedObject(panel, &kCalenorGlassSignatureKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorShadowSignatureKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorShadowScalarKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassRetryLevelKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassRetryNextAtKey, @0.0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassGiveupKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassFailCountKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(panel, &kCalenorGlassLastApplyKey, @0.0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 - (void)invalidateAllGlassPanels {
     if (!_glassPanelRefs) return;
     [self compactGlassPanelRefs];
     for (NSUInteger i = 0; i < _glassPanelRefs.count; i++) {
         UIView *panel = (__bridge UIView *)[_glassPanelRefs pointerAtIndex:i];
         if (!panel) continue;
-        objc_setAssociatedObject(panel, &kCalenorGlassSignatureKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorShadowSignatureKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorShadowScalarKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        // R32：显式失效同时复位退避/giveup/最近 apply 时间戳，切档/切开关后允许重新挂载。
-        objc_setAssociatedObject(panel, &kCalenorGlassRetryLevelKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassRetryNextAtKey, @0.0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassGiveupKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassFailCountKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kCalenorGlassLastApplyKey, @0.0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self invalidateGlassForPanel:panel];
     }
+}
+
+// R107：启动/空闲预热原生 Clear 玻璃（2×2 离屏角、0.01 alpha、0.5s 后移除），
+// 把首次 UIGlassEffect 材质生成从「第一次开面板」挪走，压 glassApply 99–551ms 尖峰。
+- (void)prewarmNativeGlassIfNeeded {
+    static BOOL sPrewarmed = NO;
+    if (sPrewarmed) return;
+    sPrewarmed = YES;
+    if (!self.glassEnabled) return;
+    if (![self useNativeLiquidGlassForMaterial:CalenorThemeMaterialStandard]) return;
+    __weak typeof(self) wself = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(wself) self = wself;
+        if (!self) return;
+        UIWindow *host = nil;
+        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            if (w.hidden || w.windowLevel > UIWindowLevelStatusBar) continue;
+            if (w.rootViewController) { host = w; break; }
+        }
+        if (!host) return;
+        UIVisualEffect *effect = [self backgroundGlassEffectForMaterial:CalenorThemeMaterialStandard];
+        if (!effect) return;
+        UIVisualEffectView *dummy = [[UIVisualEffectView alloc] initWithEffect:effect];
+        dummy.frame = CGRectMake(-3.0, -3.0, 2.0, 2.0);
+        dummy.alpha = 0.01;
+        dummy.userInteractionEnabled = NO;
+        [host insertSubview:dummy atIndex:0];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [dummy removeFromSuperview];
+        });
+    });
 }
 
 // R27 G1：设置白色区块统一改毛玻璃（控制台五页所有设置卡片 / 歌词设置 / 工作台三处）。

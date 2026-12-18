@@ -140,6 +140,10 @@ typedef NS_ENUM(NSInteger, CalenorThemeMaterial) {
 // R26 E2：批量失效——清掉所有已登记面板的玻璃签名/已验证标记/阴影签名，
 // 让下一次 applyGlassToPanel: 无条件重应用（切档、切开关后调用）。
 - (void)invalidateAllGlassPanels;
+// R107：单面板显式失效（宿主重新显示时强制补一次玻璃 apply，避免旧签名早退漏刷）。
+- (void)invalidateGlassForPanel:(UIView *)panel;
+// R107：空闲预热共享 Clear 玻璃材质，把首次 UIGlassEffect materialize 成本移出首次开面板。
+- (void)prewarmNativeGlassIfNeeded;
 // R27 G1（用户最满意、优先级最高）：控制台五页所有设置白色区块统一改毛玻璃。
 // cardIn:width:height: 是控制台所有设置卡片的唯一工厂，在那里接入本方法即一次覆盖全部、不漏任何一块。
 // 内部走 CalenorThemeMaterialSettingsBlock：G2 描边（淡白 0.8pt）+ 高光圈 + G3 专用磨砂度（介于两档之间）；

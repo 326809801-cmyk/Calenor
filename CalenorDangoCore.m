@@ -384,6 +384,12 @@ CGFloat DgGlyphCoverageCJK(void) {
     return (CGFloat)covered / (CGFloat)sample.length;
 }
 
+// R107：后台预排版会与主线程同时访问标签字体/CTLine 缓存 → 统一加锁，避免 NSMutableDictionary 并发崩溃。
+static NSLock *DgLabelCacheLock(void) {
+    static NSLock *lock; static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSLock new]; });
+    return lock;
+}
 // ---------------------------------------------------------------- R25 修④：画字与量字统一字体
 // 病根：文字由 UILabel 覆盖层绘制（syncTextLabelsForPass），字体写死 [UIFont systemFontOfSize:weight:]；
 // 而宽度测量走 DgLatinFont（私有 Inter CTFont）+ DgCjkFont（PingFangSC-Medium）。两套字体宽度不同，
@@ -393,15 +399,19 @@ CGFloat DgGlyphCoverageCJK(void) {
 static NSCache<NSString *, UIFont *> *sLabelFontCache = nil;
 UIFont *DgLabelFont(NSString *fontName, CGFloat size) {
     if (!isfinite(size) || size <= 0) size = 16.0; // P0 防御：非法字号不得进字体解析
+    NSLock *lk = DgLabelCacheLock();
+    [lk lock];
     if (!sLabelFontCache) { sLabelFontCache = [NSCache new]; sLabelFontCache.countLimit = 192; }
     BOOL bold = [fontName containsString:@"Semibold"] || [fontName containsString:@"Display"];
     BOOL medium = [fontName containsString:@"Medium"];
     NSString *key = [NSString stringWithFormat:@"%d%d|%.2f", bold ? 1 : 0, medium ? 1 : 0, size];
     UIFont *f = [sLabelFontCache objectForKey:key];
-    if (f) return f;
-    UIFontWeight w = bold ? UIFontWeightSemibold : (medium ? UIFontWeightMedium : UIFontWeightRegular);
-    f = [UIFont systemFontOfSize:size weight:w];
-    if (f) [sLabelFontCache setObject:f forKey:key];
+    if (!f) {
+        UIFontWeight w = bold ? UIFontWeightSemibold : (medium ? UIFontWeightMedium : UIFontWeightRegular);
+        f = [UIFont systemFontOfSize:size weight:w];
+        if (f) [sLabelFontCache setObject:f forKey:key];
+    }
+    [lk unlock];
     return f;
 }
 
@@ -411,10 +421,12 @@ static NSMutableDictionary<NSString *, NSValue *> *sLabelCTCache = nil, *sLabelL
 static NSMutableArray<NSString *> *sLabelCTOrder = nil, *sLabelLineOrder = nil;
 static CTFontRef DgLabelCTFont(UIFont *f, CGFloat size) {
     if (!f) return NULL;
+    NSLock *lk = DgLabelCacheLock();
+    [lk lock];
     if (!sLabelCTCache) { sLabelCTCache = [NSMutableDictionary dictionary]; sLabelCTOrder = [NSMutableArray array]; }
     NSString *key = [NSString stringWithFormat:@"%@|%.2f", f.fontName, size];
     NSValue *v = sLabelCTCache[key];
-    if (v) return (CTFontRef)v.pointerValue;
+    if (v) { CTFontRef hit = (CTFontRef)v.pointerValue; [lk unlock]; return hit; }
     CTFontRef ct = CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)f.fontDescriptor, size, NULL);
     if (!ct) ct = CTFontCreateWithName((__bridge CFStringRef)f.fontName, size, NULL);
     if (ct) {
@@ -422,14 +434,17 @@ static CTFontRef DgLabelCTFont(UIFont *f, CGFloat size) {
         sLabelCTCache[key] = [NSValue valueWithPointer:ct];
         [sLabelCTOrder addObject:key];
     }
+    [lk unlock];
     return ct;
 }
 static CTLineRef DgLabelLine(NSString *s, CTFontRef ct) {
     if (!s.length || !ct) return NULL;
+    NSLock *lk = DgLabelCacheLock();
+    [lk lock];
     if (!sLabelLineCache) { sLabelLineCache = [NSMutableDictionary dictionary]; sLabelLineOrder = [NSMutableArray array]; }
     NSString *key = [NSString stringWithFormat:@"%p|%@", (void *)ct, s];
     NSValue *v = sLabelLineCache[key];
-    if (v) return (CTLineRef)v.pointerValue;
+    if (v) { CTLineRef hit = (CTLineRef)v.pointerValue; [lk unlock]; return hit; }
     NSAttributedString *as = [[NSAttributedString alloc] initWithString:s
                                                             attributes:@{(__bridge id)kCTFontAttributeName: (__bridge id)ct}];
     CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
@@ -438,6 +453,7 @@ static CTLineRef DgLabelLine(NSString *s, CTFontRef ct) {
         sLabelLineCache[key] = [NSValue valueWithPointer:line];
         [sLabelLineOrder addObject:key];
     }
+    [lk unlock];
     return line;
 }
 // 画/量统一宽度：与 UILabel 同字体、同排版引擎
@@ -1014,6 +1030,43 @@ NSString *DgCachedTrimTag(id model, NSUInteger tag, NSString *s, CGFloat maxW, C
     d[k] = out;
     return out;
 }
+// R107：跨模型全局 wrap 缓存 + 后台预排版（key=tag|width|size|font|text）。
+// 主线程首次 miss 时不再做 CoreText 排版（gridCell 首次 200ms 的嫌疑人），直接返回空占位并投后台；
+// 后台用独立 DgMixedText 排版（字体缓存已加锁），完成后落全局缓存并通过封面变更通知唤醒下一帧。
+static NSCache<NSString *, NSArray<NSString *> *> *DgGlobalWrapCache(void) {
+    static NSCache *cache; static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; cache.countLimit = 2048; });
+    return cache;
+}
+static NSMutableSet<NSString *> *DgWrapPending(void) {
+    static NSMutableSet *set; static dispatch_once_t once;
+    dispatch_once(&once, ^{ set = [NSMutableSet set]; });
+    return set;
+}
+static NSString *DgGlobalWrapKey(NSUInteger tag, NSString *s, CGFloat maxW, CGFloat size, NSString *font) {
+    return [NSString stringWithFormat:@"%lu|%.1f|%.2f|%@|%@", (unsigned long)tag, maxW, size, font ?: @"", s ?: @""];
+}
+static void DgScheduleWrapPrewarm(NSUInteger tag, NSString *s, CGFloat maxW, CGFloat size, NSString *font) {
+    if (!s.length || !isfinite(maxW) || maxW <= 0 || !isfinite(size) || size <= 0) return;
+    NSString *gk = DgGlobalWrapKey(tag, s, maxW, size, font);
+    NSMutableSet *pending = DgWrapPending();
+    @synchronized (pending) {
+        if ([pending containsObject:gk]) return;
+        [pending addObject:gk];
+    }
+    NSString *ss = [s copy]; NSString *ff = [font copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            DgMixedText *calc = [DgMixedText new];
+            NSArray<NSString *> *out = [calc wrap2:ss maxW:maxW size:size font:ff] ?: @[ss];
+            [DgGlobalWrapCache() setObject:out forKey:gk];
+            @synchronized (pending) { [pending removeObject:gk]; }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[NSNotificationCenter defaultCenter] postNotificationName:@"CalenorDangoCoverCacheDidChange" object:nil];
+            });
+        }
+    });
+}
 NSArray<NSString *> *DgCachedWrap2Tag(id model, NSUInteger tag, NSString *s, CGFloat maxW, CGFloat size, NSString *font, DgMixedText *mt) {
     if (!s.length) return @[s];
     if (!isfinite(maxW) || maxW <= 0 || !isfinite(size) || size <= 0) // P0 防御：同上
@@ -1022,9 +1075,18 @@ NSArray<NSString *> *DgCachedWrap2Tag(id model, NSUInteger tag, NSString *s, CGF
     NSNumber *k = DgTextCacheKey(tag, maxW, size, YES);
     NSArray *cached = d[k];
     if (cached) return cached;
-    NSArray *out = [mt wrap2:s maxW:maxW size:size font:font];
-    d[k] = out;
-    return out;
+    NSString *gk = DgGlobalWrapKey(tag, s, maxW, size, font);
+    NSArray *global = [DgGlobalWrapCache() objectForKey:gk];
+    if (global) { d[k] = global; return global; }
+    if (![NSThread isMainThread]) {
+        DgMixedText *calc = [DgMixedText new];
+        NSArray *out = [calc wrap2:s maxW:maxW size:size font:font];
+        [DgGlobalWrapCache() setObject:out forKey:gk];
+        return out;
+    }
+    // 主线程首次 miss：投后台预排版，本帧留空占位，下一帧缓存命中再出字（不阻塞 gridCell）。
+    DgScheduleWrapPrewarm(tag, s, maxW, size, font);
+    return @[];
 }
 
 // ---------------------------------------------------------------- DgHit / DgUi

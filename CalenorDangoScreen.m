@@ -12,7 +12,8 @@
 #import "CalenorDangoData.h"
 #import "CalenorTheme.h"
 #import "CalenorUISfx.h" // -43 R15：Dango 导航/点按/开关/成功音效收口
-#import "CalenorPlaybackStore.h" // -35 B16 心跳/脏帧签名
+#import "CalenorPlaybackStore.h"
+#import "CalenorPlayerEngine.h" // -35 B16 心跳/脏帧签名
 #import "CalenorMusicAuth.h" // R34：账号登录态进内容签名
 #import "CalenorMenuPanel.h" // -35 A27① 玻璃轮换刷新
 #import "CalenorConsoleUI.h" // -35 B11 遮罩同步
@@ -1010,14 +1011,15 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagClickRoute);
     int mx = self.ui.mx, my = self.ui.my;
     self.lastHitKey = mouseButton == 0 ? @"tap" : @"back";
-    if (self.login.visible) { [self.login mouseClicked:mx my:my button:mouseButton]; return; }
-    if (mouseButton == 0 && !self.frameProvider && [self beginWindowDrag:mx my:my]) return; // :532（覆盖项②：窗口拖拽由控制台承担）
-    if (mouseButton == 0 && [self.settings resetKeyAt:mx my:my]) return;
-    if ([self.settings bindMouse:mouseButton]) return;
-    if (mouseButton == 1 || mouseButton == 3) { [self goBack]; return; } // 右键/侧键返回（宿主双指轻点等价）
-    if (mouseButton != 0) return;
-    if ([self.bar mouseDown:mx my:my]) return;
-    if ([self.tracks scrollbarDown:mx my:my]) return;
+    // R107：所有早退路径都必须配对 Exit，否则 clickRoute 作用域槽位泄漏、后续分段账本失真。
+    if (self.login.visible) { [self.login mouseClicked:mx my:my button:mouseButton]; CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute); return; }
+    if (mouseButton == 0 && !self.frameProvider && [self beginWindowDrag:mx my:my]) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute); return; } // :532（覆盖项②：窗口拖拽由控制台承担）
+    if (mouseButton == 0 && [self.settings resetKeyAt:mx my:my]) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute); return; }
+    if ([self.settings bindMouse:mouseButton]) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute); return; }
+    if (mouseButton == 1 || mouseButton == 3) { [self goBack]; CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute); return; } // 右键/侧键返回（宿主双指轻点等价）
+    if (mouseButton != 0) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute); return; }
+    if ([self.bar mouseDown:mx my:my]) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute); return; }
+    if ([self.tracks scrollbarDown:mx my:my]) { CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute); return; }
     // -42 R13 A2：收集全部命中后按优先级裁决 host.back > blocker(barRect 空 action) > 其余 first-match；
     // blocker 底栏遮挡语义保留（barRect 内仍 blocker/底栏优先，防穿透）；不再 first-match break。
     // R21 音效收口：命中表是自绘 UI 的唯一入口，这里给"动作内部没发声"的命中统一补一声 Click。
@@ -1061,8 +1063,14 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagPagePrepare);
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagRouteAction); // P0-3：命中动作闭包执行段
     CalenorPerfTouchStage(2); // DeepDiag：路由动作阶段
+    CFAbsoluteTime __actT0 = CACurrentMediaTime(); // R107：点击动作耗时定位（慢动作直接落一行，带页面/命中 key）
     if (hit.action) { hit.action(); self.backHitInvoked = YES; } else { self.backHitInvoked = NO; }
+    double __actMs = (CACurrentMediaTime() - __actT0) * 1000.0;
     self.lastHitKey = hit.key.length ? hit.key : (hit.action ? @"tap" : @"blank");
+    if (__actMs >= 20.0) {
+        NSLog(@"[Calenor][R107] clickAction page=%s key=%s ms=%.1f",
+              DgPagePerfKey(DgScreenState.shared.page), self.lastHitKey.UTF8String ?: "tap", __actMs);
+    }
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagRouteAction);
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagClickRoute);
     if (hit) [CalenorUISfx playClickIfSilentSince:sfxMark]; // R21：动作里没发声的命中补 Click（重复点按也各有声）
@@ -1693,6 +1701,10 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     if (self.scrollSessionActive) self.scrollMainThreadMaxMs = MAX(self.scrollMainThreadMaxMs, self.lastFrameTickMs);
     CalenorPerfFrameMs(self.lastFrameTickMs); // DeepDiag：帧时长入直方图
     if (self.scrollSessionActive) CalenorPerfScrollFrameMs(self.lastFrameTickMs); // DeepDiag：滚动期最大单帧
+    if ([self.screen.bar isVolumeDragging]) { // R107：音量拖动会话逐帧取证
+        CalenorPerfVolumeDragFrame(self.lastFrameTickMs, (float)DgPlayer.shared.volume,
+                                   (float)[CalenorPlayerEngine shared].musicVolume);
+    }
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagFrameDone);
     CalenorPerfSubsysEnd(CalenorPerfSubsysSampler); // DeepDiag：采样自身段收口
     [self updateDiagnosticLabel];
@@ -2388,6 +2400,13 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
             [[NSRunLoop mainRunLoop] addTimer:self.hbTimer forMode:NSRunLoopCommonModes];
         }
         self.lastFrameTime = 0;
+        // R107：宿主重新显示时强制清玻璃签名/槽位哈希，下一帧 syncGlass 完整补挂（修 host_back 漏刷）
+        CalenorPanelPerfScopeEnter(CalenorPanelPerfTagHostShowForce);
+        [[CalenorTheme shared] invalidateAllGlassPanels];
+        self.lastSlotHashA = 0; self.lastSlotHashB = 0;
+        self.lastSyncGlassOnA = !DgGlassBackendEnabled; self.lastSyncGlassOnB = !DgGlassBackendEnabled;
+        self.lastSigC = 0; self.lastSigB = 0; self.lastHoverSig = 0;
+        CalenorPanelPerfScopeExit(CalenorPanelPerfTagHostShowForce);
         [self wake];
     }
 }
@@ -2413,12 +2432,20 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     [self.screen.ui.hits removeAllObjects];
 }
 - (void)setHidden:(BOOL)hidden {
+    BOOL wasHidden = self.hidden;
     [super setHidden:hidden];
     if (hidden) {
         self.link.paused = YES;
         [self.inputField resignFirstResponder];
     } else {
         self.lastFrameTime = 0;
+        if (wasHidden) { // R107：复用/重新显示强制补帧与玻璃重挂
+            CalenorPanelPerfScopeEnter(CalenorPanelPerfTagHostShowForce);
+            self.lastSlotHashA = 0; self.lastSlotHashB = 0;
+            self.lastSyncGlassOnA = !DgGlassBackendEnabled; self.lastSyncGlassOnB = !DgGlassBackendEnabled;
+            self.lastSigC = 0; self.lastSigB = 0; self.lastHoverSig = 0;
+            CalenorPanelPerfScopeExit(CalenorPanelPerfTagHostShowForce);
+        }
         [self wake];
     }
 }

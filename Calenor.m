@@ -366,7 +366,11 @@ static void CalenorBootstrapTick(void) {
         if (cfg.fpsEnabled) { [[CalenorFPSHUDManager shared] setEnabled:YES]; NSLog(@"[CalenorBoot] 恢复 FPS HUD"); }
         if (cfg.cpsEnabled) { [[CalenorCPSHUDManager shared] setEnabled:YES]; NSLog(@"[CalenorBoot] 恢复 CPS HUD"); }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [CalenorMenuPanel warmUpIfNeeded]; });
+                       dispatch_get_main_queue(), ^{
+            [CalenorMenuPanel warmUpIfNeeded];
+            // R107：启动后空闲预热共享原生 Clear 玻璃，避免首次开面板 materialize 尖峰
+            [[CalenorTheme shared] prewarmNativeGlassIfNeeded];
+        });
         NSLog(@"[CalenorBoot] 悬浮球启动完成（%@）attempt=%lu frame=%@ hidden=%d scene=%@ appWindows=%lu",
               ready ? @"scene-ready" : @"scene-nil-fallback",
               (unsigned long)g_yxBootAttempt, NSStringFromCGRect(w.frame), w.hidden,

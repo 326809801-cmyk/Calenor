@@ -14,6 +14,8 @@ static CIContext *CLNGlassCIContext(void) {
 }
 
 static const CGFloat CLNShadowPadding = 24;
+// R107：用户「字标字体稍微宽一点点」——水平拉伸 4%，蒙版/受光/投影同一绘制口径，避免裁边/错位。
+static const CGFloat CLNWordmarkWidthScale = 1.04;
 
 // R88：轻量可分离盒式模糊（滑窗 O(N)，只在布局时跑一次，不进渲染循环）。
 static void CLNBoxPassH(const float *src, float *dst, size_t w, size_t h, int k) {
@@ -98,7 +100,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
 
 + (CGSize)inkSizeForText:(NSString *)text font:(UIFont *)font {
     CGRect rect = [self inkRectForText:text font:font];
-    return CGSizeMake(ceil(rect.size.width), ceil(rect.size.height));
+    return CGSizeMake(ceil(rect.size.width * CLNWordmarkWidthScale), ceil(rect.size.height));
 }
 
 #pragma mark - 生命周期
@@ -237,9 +239,13 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
     format.opaque = NO;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:self.bounds.size format:format];
     UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        [self.text drawAtPoint:CGPointMake(-self->_inkOrigin.x, -self->_inkOrigin.y)
+        CGContextRef cg = context.CGContext;
+        CGContextSaveGState(cg);
+        CGContextScaleCTM(cg, CLNWordmarkWidthScale, 1.0);
+        [self.text drawAtPoint:CGPointMake(-self->_inkOrigin.x / CLNWordmarkWidthScale, -self->_inkOrigin.y)
                 withAttributes:@{ NSFontAttributeName: self.font,
                                   NSForegroundColorAttributeName: UIColor.whiteColor }];
+        CGContextRestoreGState(cg);
     }];
     _maskLayer.contentsScale = scale;
     _maskLayer.contents = (__bridge id)image.CGImage;
@@ -256,9 +262,13 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
     format.opaque = NO;
     UIGraphicsImageRenderer *maskRenderer = [[UIGraphicsImageRenderer alloc] initWithSize:self.bounds.size format:format];
     UIImage *maskImage = [maskRenderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        [self.text drawAtPoint:CGPointMake(-self->_inkOrigin.x, -self->_inkOrigin.y)
+        CGContextRef cg = context.CGContext;
+        CGContextSaveGState(cg);
+        CGContextScaleCTM(cg, CLNWordmarkWidthScale, 1.0);
+        [self.text drawAtPoint:CGPointMake(-self->_inkOrigin.x / CLNWordmarkWidthScale, -self->_inkOrigin.y)
                 withAttributes:@{ NSFontAttributeName: self.font,
                                   NSForegroundColorAttributeName: UIColor.whiteColor }];
+        CGContextRestoreGState(cg);
     }];
     CGImageRef maskCG = maskImage.CGImage;
     if (!maskCG) { _overlayView.image = nil; return; }
@@ -384,9 +394,14 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
     CGSize size = CGSizeMake(CGRectGetWidth(self.bounds) + pad * 2, CGRectGetHeight(self.bounds) + pad * 2);
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
     UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        [self.text drawAtPoint:CGPointMake(pad - self->_inkOrigin.x, pad - self->_inkOrigin.y)
+        CGContextRef cg = context.CGContext;
+        CGContextSaveGState(cg);
+        CGContextTranslateCTM(cg, pad, 0);
+        CGContextScaleCTM(cg, CLNWordmarkWidthScale, 1.0);
+        [self.text drawAtPoint:CGPointMake(-self->_inkOrigin.x / CLNWordmarkWidthScale, pad - self->_inkOrigin.y)
                 withAttributes:@{ NSFontAttributeName: self.font,
                                   NSForegroundColorAttributeName: UIColor.blackColor }];
+        CGContextRestoreGState(cg);
     }];
     if (!image.CGImage) { return; }
 
