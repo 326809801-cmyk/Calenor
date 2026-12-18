@@ -66,7 +66,7 @@ static const uint64_t kWqSlotStaticVA[kWqSlotCount] = { 0x101B3C6BCULL, 0x101B3C
 
 // 五预设色板：0 淡青带白（默认 E8FBF9）/ 1 青色 / 2 紫色 / 3 纯白 / 4 黑色。
 static NSArray<NSString *> *CalenorOutlinePresetHexes(void) {
-    return @[ @"E8FBF9", @"57E6D8", @"B79CFF", @"FFFFFF", @"1A1A1A" ];
+    return @[ @"3CE6E6", @"57E6D8", @"B79CFF", @"FFFFFF", @"1A1A1A" ];
 }
 
 #define kOutlineMinWidthPx 1
@@ -434,6 +434,7 @@ static void OutlineRefreshConfigLocked(void) {
         sCfgColorIndex = 0;
     }
     NSString *stored = [cfg objectForKey:@"outline_color_hex" default:CalenorOutlinePresetHexes()[0]];
+    if ([stored isKindOfClass:[NSString class]] && [stored.uppercaseString isEqualToString:@"E8FBF9"]) stored = @"3CE6E6"; // R94：旧默认奶白迁移为青色
     NSString *fallback = CalenorOutlinePresetHexes()[(NSUInteger)sCfgColorIndex];
     NSString *hex = ([stored isKindOfClass:[NSString class]] && stored.length == 6) ? stored : fallback;
     CGFloat r, g, b;

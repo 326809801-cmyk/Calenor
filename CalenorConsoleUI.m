@@ -1018,7 +1018,7 @@ static char kCalenorAssistSectionKwKey;
                    on:[cfg boolForKey:@"outline_enabled" default:NO]
                action:@selector(outlineEnabledToggled:)];
 
-    NSArray<NSString *> *outlineHexes = @[@"E8FBF9", @"57E6D8", @"B79CFF", @"FFFFFF", @"1A1A1A"];
+    NSArray<NSString *> *outlineHexes = @[@"3CE6E6", @"57E6D8", @"B79CFF", @"FFFFFF", @"1A1A1A"];
     NSInteger outlineIdx = [cfg integerForKey:@"outline_color_index" default:0];
     UILabel *obLb = [[UILabel alloc] initWithFrame:CGRectMake(14, r10Beauty ? 62.0 : 56.0, 120, 20)];
     obLb.text = @"轮廓颜色";
@@ -1049,8 +1049,9 @@ static char kCalenorAssistSectionKwKey;
     hexField.backgroundColor = [UIColor colorWithWhite:1 alpha:0.25];
     hexField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
     hexField.keyboardType = UIKeyboardTypeASCIICapable;
-    NSString *curHex = [cfg objectForKey:@"outline_color_hex" default:@"E8FBF9"];
-    hexField.text = ([curHex isKindOfClass:[NSString class]] && curHex.length == 6) ? [curHex uppercaseString] : @"E8FBF9";
+    NSString *curHex = [cfg objectForKey:@"outline_color_hex" default:@"3CE6E6"];
+    if ([curHex isKindOfClass:[NSString class]] && [curHex.uppercaseString isEqualToString:@"E8FBF9"]) curHex = @"3CE6E6";
+    hexField.text = ([curHex isKindOfClass:[NSString class]] && curHex.length == 6) ? [curHex uppercaseString] : @"3CE6E6";
     [hexField addTarget:self action:@selector(outlineHexDidEnd:)
         forControlEvents:UIControlEventEditingDidEnd | UIControlEventEditingDidEndOnExit];
     [g5 addSubview:hexField];
@@ -2286,7 +2287,7 @@ static NSArray<NSString *> *CalenorOutlineUiPresetHexes(void) {
     CalenorConfig *cfg = [CalenorConfig shared];
     if (![pred evaluateWithObject:hex]) {
         // 非法 HEX 不落盘（核心模块回退当前预设色）；文本复位到已存合法值。
-        NSString *stored = [cfg objectForKey:@"outline_color_hex" default:@"E8FBF9"];
+        NSString *stored = [cfg objectForKey:@"outline_color_hex" default:@"3CE6E6"];
         tf.text = ([stored isKindOfClass:[NSString class]] && stored.length == 6) ? [stored uppercaseString] : @"E8FBF9";
         return;
     }
