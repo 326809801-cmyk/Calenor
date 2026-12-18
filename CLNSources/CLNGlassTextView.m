@@ -134,7 +134,8 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
 
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
         // 只留极薄一层白，保证亮背景上还能读出字形；不再大面积泛白压掉背景。
-        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.08 : 0.12]; // R93：与启动胶囊/设置胶囊同档通透度，不再过度透明
+        // R102：跟启动胶囊同一口径——几乎不垫白（0.02），只让 Clear 玻璃本体和字形高光出效果。
+        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.02 : 0.045];
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
         [_contentView addSubview:_tintView];
@@ -313,8 +314,10 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
             float s = u * 0.78f + v * 0.55f;
             float d1 = (s - 0.28f) / 0.055f;
             float d2 = (s - 0.55f) / 0.020f;
-            float sheen = 0.22f * expf(-0.5f * d1 * d1) + 0.10f * expf(-0.5f * d2 * d2);
-            float body = (0.16f + 0.10f * (1.0f - v)) * (0.55f + 0.45f * m); // R93：字腹奶白底提亮，靠玻璃本体+白色高光
+            float sheen = 0.14f * expf(-0.5f * d1 * d1) + 0.06f * expf(-0.5f * d2 * d2);
+            // R102：删掉字腹奶白填充——旧版 0.16~0.26 白把整个字形垫成一块白板，背景完全透不过去。
+            // 现在字腹几乎全清透，只剩棱边白色高光/内阴影/极轻色散来读字，和启动胶囊同档通透。
+            float body = 0.035f * (0.55f + 0.45f * m);
 
             float sr = 0, sg = 0, sb = 0, sa = 0;
             float ar, ag, ab, aa;
@@ -326,7 +329,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
             sr += aa; sg += aa; sb += aa; sa += aa;
             // 左上主光：锐利镜面棱边 + 泛光
             float hi = powf(spec, 1.1f) * edge;
-            aa = fminf(1.0f, hi);
+            aa = fminf(1.0f, hi * 1.15f);
             sr += aa; sg += aa; sb += aa; sa += aa;
             aa = 0.30f * powf(spec, 2.0f) * edge;
             sr += 0.82f * aa; sg += 0.93f * aa; sb += 1.0f * aa; sa += aa;
