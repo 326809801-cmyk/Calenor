@@ -65,6 +65,9 @@ enum { CalenorWLSlotCount = 2 };
     CalenorWLTextView *_labels[CalenorWLSlotCount];
     NSString *_laidOutText[CalenorWLSlotCount];
     CalenorWLPlane _placement[CalenorWLSlotCount];
+    CalenorWorldLyricsLine *_placedLine[CalenorWLSlotCount]; // R98：每句只在首次出现时按当前准星锚定一次
+    simd_float3 _projEye; // R98：投影用眼位低通（只滤走路晃动，不滤旋转）
+    BOOL _hasProjEye;
     CGSize _lastViewport;
     CGFloat _layoutWidth;
     UIFont *_font;
@@ -462,6 +465,8 @@ enum { CalenorWLSlotCount = 2 };
     _lastSide = 0;
     _slotSequence = 0;
     _placement[0].placed = _placement[1].placed = NO;
+    _placedLine[0] = _placedLine[1] = nil;
+    _hasProjEye = NO;
     if (_canvas.superview) [[CalenorLayerHost shared] detachView:_canvas];
 }
 
@@ -500,6 +505,13 @@ enum { CalenorWLSlotCount = 2 };
     NSUInteger slot = line.slot;
     UIView *plane = _planes[slot];
     [self prepareLine:line];
+    // R98：一句歌词只在首次出现这一帧按当前准星方向锚定；唱的过程中世界固定，准星再移也不跟。
+    // 下一句（新 line 对象）落到同一槽位时重置 placed，才会在下一句开始时重新锚到新准星方向。
+    if (_placedLine[slot] != line) {
+        _placedLine[slot] = line;
+        _placement[slot].placed = NO;
+        _sizeDirty[slot] = YES;
+    }
     // LH1 L3: after a placed line has settled and neither camera, layout, viewport, fade,
     // exit, nor breath motion changed, reuse the published transform/opacity and skip
     // projection and layer writes for that frame.
@@ -521,16 +533,14 @@ enum { CalenorWLSlotCount = 2 };
     float units = _baseUnits[slot] * (1 + 0.018f * breath);
     CATransform3D transform;
     float depth = 0;
-    BOOL projOK = CalenorWLProjectPlane(_placement[slot], camera, _lastViewport,
+    // R98：世界锁定投影只对眼位做很轻的低通（滤掉走路视角上下晃动/台阶抖动），
+    // 旋转仍用原始相机，所以转视角立即跟手；新句锚定仍用原始相机当前准星方向。
+    CalenorWLCamera projCam = camera;
+    if (_follow <= 0.001f && _hasProjEye) projCam.cameraToWorld.columns[3].xyz = _projEye;
+    BOOL projOK = CalenorWLProjectPlane(_placement[slot], projCam, _lastViewport,
                                          plane.bounds.size, units, lift, &transform, &depth);
-    // R95：世界锁定歌词被转到视野外（哪怕没到 90°，只要整块离开 FOV 就会被投影裁掉）时，
-    // 重新按当前相机把它锚回准星前方；在画面内时仍保持世界固定，不会跟转。
-    if (!projOK && alpha > 0.01f && _follow <= 0.001f && line == _manager.model.currentLine) {
-        _placement[slot].placed = NO;
-        _settling[slot] = CalenorWLPlacePlane(&_placement[slot], camera, _offset[slot], _tilt, _follow, dt);
-        projOK = CalenorWLProjectPlane(_placement[slot], camera, _lastViewport,
-                                       plane.bounds.size, units, lift, &transform, &depth);
-    }
+    // R98：去掉 R95 的“视野外自动重新锚回准星”——它会让没唱完的句子跟着视角刷新；
+    // 现在转走就是暂时离开画面，下一句开始才会在新准星方向重新出现。
     if (alpha <= 0.01f || !projOK) {
         plane.hidden = YES;
         return;
@@ -619,6 +629,24 @@ enum { CalenorWLSlotCount = 2 };
     _cameraChanged = cameraChanged;
     _lastCamera = camera;
     _hasCamera = YES;
+    if (_follow <= 0.001f) {
+        simd_float3 rawEye = camera.cameraToWorld.columns[3].xyz;
+        if (!_hasProjEye || !isfinite(rawEye.x) || !isfinite(rawEye.y) || !isfinite(rawEye.z)) {
+            _projEye = rawEye; _hasProjEye = YES;
+        } else {
+            simd_float3 d = rawEye - _projEye;
+            float dist2 = simd_dot(d, d);
+            if (dist2 > 16.0f) {
+                _projEye = rawEye; // 大跳（世界切换/传送）立即对齐，不拖尾
+            } else {
+                float tau = 0.060f; // 约 3-4 帧，压掉走路晃动又不明显滞后
+                float a = 1.0f - expf(-fmaxf(dt, 0.001f) / tau);
+                _projEye = _projEye + d * a;
+            }
+        }
+    } else {
+        _hasProjEye = NO;
+    }
     if (!CGSizeEqualToSize(viewport, _lastViewport)) {
         _lastViewport = viewport;
         _renderDirty = YES;
