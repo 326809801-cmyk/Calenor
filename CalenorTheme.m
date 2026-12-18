@@ -851,7 +851,10 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     BOOL markedCapsule = (material == CalenorThemeMaterialSettingsBlock) &&
                          objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey) != nil;
     BOOL block = (material == CalenorThemeMaterialSettingsBlock) && !markedCapsule;
-    panel.layer.borderWidth = block ? kCalenorSettingsBlockBorderWidth : 0.5;
+    // R101：底栏（Bar）不再叠 Theme 描边/顶高光——系统 UIGlassEffect 自己已有一圈边缘高光，
+    // 两层边框在左右两端错开就成了肉眼可见的“双层胶囊”。底栏只保留一层系统玻璃 + 阴影。
+    BOOL barNoRim = (material == CalenorThemeMaterialBar);
+    panel.layer.borderWidth = barNoRim ? 0.0 : (block ? kCalenorSettingsBlockBorderWidth : 0.5);
     panel.layer.borderColor = [UIColor colorWithWhite:1.0
                                               alpha:(block ? kCalenorBorderAlphaBlock : kCalenorBorderAlphaStandard)].CGColor;
     CalenorPerfGlassRecord(CalenorGlassPhaseLayers, glassMat, glassKind,
@@ -923,7 +926,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     BOOL markedCapsule = (material == CalenorThemeMaterialSettingsBlock) &&
                          objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey) != nil;
     BOOL blockBorder = (material == CalenorThemeMaterialSettingsBlock) && !markedCapsule;
-    panel.layer.borderWidth = blockBorder ? kCalenorSettingsBlockBorderWidth : 0.5;
+    panel.layer.borderWidth = (material == CalenorThemeMaterialBar) ? 0.0 : (blockBorder ? kCalenorSettingsBlockBorderWidth : 0.5);
     panel.layer.borderColor = [UIColor colorWithWhite:1.0
                                                  alpha:blockBorder ? kCalenorBorderAlphaBlock : kCalenorBorderAlphaStandard].CGColor;
     objc_setAssociatedObject(panel, &kCalenorGlassSignatureKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -971,6 +974,8 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     }
     UIView *hi = CalenorDirectSubview(panel, kCalenorTagGlassTopHi);
     if (hi) {
+        // R101：底栏顶高光也关掉，避免与系统玻璃边缘高光叠成第二条线。
+        hi.hidden = (material == CalenorThemeMaterialBar);
         CGFloat hiW = MAX(0.0, panel.bounds.size.width - panel.layer.cornerRadius);
         CGFloat hiX = (panel.bounds.size.width > panel.layer.cornerRadius) ? panel.layer.cornerRadius * 0.5 : 0.0;
         CGRect hiFrame = CGRectMake(hiX, 0, hiW, 1.0);
@@ -982,7 +987,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     CGFloat shadowY = padShadow ? 3.0 : 10.0;
     if (material == CalenorThemeMaterialSidebar) { shadowOpacity = padShadow ? 0.12 : 0.11; shadowRadius = padShadow ? 18.0 : 20.0; shadowY = 0.0; }
     else if (material == CalenorThemeMaterialSelection) { shadowOpacity = padShadow ? 0.10 : 0.09; shadowRadius = 10.0; shadowY = 1.0; }
-    else if (material == CalenorThemeMaterialBar) { shadowOpacity = padShadow ? 0.18 : 0.16; shadowRadius = padShadow ? 12.0 : 14.0; shadowY = 4.0; }
+    else if (material == CalenorThemeMaterialBar) { shadowOpacity = 0.0; shadowRadius = 0.0; shadowY = 0.0; } // R101：去底栏投影，避免外圈像第二层胶囊
     else if (material == CalenorThemeMaterialSettingsBlock) {
         if (objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey)) {
             shadowOpacity = padShadow ? 0.12 : 0.11; shadowRadius = padShadow ? 18.0 : 20.0; shadowY = 0.0;
