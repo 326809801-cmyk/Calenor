@@ -1987,7 +1987,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     lb.transform = CGAffineTransformMakeScale(0.90, 0.90);
     [self.view addSubview:lb];
     _mediaToastLabel = lb;
-    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
         lb.alpha = 1.0;
         lb.transform = CGAffineTransformIdentity;
     } completion:nil];
@@ -2433,14 +2433,14 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [layer removeAllAnimations];
     _wordmarkBig.alpha = 0;
     _wordmarkBig.hidden = NO;
-    _wordmarkBig.transform = CGAffineTransformMakeScale(0.84, 0.84);
+    _wordmarkBig.transform = CGAffineTransformMakeScale(0.94, 0.94); // R93：简化收束开场，不做夸张缩放
     [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:_frames.wordmarkBigFontSize]];
     _wordmarkBig.frame = _frames.wordmarkBig;
     // R76：退场字标严格居中（按视图中心校正，消除视觉偏心）
     _wordmarkBig.center = CGPointMake(CGRectGetMidX(self.view.bounds), _wordmarkBig.center.y);
     NSInteger token = _teardownToken;
     __weak typeof(self) weakSelf = self;
-    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
         self->_wordmarkBig.alpha = 1.0;
@@ -2449,13 +2449,13 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         __strong typeof(weakSelf) self = weakSelf;
         if (!self || token != self->_teardownToken) { return; }
         if (self->_cfg.wordmarkSheenEnabled) { [self->_wordmarkBig playSheen]; }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self2 = weakSelf;
             if (!self2 || token != self2->_teardownToken) { return; }
-            [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
                 self2->_wordmarkBig.alpha = 0.0;
-                self2->_wordmarkBig.transform = CGAffineTransformMakeScale(1.09, 1.09);
+                self2->_wordmarkBig.transform = CGAffineTransformMakeScale(1.03, 1.03);
             } completion:^(BOOL done) {
                 __strong typeof(weakSelf) self3 = weakSelf;
                 if (!self3 || token != self3->_teardownToken) { return; }

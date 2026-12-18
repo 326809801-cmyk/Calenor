@@ -211,47 +211,31 @@ static void qc_resolve_send_path(QCSendPath *out) {
         uint64_t ret = ((QCCtxAccessorReal)accessorRT)();
         if (ret >= 0x10000ULL && (ret & 7ULL) == 0) activeBase = (uintptr_t)ret;
     }
+    // R93：0x10F905FF0+0x38 这个字段在真机世界里也经常读到 0（并非真正的活跃上下文槽），
+    // 之前把它当硬门槛导致游戏内也报“请先进入游戏世界再发言”。sendChatMsg 内部自己会解析
+    // 当前会话上下文；这里只在能读到有效对象时做附加校验，读不到不再阻止调用（由 sendChatMsg
+    // 自身在非世界场景安全空转）。
     uint64_t active = 0;
-    if (!qc_read_u64(activeBase + (uintptr_t)QCGlobalActiveOff, &active) || active == 0) {
-        out->failure = @"请先进入游戏世界再发言";
-        return;
+    if (qc_read_u64(activeBase + (uintptr_t)QCGlobalActiveOff, &active) &&
+        active >= 0x10000ULL && (active & 7ULL) == 0) {
+        uintptr_t activeRT = (uintptr_t)active;
+        uint64_t vptr = 0;
+        if (qc_read_u64(activeRT, &vptr) && vptr != 0 && (vptr & 7ULL) == 0) {
+            uint64_t staticVt = (uint64_t)vptr - (uint64_t)slide;
+            uint64_t firstSlot = 0;
+            uint64_t sessionGetter = 0;
+            uint64_t staticGetter = 0;
+            if (staticVt >= QCDataStartVA && staticVt < QCDataEndVA &&
+                qc_read_u64((uintptr_t)vptr, &firstSlot) &&
+                qc_read_u64((uintptr_t)vptr + 0x1F8ULL, &sessionGetter) && sessionGetter != 0) {
+                staticGetter = sessionGetter - (uint64_t)slide;
+                if (staticGetter >= QCTextStartVA && staticGetter < QCTextEndVA) {
+                    out->activeCtx = activeRT;
+                    out->activeVtable = (uintptr_t)vptr;
+                }
+            }
+        }
     }
-    if (active < 0x10000ULL || (active & 7ULL) != 0) {
-        out->failure = @"请先进入游戏世界再发言";
-        return;
-    }
-    uintptr_t activeRT = (uintptr_t)active;
-    uint64_t vptr = 0;
-    if (!qc_read_u64(activeRT, &vptr) || vptr == 0 || (vptr & 7ULL) != 0) {
-        out->failure = @"游戏上下文暂不可用";
-        return;
-    }
-    // 活跃对象应为游戏本体类：vtable 指针（减去 slide 后）落在主程序数据段内
-    uint64_t staticVt = (uint64_t)vptr - (uint64_t)slide;
-    if (staticVt < QCDataStartVA || staticVt >= QCDataEndVA) {
-        out->failure = @"游戏上下文类型校验失败";
-        return;
-    }
-    // 再确认 vtable 本身可读（避免悬挂指针）
-    uint64_t firstSlot = 0;
-    if (!qc_read_u64((uintptr_t)vptr, &firstSlot)) {
-        out->failure = @"游戏上下文不可读";
-        return;
-    }
-    // 0x108613688 会调用该上下文的 vtable slot 0x1F8 取当前会话对象；
-    // 先校验该槽位确实指向主程序代码段，避免上下文类型不符时误调。
-    uint64_t sessionGetter = 0;
-    if (!qc_read_u64((uintptr_t)vptr + 0x1F8ULL, &sessionGetter) || sessionGetter == 0) {
-        out->failure = @"游戏上下文接口不可用";
-        return;
-    }
-    uint64_t staticGetter = sessionGetter - (uint64_t)slide;
-    if (staticGetter < QCTextStartVA || staticGetter >= QCTextEndVA) {
-        out->failure = @"游戏上下文接口校验失败";
-        return;
-    }
-    out->activeCtx = activeRT;
-    out->activeVtable = (uintptr_t)vptr;
     out->ctxOK = YES;
     out->failure = nil;
 }

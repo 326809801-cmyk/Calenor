@@ -1012,7 +1012,7 @@ static char kCalenorAssistSectionKwKey;
     // —— 方块选中轮廓（R20 P0 起源；R27 追加2 已整块从「视觉美化」页搬到本「辅助功能」页；GLES program 级旁路）——
     [self sectionTitle:@"方块选中轮廓" in:sv y:&y width:w];
     [self assistTagSection:sv keywords:@"轮廓 选中 方块 线框 颜色 边框 HEX"];
-    UIView *g5 = [self cardIn:sv y:&y width:w height:r10Beauty ? 204.0 : 196.0];
+    UIView *g5 = [self cardIn:sv y:&y width:w height:r10Beauty ? 252.0 : 244.0];
     g5.tag = 0x7101;
     [self switchRowIn:g5 y:8 title:@"启用选中轮廓" subtitle:nil
                    on:[cfg boolForKey:@"outline_enabled" default:NO]
@@ -1061,6 +1061,11 @@ static char kCalenorAssistSectionKwKey;
         valueText:[NSString stringWithFormat:@"%.0f%%", outlinePct * 100.0]
               min:0.01 max:0.25 value:outlinePct action:@selector(outlineBorderChanged:)];
     wSl.tag = 0x6A20;
+
+    // R93：2D/3D 轮廓开关（默认关=2D 原版式可见边；开=3D 全 12 边透视框）
+    [self switchRowIn:g5 y:(r10Beauty ? 188.0 : 180.0) title:@"3D 立体轮廓" subtitle:nil
+                   on:[cfg boolForKey:@"outline_mode_3d" default:NO]
+               action:@selector(outline3DToggled:)];
 
     // U-8③：轮廓状态（只读）诊断卡整块删除——状态/路由/片元签名/绘制次数等只读长文本不再展示；
     // 上方 g5 保留启用开关、颜色、HEX 与边框粗细调节，链路通知不变。
@@ -2244,6 +2249,13 @@ static NSArray<NSString *> *CalenorOutlineUiPresetHexes(void) {
     [cfg saveNow];
     [self outlineNotifyCore];
     [self rebuildCurrentPageAnimated:NO]; // 关闭后由核心模块恢复原始像素
+}
+
+- (void)outline3DToggled:(UISwitch *)sw {
+    CalenorConfig *cfg = [CalenorConfig shared];
+    [cfg setBool:sw.isOn forKey:@"outline_mode_3d"];
+    [cfg saveNow];
+    [self outlineNotifyCore];
 }
 
 - (void)outlineColorTapped:(UIButton *)dot {

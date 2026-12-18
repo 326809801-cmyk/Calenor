@@ -134,7 +134,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
 
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
         // 只留极薄一层白，保证亮背景上还能读出字形；不再大面积泛白压掉背景。
-        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.025 : 0.065];
+        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:_usesSystemGlass ? 0.08 : 0.12]; // R93：与启动胶囊/设置胶囊同档通透度，不再过度透明
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
         [_contentView addSubview:_tintView];
@@ -314,7 +314,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
             float d1 = (s - 0.28f) / 0.055f;
             float d2 = (s - 0.55f) / 0.020f;
             float sheen = 0.22f * expf(-0.5f * d1 * d1) + 0.10f * expf(-0.5f * d2 * d2);
-            float body = (0.085f + 0.075f * (1.0f - v)) * (0.55f + 0.45f * m);
+            float body = (0.16f + 0.10f * (1.0f - v)) * (0.55f + 0.45f * m); // R93：字腹奶白底提亮，靠玻璃本体+白色高光
 
             float sr = 0, sg = 0, sb = 0, sa = 0;
             float ar, ag, ab, aa;
@@ -336,10 +336,10 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
             // 棱彩色散：左上偏青蓝、右下偏粉
             float cool = fmaxf(0.0f, nx * 0.7f + ny * 0.3f) * edge * spec;
             float warm = fmaxf(0.0f, -(nx * 0.7f + ny * 0.3f)) * edge * spec2;
-            aa = 0.42f * cool;
-            sr += 0.46f * aa; sg += 0.84f * aa; sb += 1.0f * aa; sa += aa;
-            aa = 0.34f * warm;
-            sr += 1.0f * aa; sg += 0.62f * aa; sb += 0.82f * aa; sa += aa;
+            aa = 0.10f * cool; // R93：大幅收掉青蓝/粉暖色散，避免标颜色发怪
+            sr += 0.72f * aa; sg += 0.88f * aa; sb += 1.0f * aa; sa += aa;
+            aa = 0.08f * warm;
+            sr += 1.0f * aa; sg += 0.78f * aa; sb += 0.88f * aa; sa += aa;
 
             // 最终由字形遮罩裁边；预乘 RGBA 写入位图。
             float aOut = fminf(1.0f, sa * m);

@@ -122,6 +122,7 @@ static BOOL sInstalled = NO;
 
 // 配置缓存（UI 线程刷新；热路径读纯 C 缓存）
 static BOOL sCfgEnabled = NO;
+static BOOL sCfg3D = NO; // R93：默认 2D（只画朝相机可见面边线，接近原版遮挡）；可选 3D 全 12 边透视
 static NSInteger sCfgColorIndex = 0;
 static NSString *sCfgHex = @"E8FBF9";
 static CGFloat sCfgBorder = 0.08;
@@ -427,6 +428,7 @@ static void OutlineInstallLocked(void) {
 static void OutlineRefreshConfigLocked(void) {
     CalenorConfig *cfg = [CalenorConfig shared];
     sCfgEnabled = [cfg boolForKey:@"outline_enabled" default:NO];
+    sCfg3D = [cfg boolForKey:@"outline_mode_3d" default:NO];
     sCfgColorIndex = [cfg integerForKey:@"outline_color_index" default:0];
     if (sCfgColorIndex < 0 || sCfgColorIndex >= (NSInteger)CalenorOutlinePresetHexes().count) {
         sCfgColorIndex = 0;
@@ -871,9 +873,41 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                     diagCornerMaxX = maxX; diagCornerMaxY = maxY;
 
                     CGMutablePathRef path = CGPathCreateMutable();
-                    for (int e = 0; e < 12; e++) {
-                        CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
-                        CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
+                    if (sCfg3D) {
+                        for (int e = 0; e < 12; e++) {
+                            CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
+                            CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
+                        }
+                    } else {
+                        // R93 2D 默认：只画朝向相机的方块可见面边线（背面/底面/被挡在后面的棱不画），
+                        // 观感接近原版选中框；3D 开关打开才回到 12 边全透视。
+                        int visFace[6] = {
+                            (ctx.eye.x < min.x) ? 1 : 0, (ctx.eye.x > max.x) ? 1 : 0,
+                            (ctx.eye.y < min.y) ? 1 : 0, (ctx.eye.y > max.y) ? 1 : 0,
+                            (ctx.eye.z < min.z) ? 1 : 0, (ctx.eye.z > max.z) ? 1 : 0
+                        };
+                        // 每张面包含的边索引（对应 kOutlineEdges）
+                        static const int faceEdges[6][4] = {
+                            {4, 6, 8, 10},  // -X: Y/Z 边
+                            {5, 7, 9, 11},  // +X
+                            {0, 2, 8, 9},   // -Y
+                            {1, 3, 10, 11}, // +Y
+                            {0, 1, 4, 5},   // -Z
+                            {2, 3, 6, 7},   // +Z
+                        };
+                        int drawEdge[12] = {0};
+                        for (int f = 0; f < 6; f++) {
+                            if (!visFace[f]) continue;
+                            for (int k = 0; k < 4; k++) drawEdge[faceEdges[f][k]] = 1;
+                        }
+                        BOOL any = NO;
+                        for (int e = 0; e < 12; e++) if (drawEdge[e]) { any = YES; break; }
+                        if (!any) { for (int e = 0; e < 12; e++) drawEdge[e] = 1; } // 相机在方块内等退化情形
+                        for (int e = 0; e < 12; e++) {
+                            if (!drawEdge[e]) continue;
+                            CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
+                            CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
+                        }
                     }
                     // 同上：不 release 旧 path（layer 自己管理引用），只释放我们 create 出来的 +1。
                     self.edgeLayer.path = path;
@@ -985,6 +1019,7 @@ NSDictionary *CalenorSelectionOutlineSnapshot(void) {
             @"outline_target_block": sTargetBlockText ?: @"none",
             @"outline_target_source": sDebugPosValid ? @"debug_pos" : @"level+0x4B8",
             // R86 真实选中 HitResult 只读诊断（Level+0x4B8 → HitResult*）
+            @"outline_mode_3d": @(sCfg3D ? 1 : 0),
             @"outline_hit_why": @(sHitWhy),
             @"outline_hit_read_ok": @(sHitReadOK),
             @"outline_hit_type": @(sHitType),

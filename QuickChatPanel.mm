@@ -56,16 +56,18 @@ static const NSInteger QCPanelRowTagBase    = 50000;
 
 - (void)buildViews {
     _inputField = [[UITextField alloc] init];
-    _inputField.placeholder = @"输入要发送的话术…";
+    _inputField.placeholder = @"请输入要说的话";
     _inputField.font = [UIFont systemFontOfSize:14.0];
     _inputField.textColor = CalenorTheme.labelColor;
     _inputField.attributedPlaceholder =
         [[NSAttributedString alloc] initWithString:_inputField.placeholder
             attributes:@{NSForegroundColorAttributeName: CalenorTheme.tertiaryLabelColor}];
-    _inputField.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+    // R93：输入框同步液态玻璃材质，替换原来的实心白底。
+    _inputField.backgroundColor = UIColor.clearColor;
     _inputField.layer.cornerRadius = 10.0;
-    _inputField.layer.borderWidth = 0.5;
-    _inputField.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
+    _inputField.clipsToBounds = YES;
+    _inputField.borderStyle = UITextBorderStyleNone;
+    [[CalenorTheme shared] applyGlassToPanel:_inputField material:CalenorThemeMaterialSettingsBlock];
     _inputField.returnKeyType = UIReturnKeyDone;
     _inputField.clearButtonMode = UITextFieldViewModeWhileEditing;
     _inputField.delegate = self;
@@ -87,7 +89,8 @@ static const NSInteger QCPanelRowTagBase    = 50000;
     [self addSubview:_addButton];
 
     _hintLabel = [[UILabel alloc] init];
-    _hintLabel.text = @"点悬浮按钮「快捷发言」直接发送当前选中话术";
+    _hintLabel.text = @""; // R93：去掉说明小字
+    _hintLabel.hidden = YES;
     _hintLabel.font = [UIFont systemFontOfSize:11.5];
     _hintLabel.textColor = CalenorTheme.secondaryLabelColor;
     _hintLabel.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -113,8 +116,8 @@ static const NSInteger QCPanelRowTagBase    = 50000;
     [self addSubview:_listScrollView];
 
     _emptyLabel = [[UILabel alloc] init];
-    _emptyLabel.text = @"还没有保存的话术\n输入后点「添加发言」，悬浮按钮点一下即可发言";
-    _emptyLabel.numberOfLines = 2;
+    _emptyLabel.text = @"还没有保存的话术"; // R93：去掉说明小字
+    _emptyLabel.numberOfLines = 1;
     _emptyLabel.textAlignment = NSTextAlignmentCenter;
     _emptyLabel.font = [UIFont systemFontOfSize:12.0];
     _emptyLabel.textColor = CalenorTheme.tertiaryLabelColor;
