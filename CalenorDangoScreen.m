@@ -803,7 +803,9 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
         return;
     }
 
-    DgColor accent = DgAccent;
+    // R92：私人漫游同步液态玻璃与全局强调色（DgRed），不再用单独一套扁平卡片和蓝色。
+    DgContext *ctx = ui.ctx;
+    DgColor accent = DgRed;
     CGFloat y = top + 64.0;
     NSArray<NSString *> *cores = [CalenorMusicWorkbench roamCoreModes];
     for (NSString *mode in cores) {
@@ -811,10 +813,15 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
         CGRect card = DgB(x0, y, W, 58.0);
         BOOL active = [cur isEqualToString:mode];
         BOOL hov = [ui hover:card];
-        DgColor fill = active ? DgColorA(accent, 0.18f) : (hov ? DgCardHover : DgCard);
-        [ui card:card color:fill radius:14.0];
+        DgGlassStyle cardGlass = DgGlassDefault();
+        cardGlass.radius = 14.0;
+        [ctx drawGlass:card style:cardGlass material:CalenorThemeMaterialSettingsBlock];
+        if (hov && !active) {
+            [ctx drawShape:card style:DgShape(DgColorA(DgCardHover, 0.45f), 14.0)];
+        }
         if (active) {
-            [ui card:DgB(x0 + 2.0, y + 2.0, W - 4.0, 54.0) color:DgColorA(accent, 0.06f) radius:12.0];
+            [ctx drawShape:card style:DgShape(DgColorA(accent, 0.10f), 14.0)];
+            [ctx drawShape:card style:DgShapeBorder(DgColorTransparent, 14.0, 1.2, DgColorA(accent, 0.60f))];
         }
         [ui text:mode x:x0 + 16.0 cy:y + 20.0 size:15 color:(active ? accent : DgTextPrimary) font:DgFontSemibold];
         [ui text:[CalenorMusicWorkbench roamModeDesc:mode] x:x0 + 16.0 cy:y + 40.0 size:11 color:DgTextSecondary font:DgFontRegular];
@@ -839,8 +846,16 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
         CGRect chip = DgB(x0 + (chipW + pad) * col, cy0, chipW, chipH);
         BOOL active = [cur isEqualToString:scenes[i]];
         BOOL hov = [ui hover:chip];
-        DgColor fill = active ? DgColorA(accent, 0.18f) : (hov ? DgCardHover : DgCard);
-        [ui card:chip color:fill radius:12.0];
+        DgGlassStyle chipGlass = DgGlassDefault();
+        chipGlass.radius = 12.0;
+        [ctx drawGlass:chip style:chipGlass material:CalenorThemeMaterialSettingsBlock];
+        if (hov && !active) {
+            [ctx drawShape:chip style:DgShape(DgColorA(DgCardHover, 0.40f), 12.0)];
+        }
+        if (active) {
+            [ctx drawShape:chip style:DgShape(DgColorA(accent, 0.10f), 12.0)];
+            [ctx drawShape:chip style:DgShapeBorder(DgColorTransparent, 12.0, 1.1, DgColorA(accent, 0.55f))];
+        }
         NSString *title = scenes[i];
         [ui text:title cx:chip.origin.x + chip.size.width * 0.5f cy:chip.origin.y + chip.size.height * 0.5f
                 size:13 color:(active ? accent : DgTextPrimary) font:DgFontMedium];
@@ -848,10 +863,7 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     }
     NSUInteger rows = (scenes.count + 4) / 5;
     y += rows * (chipH + pad) + 6.0;
-    if (y + 20.0 <= bottom) {
-        [ui text:@"场景模式按关键词匹配官方歌单；" x:x0 cy:y + 8.0 size:10.5 color:DgTextTertiary font:DgFontRegular];
-        [ui text:@"播放中可点底部封面或灵动岛进黑胶唱片。" x:x0 cy:y + 22.0 size:10.5 color:DgTextTertiary font:DgFontRegular];
-    }
+    (void)y; // R92：底部注释小字不再绘制
 }
 
 - (void)roamModeChosen:(NSString *)mode {

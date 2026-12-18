@@ -817,12 +817,14 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         } else if (!glassClass) {
             CGFloat base = (self.glassTier == CalenorGlassTierClear) ? 0.38 : 0.48;
             veilAlpha = base * MAX(0.78, self.glassStrength);
+        } else if (objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey)) {
+            // R92：音乐面板左侧「搜索栏」/「设置」胶囊同步导航栏 Sidebar 玻璃口径，只多 0.016 白蒙版
+            // 做一点点层次对比；不再乘 SetingsBlock 0.55 后再 +0.09，避免比导航栏白一大截。
+            CGFloat navVeil = [CalenorTheme musicSidebarVeilAlpha] * tp.veilMul * self.glassStrength;
+            veilAlpha = navVeil + 0.016;
         } else {
             veilAlpha = veilAlpha * tp.veilMul * kCalenorSettingsBlockVeilMul;
             veilAlpha *= self.glassStrength;
-            // R55：音乐面板左侧「设置」/搜索胶囊：与导航液态玻璃同步，只微微多一点点实度（+0.045），
-            // 仍是原生液态玻璃，绝不加厚成毛玻璃。
-            if (objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey)) veilAlpha += 0.09; // R72：只让音乐面板「设置」/搜索胶囊比其余玻璃略深一点
         }
     } else {
         veilAlpha *= tp.veilMul;
@@ -846,7 +848,9 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     hi.backgroundColor = [UIColor colorWithWhite:1.0 alpha:tp.topHiAlpha]; // R26 E2：档位高光
 
     // 勾边：统一纯白低 alpha（杜绝 accent 青蓝圈）；普通层 0.10，设置块 0.12，1pt 级内圈高光。
-    BOOL block = (material == CalenorThemeMaterialSettingsBlock);
+    BOOL markedCapsule = (material == CalenorThemeMaterialSettingsBlock) &&
+                         objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey) != nil;
+    BOOL block = (material == CalenorThemeMaterialSettingsBlock) && !markedCapsule;
     panel.layer.borderWidth = block ? kCalenorSettingsBlockBorderWidth : 0.5;
     panel.layer.borderColor = [UIColor colorWithWhite:1.0
                                               alpha:(block ? kCalenorBorderAlphaBlock : kCalenorBorderAlphaStandard)].CGColor;
@@ -916,11 +920,12 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     CGFloat frostMul = CalenorTierParamsFor(self.glassTier).veilMul;
     CGFloat frostAlpha = MIN(1.0, [CalenorTheme lightFrostVeilAlpha] * frostMul);
     panel.backgroundColor = [[CalenorTheme lightFrostFill] colorWithAlphaComponent:frostAlpha];
-    panel.layer.borderWidth = (material == CalenorThemeMaterialSettingsBlock) ? kCalenorSettingsBlockBorderWidth : 0.5;
+    BOOL markedCapsule = (material == CalenorThemeMaterialSettingsBlock) &&
+                         objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey) != nil;
+    BOOL blockBorder = (material == CalenorThemeMaterialSettingsBlock) && !markedCapsule;
+    panel.layer.borderWidth = blockBorder ? kCalenorSettingsBlockBorderWidth : 0.5;
     panel.layer.borderColor = [UIColor colorWithWhite:1.0
-                                                 alpha:(material == CalenorThemeMaterialSettingsBlock)
-                                                        ? kCalenorBorderAlphaBlock
-                                                        : kCalenorBorderAlphaStandard].CGColor;
+                                                 alpha:blockBorder ? kCalenorBorderAlphaBlock : kCalenorBorderAlphaStandard].CGColor;
     objc_setAssociatedObject(panel, &kCalenorGlassSignatureKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // frost 替代层与真实玻璃是两种身份：清退避/giveup/时间戳，避免旧状态压住后续真实玻璃挂载。
@@ -978,7 +983,13 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     if (material == CalenorThemeMaterialSidebar) { shadowOpacity = padShadow ? 0.12 : 0.11; shadowRadius = padShadow ? 18.0 : 20.0; shadowY = 0.0; }
     else if (material == CalenorThemeMaterialSelection) { shadowOpacity = padShadow ? 0.10 : 0.09; shadowRadius = 10.0; shadowY = 1.0; }
     else if (material == CalenorThemeMaterialBar) { shadowOpacity = padShadow ? 0.18 : 0.16; shadowRadius = padShadow ? 12.0 : 14.0; shadowY = 4.0; }
-    else if (material == CalenorThemeMaterialSettingsBlock) { shadowOpacity = padShadow ? 0.12 : 0.11; shadowRadius = 12.0; shadowY = 2.0; }
+    else if (material == CalenorThemeMaterialSettingsBlock) {
+        if (objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey)) {
+            shadowOpacity = padShadow ? 0.12 : 0.11; shadowRadius = padShadow ? 18.0 : 20.0; shadowY = 0.0;
+        } else {
+            shadowOpacity = padShadow ? 0.12 : 0.11; shadowRadius = 12.0; shadowY = 2.0;
+        }
+    }
     // R26 E2：阴影倍率按档位（更通透 ×0.85 / 更磨砂 ×1.10）——越透的玻璃投影越轻。
     shadowOpacity *= CalenorTierParamsFor(self.glassTier).shadowMul;
 
