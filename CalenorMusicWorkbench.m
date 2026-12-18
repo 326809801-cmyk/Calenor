@@ -457,7 +457,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R96·REVIEW";
+        fpLabel.text = @"R97·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -3788,7 +3788,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
         [_content addSubview:right];
         self.hudSettingsRight = right;
         if (self.hudCat == 0) {
-            [self installLyricsSettingsInScrollView:right];
+            [self installLyricsSettingsDeferredInScrollView:right];
         } else if (self.hudCat == 2) {
             // R94：新增独立「网易云账号」页（从灵动岛设置移出）；无注释小字，直接展示登录/账号视图。
             UIView *host = [[UIView alloc] initWithFrame:right.bounds];
@@ -3894,7 +3894,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     right.contentOffset = CGPointZero;
     CGFloat w = MAX(160.0, right.bounds.size.width);
     if (self.hudCat == 0) {
-        [self installLyricsSettingsInScrollView:right];
+        [self installLyricsSettingsDeferredInScrollView:right];
     } else if (self.hudCat == 2) {
         UIView *host = [[UIView alloc] initWithFrame:right.bounds];
         host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -4073,6 +4073,19 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
         self.lyricsSettingsView = [[CalenorLyricSettingsView alloc] initWithFrame:CGRectZero];
     }
     [self.lyricsSettingsView installInScrollView:sv];
+}
+
+// R97：歌词设置页控件/约束很多（日志 buildSettings 116ms 的主要来源）。切到设置页或歌词分类时
+// 先让左栏/分类卡/返回键立即出现，歌词设置树放到下一拍主队列再挂载；若用户已切走则跳过。
+- (void)installLyricsSettingsDeferredInScrollView:(UIScrollView *)sv {
+    __weak typeof(self) wself = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(wself) self = wself;
+        if (!self || self.hudSettingsRight != sv || self.hudCat != 0 || !sv.superview) return;
+        [self installLyricsSettingsInScrollView:sv];
+        if (self.usesDangoLayout) [self applyDangoFontsToView:sv];
+        CalenorWbStripAnnotationLabels(sv);
+    });
 }
 
 // 灵动岛全部设置行（v1.7.0 新增：大小/垂直位置/液态玻璃开关）

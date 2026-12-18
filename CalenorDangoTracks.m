@@ -1182,9 +1182,10 @@ static DgTrack *DgPairTrack(NSDictionary *p) { return p[@"t"]; }
                     [_ui tri:1 cx:pb.origin.x + 16.0f cy:pb.origin.y + 15.0f h:12.0f w:9.96f color:DgTextPrimary]; // 【-34 B-GLYPH】
                 }
                 NSArray<NSString *> *lines = DgCachedWrap2Tag(p, 0, p.name, coverW - 4.0f, 12.0f, DgFontMedium, _ui.mt);
-                [lines enumerateObjectsUsingBlock:^(NSString *line, NSUInteger li, BOOL *stop) {
-                    [_ui text:line x:x + 2.0f y:CGRectGetMaxY(cover) + 8.0f + li * 15.0f size:12.0f color:DgTextPrimary font:DgFontMedium];
-                }];
+                NSUInteger lineCount = lines.count;
+                for (NSUInteger li = 0; li < lineCount; li++) {
+                    [_ui text:lines[li] x:x + 2.0f y:CGRectGetMaxY(cover) + 8.0f + li * 15.0f size:12.0f color:DgTextPrimary font:DgFontMedium];
+                }
                 [_ui addHit:DgIntersect(cell, area) key:nil action:^{ [self.screen openPlaylist:p from:@(gridFromPage)]; }];
                 CalenorPanelPerfScopeExit(CalenorPanelPerfTagGridCell);
             }];
