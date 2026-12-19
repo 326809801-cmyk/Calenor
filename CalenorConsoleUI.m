@@ -2089,6 +2089,7 @@ static BOOL s_hudEditActive = NO;
 // 会话统一回收：路由 endSession + 两个 HUD endEditing + 连点按钮还原。任何退出分支都走这里。
 - (void)endHudEditSession {
     [[CalenorAutoClicker shared] setTemporarilyHidden:NO];
+    [[CalenorAutoClicker shared] recoverVisibilityIfNeeded];
     s_hudEditActive = NO;
     [[CalenorHUDRouterWindow shared] endSession];
     [[CalenorFPSHUDManager shared] endEditing];

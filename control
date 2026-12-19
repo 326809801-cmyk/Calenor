@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-85-R119
+Version: 1.9.21-86-R120
 Architecture: iphoneos-arm64
-Description: Calenor R119 · 新增恢复原版资源(内置vanilla+oreui覆盖)+全部还原/JSON整合/资源注入器UI优化
+Description: Calenor R120 · 修复快捷发言挂面板窗消失/连点器自愈恢复 + R119全部内容
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

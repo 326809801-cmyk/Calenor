@@ -528,6 +528,18 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
     [self refreshWindowHidden];
 }
 
+// R120：面板/编辑会话异常退出时兜底恢复（外部可主动调）
+- (void)recoverVisibilityIfNeeded {
+    if (![self masterEnabled] || [self.class savedButtonDicts].count == 0) return;
+    // 如果当前没有任何菜单/编辑会话，清掉可能残留的临时隐藏
+    if (![CalenorMenuPanel isShowing] && _editIdx == 0) {
+        _temporarilyHidden = NO;
+        _suppressed = NO;
+        _keyboardCovered = NO;
+        [self refreshWindowHidden];
+    }
+}
+
 #pragma mark 配置读写
 
 + (NSArray<NSDictionary *> *)savedButtonDicts {
@@ -617,10 +629,14 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
 }
 
 - (void)refreshWindowHidden {
-    // [修复-r4] _temporarilyHidden：HUD/探针编辑会话或用户手动临时隐藏期间，窗退出触摸路由。
-    // 连点按钮窗(1084)在 CPS HUD(1079)/FPS HUD(1080)/探针窗(1080)之上，
-    // 不隐藏时落在按钮区域内的 HUD 拖动/探针拖动会被按钮吞掉——这就是“HUD 位置调不了”的根因。
+    // R120：自愈——配置里有按钮、总开关开、当前无任何抑制时，即使窗口/画布丢了也重建，避免“连点器不见了”
+    BOOL wantShow = (!_suppressed && !_temporarilyHidden && !_keyboardCovered && [self masterEnabled] && [self.class savedButtonDicts].count > 0);
+    if (wantShow) {
+        if (!_window || !_canvas || !_canvas.window) [self ensureWindow];
+        if (_buttons.count == 0 && _canvas && _canvas.window) [self rebuildButtonsFromConfig];
+    }
     BOOL hidden = (_suppressed || _temporarilyHidden || _keyboardCovered || _buttons.count == 0);
+    if (!_canvas || !_window) { _canvas.hidden = YES; _window.hidden = YES; return; }
     _canvas.hidden = hidden;
     _window.hidden = hidden; // [修复-AC] 面板打开或无按钮时，整个插件窗退出触摸路由。
 }

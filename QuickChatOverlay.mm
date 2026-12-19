@@ -18,6 +18,34 @@ static UIWindow *qc_keyWindow(void) {
     return nil;
 }
 
+// R120：快捷发言悬浮层必须挂在“游戏主窗”，绝不能挂在菜单/面板/插件窗上（面板关闭隐藏窗会把快捷发言一起带走）。
+static BOOL qc_isPluginWindow(UIWindow *w) {
+    if (!w) return YES;
+    NSString *cn = NSStringFromClass([w class]) ?: @"";
+    NSArray<NSString *> *bad = @[@"Calenor", @"CLN", @"QuickChat", @"FloatingBall", @"MenuPanel", @"LaunchWindow", @"OverlayWindow"];
+    for (NSString *k in bad) if ([cn rangeOfString:k].location != NSNotFound) return YES;
+    UIViewController *vc = w.rootViewController;
+    if (vc) {
+        NSString *vn = NSStringFromClass([vc class]) ?: @"";
+        for (NSString *k in bad) if ([vn rangeOfString:k].location != NSNotFound) return YES;
+    }
+    if (w.windowLevel >= UIWindowLevelAlert) return YES; // 插件面板/HUD 窗一般在 Alert 以上
+    return NO;
+}
+static UIWindow *qc_gameHostWindow(void) {
+    if (![NSThread isMainThread]) return nil;
+    UIWindow *best = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *win in ((UIWindowScene *)s).windows) {
+            if (!win || win.hidden || !win.rootViewController) continue;
+            if (qc_isPluginWindow(win)) continue;
+            if (!best || win.bounds.size.width * win.bounds.size.height > best.bounds.size.width * best.bounds.size.height) best = win;
+        }
+    }
+    return best;
+}
+
 #pragma mark - 全屏穿透容器
 
 @interface QCOverlayPassView : UIView
@@ -70,64 +98,56 @@ static UIWindow *qc_keyWindow(void) {
 }
 
 - (void)attachToWindow:(nullable UIWindow *)hostWindow {
-    // 修复（小队审查黄项）：原 dispatch_once 会被首个 nil 调用消费，
-    // 导致后续 attachOverlayToWindow:宿主window 整体失效。
-    // 现在改为幂等挂载：空请求/同宿主 = no-op；换宿主 = 迁移容器（按钮随容器搬家）。
-    if (self.attached) {
-        if (hostWindow == nil || hostWindow == self.hostWindow) return;
-        [self.container removeFromSuperview];
-        if (self.ownWindow != nil) {
-            self.ownWindow.hidden = YES;
-            self.ownWindow.rootViewController = nil;
-            self.ownWindow = nil;
-        }
-    }
+    UIWindow *target = hostWindow;
+    if (!target) target = qc_gameHostWindow();
+    // 已挂在正确的游戏主窗上则幂等返回
+    if (self.attached && target && target == self.hostWindow && self.container.superview == target) return;
+    if (self.attached && target == nil && self.ownWindow && self.container.superview == self.ownWindow) return;
 
-    // R90：优先挂到当前游戏 key window（容器空白处 hitTest 返回 nil，触摸继续落到游戏视图），
-    // 不再默认自建全屏 UIWindow，彻底避免抢 key window / 压住游戏触控。
-    if (hostWindow == nil) {
-        UIWindow *key = qc_keyWindow();
-        if (key && key.rootViewController && key.rootViewController.view != self.container) hostWindow = key;
+    // 迁移：从旧宿主/旧窗摘除，再挂到新目标（避免旧宿主是面板窗，关闭面板时一起隐藏）
+    [self.container removeFromSuperview];
+    if (self.ownWindow != nil) {
+        self.ownWindow.hidden = YES;
+        self.ownWindow.rootViewController = nil;
+        self.ownWindow = nil;
     }
-    if (hostWindow != nil) {
-            self.hostWindow = hostWindow;
-            self.container.frame = hostWindow.bounds;
-            [hostWindow addSubview:self.container];
-        [hostWindow bringSubviewToFront:self.container];
+    self.hostWindow = nil;
+
+    if (target != nil) {
+        self.hostWindow = target;
+        self.container.frame = target.bounds;
+        [target addSubview:self.container];
+        [target bringSubviewToFront:self.container];
     } else {
-            UIWindow *w = nil;
-            UIWindowScene *scene = nil;
-            if (@available(iOS 13.0, *)) {
-                for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-                    if ([sc isKindOfClass:[UIWindowScene class]] &&
-                        sc.activationState == UISceneActivationStateForegroundActive) {
-                        scene = (UIWindowScene *)sc;
-                        break;
-                    }
+        UIWindow *w = nil;
+        UIWindowScene *scene = nil;
+        if (@available(iOS 13.0, *)) {
+            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+                if ([sc isKindOfClass:[UIWindowScene class]] &&
+                    sc.activationState == UISceneActivationStateForegroundActive) {
+                    scene = (UIWindowScene *)sc;
+                    break;
                 }
             }
-            if (scene != nil) {
-                w = [[UIWindow alloc] initWithWindowScene:scene];
-                w.frame = scene.coordinateSpace.bounds;
-            } else {
-                w = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-            }
-            // R40：修复全屏吞触摸——旧实现 rootVC.view 是普通透明 UIView，而容器只负责子视图穿透；
-            // 点到空白处时命中 rootVC.view 本身 → 整个全屏窗口吞掉触摸，悬浮球/控制台/启动页全点不到。
-            // 现在把透传容器直接作为 rootVC.view，空白区域 hitTest 返回 nil，事件落到下层窗口。
-            // 层级降到 Alert+45：低于悬浮球(+50)/控制台(+150)，不再压住其它插件窗。
-            w.windowLevel = UIWindowLevelAlert + 45.0;
-            w.backgroundColor = UIColor.clearColor;
-            UIViewController *vc = [[UIViewController alloc] init];
-            vc.view = self.container;
-            w.rootViewController = vc;
-            self.container.frame = w.bounds;
-            self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            w.hidden = NO;   // 不 makeKey：不抢游戏/面板的键盘焦点
-            self.ownWindow = w;
+        }
+        if (scene != nil) {
+            w = [[UIWindow alloc] initWithWindowScene:scene];
+            w.frame = scene.coordinateSpace.bounds;
+        } else {
+            w = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+        }
+        w.windowLevel = UIWindowLevelAlert + 45.0;
+        w.backgroundColor = UIColor.clearColor;
+        UIViewController *vc = [[UIViewController alloc] init];
+        vc.view = self.container;
+        w.rootViewController = vc;
+        self.container.frame = w.bounds;
+        self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        w.hidden = NO;
+        self.ownWindow = w;
     }
     self.attached = YES;
-    NSLog(@"[QuickChat] 悬浮层已挂载：%@", hostWindow ? @"宿主window" : @"自建window");
+    NSLog(@"[QuickChat] 悬浮层已挂载：%@", self.hostWindow ? @"游戏主窗" : @"自建window");
 }
 
 - (void)addSubviewTopmost:(UIView *)view {

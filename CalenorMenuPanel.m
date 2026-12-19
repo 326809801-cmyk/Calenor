@@ -240,6 +240,7 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
             [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
             [[CalenorLyricMode shared] setSuppressedByMenu:NO];
             [[CalenorAutoClicker shared] setSuppressedByMenu:NO];
+            [[CalenorAutoClicker shared] recoverVisibilityIfNeeded];
             [[CalenorVisualFXCenter shared] setMenuSnowRunning:NO];
             return;
         }
@@ -262,6 +263,7 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
             [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
             [[CalenorLyricMode shared] setSuppressedByMenu:NO];
             [[CalenorAutoClicker shared] setSuppressedByMenu:NO];
+            [[CalenorAutoClicker shared] recoverVisibilityIfNeeded];
             [[CalenorVisualFXCenter shared] setMenuSnowRunning:NO];
             UIWindow *host = mainAppWindow();
             if (!host) {
