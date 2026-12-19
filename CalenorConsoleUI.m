@@ -22,6 +22,7 @@
 #import "CalenorUISfx.h"      // r6：UI 音效（开关/按钮/翻页）
 #import "CalenorFontManager.h" // r6：歌词字体选择（音乐 HUD 设置）
 #import "CalenorPerfLog.h"    // r6：性能运行日志开关
+#import "CalenorResourceInjectorView.h" // R108：视觉美化页内嵌资源注入器（同面板/同圆角/玻璃同步）
 #import "MGSettings.h"         // -43 R17：MotionGlass 并入辅助功能页
 #import "MGBlurEngine.h"
 #import "CalenorSelectionOutline.h" // R20：方块选中轮廓（运行时纹理拦截；固定配置键）
@@ -86,6 +87,7 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     NSUInteger _pageCacheVersion;
     __weak CalenorMusicWorkbench *_musicWorkbench; // R10：材质/性能开关变化时只刷新现有音乐页，不重建整棵树
     NSString *_assistFilterText; // U-9：辅助功能页搜索关键字（空=全部显示）
+    CalenorResourceInjectorView *_resInjectorView; // R108：资源注入器子页（挂在 _contentWrap 内，复用外卡尺寸/圆角/玻璃）
 }
 
 + (instancetype)shared {
@@ -118,6 +120,8 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     _contentWrap = nil;
     _chromeWrap = nil;
     _currentPage = nil;
+    [_resInjectorView removeFromSuperview];
+    _resInjectorView = nil;
     [self rebuildChromeAnimated:NO];
 }
 
@@ -135,15 +139,8 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     // 快速开关面板时等于反复构建/销毁整棵页面树 → 主线程 HANG 117ms 的直接来源。
     NSUInteger ver = [CalenorConfig shared].configVersion;
     if (ver == _lastBuiltConfigVersion && _currentPage && _currentPage.superview) return;
-    // R107：面板 show 后配置变化不再整页重建（64ms）；当前页在屏时按最新状态原地刷新控件值。
-    if (_currentPage && _currentPage.superview && _currentIndex != 3) {
-        [self refreshCachedPageControls:_currentPage];
-        objc_setAssociatedObject(_currentPage, &kCalenorPageCfgVersionKey, @(ver), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (_pageCache[@(_currentIndex)] == _currentPage) _pageCacheVersion = ver;
-        _lastBuiltConfigVersion = ver;
-        CalenorPerfAreaRecord(CalenorPerfAreaConsoleSync, "syncRefresh", (CACurrentMediaTime() - __areaT0) * 1000.0);
-        return;
-    }
+    // R108 回退：恢复 R106 行为——配置版本变化直接重建当前页，保证卡片玻璃/文字/布局与最新开关一致；
+    // R107 的“只原地刷新开关值、不重建卡片”会让切背景玻璃后设置块停留在旧材质，已撤掉。
     [self rebuildCurrentPageAnimated:NO];
 
     CalenorPerfAreaRecord(CalenorPerfAreaConsoleSync, "syncFromConfig", (CACurrentMediaTime() - __areaT0) * 1000.0);
@@ -153,6 +150,12 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     CFAbsoluteTime __areaT0 = CACurrentMediaTime();
 #pragma unused(animated)
     if (!_card) return;
+    // R108：chrome 重排会摘掉旧 _contentWrap，先把资源注入器子页收掉并恢复页面可见，避免隐藏态残留。
+    if (_resInjectorView) {
+        [_resInjectorView removeFromSuperview];
+        _resInjectorView = nil;
+    }
+    if (_currentPage) _currentPage.hidden = NO;
     // r7：页面视图在 chrome 重建中存活（先摘下再挂回新容器），只重建导航壳。
     // 旧实现把 _currentPage 置空 → 每次 applyCardFrame/relayout 都整页重建。
     UIView *keptPage = _currentPage;
@@ -309,6 +312,8 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
 #pragma mark - 页面切换（同一容器，淡入+轻位移；销毁重建保证与配置一致）
 
 - (void)switchToPage:(NSInteger)idx {
+    // R108：切页先关闭资源注入器子页并恢复原页面显示。
+    [self closeResourceInjectorPage];
     // -42 R13 P0-2：离开音乐页/切页先清 HUD 设置残层（白斑根因之一），取证 cleared_on_exit
     if (s_hudOverlay) { s_ovClearedOnExit = YES; [self closeMusicHudSettings]; }
     // R20 P0 第六轮：切页兜底回收 HUD 编辑会话，防止会话未正常结束时连点按钮被永久隐藏。
@@ -364,10 +369,15 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
 - (void)rebuildCurrentPageAnimated:(BOOL)animated {
     CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     if (!_contentWrap) return;
+    [self closeResourceInjectorPage];
     NSUInteger curCfgVer = [CalenorConfig shared].configVersion;
     _lastBuiltConfigVersion = curCfgVer; // r7：记录本次构建对应的配置版本
-    // R107：不再因 configVersion 变化清空所有页缓存（任何开关/滑杆都会 bump 版本，导致每次切页重建成 64ms）。
-    // 缓存页保留，复用时按最新配置原地刷新控件值；只有显式重建当前页时才重新 build。
+    // R108 回退：恢复 R106 的缓存失效口径——配置版本一变就清空页缓存并重建当前页。
+    // 任何开关/滑杆/强调色/玻璃档位写入都会 bump configVersion，旧页的卡片玻璃、文字颜色与启用态必须跟着重建。
+    if (_pageCacheVersion != curCfgVer) {
+        [_pageCache removeAllObjects];
+        _pageCacheVersion = curCfgVer;
+    }
     UIView *old = _currentPage;
     // R25 需求2：切页/返回前先把旧页可能挂在 window 上的全屏音乐面板立刻撤下，
     // 不等锚点 dealloc（原来要等 0.3s 动画 completion）→ 消除「卡一下 + 两层内容穿模」。
@@ -378,6 +388,12 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
     // R91：非音乐页按配置版本缓存复用（音乐页含 Dango 锚点仍重建）；切回旧页不再重建整棵控件树。
     BOOL cacheable = (_currentIndex != 3);
     UIView *next = cacheable ? _pageCache[@(_currentIndex)] : nil;
+    // R108 关键修复：缓存命中的若是当前页自己，必须先摘出缓存强制重建；
+    // 否则新页先 addSubview、收尾又被 old removeFromSuperview 移除，整页会消失只剩外卡玻璃（R107 发白根因）。
+    if (next && next == old) {
+        [_pageCache removeObjectForKey:@(_currentIndex)];
+        next = nil;
+    }
     if (next) {
         CalenorPanelPerfScopeEnter(CalenorPanelPerfTagPageCacheHit);
         [next removeFromSuperview];
@@ -2169,8 +2185,38 @@ static BOOL s_hudEditActive = NO;
         [g4 addSubview:dot];
     }
 
+    // R108：资源注入器入口（夹在视觉美化最下面；子页复用同一外卡尺寸/圆角/玻璃，不带独立窗口与自定义面板背景）。
+    [self sectionTitle:@"资源注入" in:sv y:&y width:w];
+    UIView *g5 = [self cardIn:sv y:&y width:w height:60];
+    [self buttonRowIn:g5 y:8 title:@"打开资源注入器" destructive:NO secondary:NO action:@selector(openResourceInjectorTapped)];
+
     sv.contentSize = CGSizeMake(w, y + 20);
     return sv;
+}
+
+#pragma mark - R108 资源注入器子页（挂在 _contentWrap 内，尺寸/圆角/玻璃跟随面板）
+
+- (void)openResourceInjectorTapped {
+    if (!_contentWrap || _resInjectorView) return;
+    if (_currentPage) _currentPage.hidden = YES;
+    CalenorResourceInjectorView *v = [[CalenorResourceInjectorView alloc] initWithFrame:_contentWrap.bounds];
+    v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    __weak typeof(self) wself = self;
+    v.onClose = ^{
+        __strong typeof(wself) s = wself;
+        if (s) [s closeResourceInjectorPage];
+    };
+    [_contentWrap addSubview:v];
+    _resInjectorView = v;
+    [v reloadAll];
+}
+
+- (void)closeResourceInjectorPage {
+    if (_resInjectorView) {
+        [_resInjectorView removeFromSuperview];
+        _resInjectorView = nil;
+    }
+    if (_currentPage) _currentPage.hidden = NO;
 }
 
 // v1.8.0 唯一玻璃开关：与首页快捷开关同一逻辑，面板+灵动岛同步

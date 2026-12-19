@@ -17,13 +17,19 @@ jobs:
 
       - name: Assemble launch video from chunks
         run: |
-          cat CalenorLaunch.bundle/calenor_launch.part* > CalenorLaunch.bundle/calenor_launch.mov
+          if ls CalenorLaunch.bundle/calenor_launch.part* >/dev/null 2>&1; then
+            cat CalenorLaunch.bundle/calenor_launch.part* > CalenorLaunch.bundle/calenor_launch.mov
+          fi
+          test -s CalenorLaunch.bundle/calenor_launch.mov
           ls -lh CalenorLaunch.bundle/calenor_launch.mov
 
       - name: Install build dependencies
         run: |
-          brew update --quiet || true
-          brew install ldid dpkg --quiet || brew install ldid dpkg
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/ldid" https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          chmod +x "$RUNNER_TEMP/bin/ldid"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          command -v dpkg-deb >/dev/null 2>&1 || brew install dpkg
 
       - name: Setup Theos
         run: |
