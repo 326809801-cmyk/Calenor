@@ -53,8 +53,8 @@ static BOOL RIIsArchivePath(NSString *path) {
 
 static BOOL RIPathInside(NSString *path, NSString *root) {
     if (!path.length || !root.length) return NO;
-    NSString *stdRoot = root.standardizingPath;
-    NSString *stdPath = path.standardizingPath;
+    NSString *stdRoot = [root stringByStandardizingPath];
+    NSString *stdPath = [path stringByStandardizingPath];
     if ([stdPath isEqualToString:stdRoot]) return YES;
     NSString *prefix = [stdRoot hasSuffix:@"/"] ? stdRoot : [stdRoot stringByAppendingString:@"/"];
     return [stdPath hasPrefix:prefix];
