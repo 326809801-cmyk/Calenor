@@ -1175,6 +1175,38 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     return RIMakeResult(failed == 0, restored + removed, failed, msg, nil);
 }
 
+- (NSDictionary<NSString *, id> *)restoreOriginalVanillaResources {
+    NSString *target = [self detectedResourcePackDir];
+    if (!target.length) return RIMakeResult(NO, 0, 0, @"未找到游戏材质包目录，无法恢复原版", nil);
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *bundle = [NSBundle mainBundle].bundlePath;
+    NSArray<NSString *> *roots = @[
+        [bundle stringByAppendingPathComponent:@"data/resource_packs/vanilla"],
+        [bundle stringByAppendingPathComponent:@"data/resource_packs/oreui"]
+    ];
+    NSMutableArray<NSString *> *validRoots = [NSMutableArray array];
+    for (NSString *r in roots) if (RIIsDirectory(r)) [validRoots addObject:r];
+    if (validRoots.count == 0) return RIMakeResult(NO, 0, 0, @"安装包内未找到内置原版资源目录", nil);
+    NSString *backupDir = [self riNewBackupDir];
+    NSString *filesDir = [backupDir stringByAppendingPathComponent:@"files"];
+    NSMutableArray<NSString *> *added = [NSMutableArray array];
+    NSMutableArray<NSString *> *replaced = [NSMutableArray array];
+    NSInteger success = 0, fail = 0;
+    for (NSString *root in validRoots) {
+        RIMergeDirectory(root, target, filesDir, @"", YES, added, replaced, &success, &fail, NULL, NULL);
+    }
+    if (success == 0) {
+        [fm removeItemAtPath:backupDir error:nil];
+        return RIMakeResult(NO, 0, fail, @"原版恢复失败：没有写入任何文件", nil);
+    }
+    if (fail == 0) {
+        [fm removeItemAtPath:backupDir error:nil]; // 已恢复原版，无需保留中间备份（避免误入备份栈）
+    }
+    NSString *msg = [NSString stringWithFormat:@"原版资源恢复完成：覆盖回原版 %ld 个文件，失败 %ld 个；请完全退出游戏重开", (long)success, (long)fail];
+    NSLog(@"[Calenor][ResInject] %@ → %@", msg, target.lastPathComponent);
+    return RIMakeResult(fail == 0, success, fail, msg, fail == 0 ? nil : backupDir);
+}
+
 #pragma mark 资源包注入
 
 - (NSDictionary<NSString *, id> *)injectResourceQueue {

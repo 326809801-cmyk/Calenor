@@ -476,7 +476,7 @@ static BOOL RIDirExists(NSString *path) {
     }
     *yPtr += listH + 12.0;
 
-    // 一键注入（全部资源包自动整合）+ 撤销 / 全部还原 / 清理缓存
+    // 一键注入（全部资源包自动整合）+ 撤销 / 全部还原 / 原版恢复 / 清理缓存
     UIView *actions = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:150];
     __weak typeof(self) wself = self;
     UIButton *inject = [self riButton:@"开始注入" style:RIBtnStylePrimary frame:CGRectMake(14, 10, cw - 28, 42) handler:^{
@@ -502,7 +502,16 @@ static BOOL RIDirExists(NSString *path) {
             [s2 runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] restoreAllInjections]; }];
         }];
     }];
-    UIButton *clean = [self riButton:@"清理游戏缓存" style:RIBtnStyleSecondary frame:CGRectMake(14, 102, cw - 28, 34) handler:^{
+    UIButton *vanillaRestore = [self riButton:@"恢复原版资源" style:RIBtnStyleDanger frame:CGRectMake(14, 102, bw, 34) handler:^{
+        __strong typeof(wself) s = wself;
+        if (!s) return;
+        [s confirmTitle:@"恢复原版资源" message:@"会用游戏内置原版 UI/贴图覆盖当前基础材质包（清掉注入修改），不删游戏数据/键位，确定？" actionTitle:@"恢复原版" handler:^{
+            __strong typeof(wself) s2 = wself;
+            if (!s2) return;
+            [s2 runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] restoreOriginalVanillaResources]; }];
+        }];
+    }];
+    UIButton *clean = [self riButton:@"清理游戏缓存" style:RIBtnStyleSecondary frame:CGRectMake(14 + bw + gap, 102, bw, 34) handler:^{
         __strong typeof(wself) s = wself;
         if (!s) return;
         [s confirmTitle:@"清理游戏缓存" message:@"会把匹配到的缓存文件移到备份目录（可用“全部还原”恢复），确定继续？" actionTitle:@"清理" handler:^{
@@ -513,6 +522,7 @@ static BOOL RIDirExists(NSString *path) {
     }];
     [actions addSubview:undo];
     [actions addSubview:restoreAll];
+    [actions addSubview:vanillaRestore];
     [actions addSubview:clean];
     *yPtr += 150.0 + 12.0;
 }

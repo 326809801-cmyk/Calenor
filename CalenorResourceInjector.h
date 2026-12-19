@@ -47,6 +47,8 @@ FOUNDATION_EXPORT NSString * const CalenorResourceInjectorQueueDidChangeNotifica
 - (void)clearResourceQueue;
 /// R118：一键还原所有历史注入/缓存清理备份（含旧版本遗留备份），恢复原版文件；返回 {ok,success,fail,message}
 - (NSDictionary<NSString *, id> *)restoreAllInjections;
+/// R119：用安装包内置原版资源（data/resource_packs/vanilla + oreui）覆盖回基础材质包，不依赖备份文件
+- (NSDictionary<NSString *, id> *)restoreOriginalVanillaResources;
 /// R117：自动把 MCPacks 里所有资源包纳入优先队列；首次按自动评分从低到高排序（数组末位最高优先级）。
 - (void)syncResourceQueueWithScannedPacks;
 /// R117：手动调整优先级（队列数组 0=最低，末位=最高）。
