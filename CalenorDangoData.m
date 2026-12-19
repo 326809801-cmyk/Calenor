@@ -91,23 +91,34 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
     return t;
 }
 
+static NSString *DgHttpsURL(NSString *u) {
+    if (![u isKindOfClass:[NSString class]] || u.length == 0) return @"";
+    if ([u hasPrefix:@"http://"]) return [@"https://" stringByAppendingString:[u substringFromIndex:7]];
+    return u;
+}
+
 + (instancetype)fromSongDict:(NSDictionary *)d {
     if (![d isKindOfClass:[NSDictionary class]]) return nil;
     DgTrack *t = [DgTrack new];
     t.tid = [d[@"id"] longLongValue];
-    t.name = [d[@"name"] isKindOfClass:[NSString class]] ? d[@"name"] : @"";
+    // R113：/song/detail 旧结构用 artists/album/duration，v3/playlist 用 ar/al/dt；两套都吃，
+    // 修复“封面空白、歌手空白、时长 0:00”的根因（不是列表布局问题）。
+    NSString *nm = [d[@"name"] isKindOfClass:[NSString class]] ? d[@"name"] : ([d[@"title"] isKindOfClass:[NSString class]] ? d[@"title"] : @"");
+    t.name = nm;
     NSMutableArray *artists = [NSMutableArray array];
-    for (NSDictionary *ar in ([d[@"ar"] isKindOfClass:[NSArray class]] ? d[@"ar"] : @[])) {
+    id arRaw = [d[@"ar"] isKindOfClass:[NSArray class]] ? d[@"ar"] : ([d[@"artists"] isKindOfClass:[NSArray class]] ? d[@"artists"] : @[]);
+    for (id ar in arRaw) {
         if ([ar isKindOfClass:[NSDictionary class]] && [ar[@"name"] isKindOfClass:[NSString class]]) [artists addObject:ar[@"name"]];
+        else if ([ar isKindOfClass:[NSString class]]) [artists addObject:ar];
     }
     t.artists = artists;
-    t.durationMs = [d[@"dt"] longLongValue];
-    NSDictionary *al = [d[@"al"] isKindOfClass:[NSDictionary class]] ? d[@"al"] : @{};
-    // B8：封面 URL 兜底链 al.picUrl → 顶层 coverImgUrl → 顶层 picUrl；旧最近播放条目只存 al.name 时不至于空 URL。
+    id dtRaw = d[@"dt"] ?: d[@"duration"];
+    t.durationMs = [dtRaw respondsToSelector:@selector(longLongValue)] ? [dtRaw longLongValue] : 0;
+    NSDictionary *al = [d[@"al"] isKindOfClass:[NSDictionary class]] ? d[@"al"] : ([d[@"album"] isKindOfClass:[NSDictionary class]] ? d[@"album"] : @{});
     NSString *coverUrl = [al[@"picUrl"] isKindOfClass:[NSString class]] ? al[@"picUrl"] : @"";
     if (coverUrl.length == 0) coverUrl = [d[@"coverImgUrl"] isKindOfClass:[NSString class]] ? d[@"coverImgUrl"] : @"";
     if (coverUrl.length == 0) coverUrl = [d[@"picUrl"] isKindOfClass:[NSString class]] ? d[@"picUrl"] : @"";
-    t.coverUrl = coverUrl;
+    t.coverUrl = DgHttpsURL(coverUrl);
     t.raw = d;
     return t;
 }
@@ -123,7 +134,7 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
     p.trackCount = [d[@"trackCount"] integerValue];
     NSString *cover = [d[@"coverImgUrl"] isKindOfClass:[NSString class]] ? d[@"coverImgUrl"] :
                       ([d[@"picUrl"] isKindOfClass:[NSString class]] ? d[@"picUrl"] : @"");
-    p.coverUrl = cover;
+    p.coverUrl = DgHttpsURL(cover);
     NSDictionary *creator = [d[@"creator"] isKindOfClass:[NSDictionary class]] ? d[@"creator"] : @{};
     long long uid = [creator[@"userId"] longLongValue];
     p.owned = (uid > 0 && uid == [CalenorMusicAuth shared].accountId);

@@ -679,13 +679,13 @@ static NSDictionary *DgSearchPlaylistSource(NSDictionary *d) {
     DgPlaylist *p = state.opened;
     if (state.page == DgPagePLAYLIST && p != nil) {
         CGFloat ptA11 = 1.0f / _ui.scale; // 【A11/D-SCALE】pt 锚定换算；【-34 委托定值】头部封面 88→72pt
-        CGRect cv = DgB(x, y, 92.0f * ptA11, 92.0f * ptA11); // R110：头部歌单封面 76→92pt（用户要求调大）
+        CGRect cv = DgB(x, y, 96.0f * ptA11, 96.0f * ptA11); // R113：头部歌单封面 92→96pt 微调再大一点
         // 【-36 R3】封面 nil 按 stateForKey 三态占位；key 与 playlistRounded 内部构造一致（Data.m:752）
         UIImage *cvTex = [DgCovers.shared playlistRounded:p factor:0.1f];
         if (cvTex) [_ui drawCover:cv tex:cvTex radius:22.0f * ptA11];
         else DgDrawCoverPlaceholder(_ui, cv, 22.0f * ptA11, [DgCovers.shared stateForKey:[DgCovers playlistKey:p factor:0.1f]]);
         x = CGRectGetMaxX(cv) + 18.0f;
-        headerH = 132.0f;
+        headerH = 136.0f;
     }
 
     // 标题（TracksPage.kt:296-300）

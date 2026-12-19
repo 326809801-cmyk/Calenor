@@ -58,6 +58,35 @@ static NSArray *CalenorNemDictArray(id v) {
     return out;
 }
 
+
+// R113：/song/detail 旧格式（artists/album/duration）→ 统一成 ar/al/dt，并补齐封面 URL / https。
+static NSDictionary *CalenorNormalizeSongForClient(NSDictionary *d) {
+    if (![d isKindOfClass:[NSDictionary class]]) return d;
+    NSMutableDictionary *m = [d mutableCopy];
+    if (![m[@"ar"] isKindOfClass:[NSArray class]] && [m[@"artists"] isKindOfClass:[NSArray class]]) m[@"ar"] = m[@"artists"];
+    NSDictionary *al = [m[@"al"] isKindOfClass:[NSDictionary class]] ? m[@"al"] : ([m[@"album"] isKindOfClass:[NSDictionary class]] ? m[@"album"] : nil);
+    if ([al isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *alm = [al mutableCopy];
+        NSString *pic = [alm[@"picUrl"] isKindOfClass:[NSString class]] ? alm[@"picUrl"] : @"";
+        if (pic.length == 0) {
+            if ([m[@"picUrl"] isKindOfClass:[NSString class]]) pic = m[@"picUrl"];
+            else if ([m[@"coverImgUrl"] isKindOfClass:[NSString class]]) pic = m[@"coverImgUrl"];
+        }
+        if ([pic hasPrefix:@"http://"]) pic = [@"https://" stringByAppendingString:[pic substringFromIndex:7]];
+        if (pic.length) alm[@"picUrl"] = pic;
+        m[@"al"] = alm;
+    }
+    if (!m[@"dt"] && m[@"duration"]) m[@"dt"] = m[@"duration"];
+    if (!m[@"name"] && m[@"title"]) m[@"name"] = m[@"title"];
+    return m;
+}
+static NSArray *CalenorNormalizeSongArray(NSArray *arr) {
+    if (![arr isKindOfClass:[NSArray class]]) return arr;
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:arr.count];
+    for (id x in arr) [out addObject:CalenorNormalizeSongForClient([x isKindOfClass:[NSDictionary class]] ? x : @{})];
+    return out;
+}
+
 @implementation CalenorNemApi
 
 static _Atomic int64_t gPlaylistAllDownUntilMs = 0;
@@ -619,13 +648,13 @@ static NSString *sRoamProbePath = nil;
          completion:^(id result, NSError *error) {
         __strong typeof(wself) self = wself; if (!self) return;
         NSArray *songs = (!error && [result isKindOfClass:[NSDictionary class]]) ? ((NSDictionary *)result)[@"songs"] : nil;
-        if ([songs isKindOfClass:[NSArray class]] && songs.count > 0) { completion(songs, nil); return; }
+        if ([songs isKindOfClass:[NSArray class]] && songs.count > 0) { completion(CalenorNormalizeSongArray(songs), nil); return; }
         NSData *cData = [NSJSONSerialization dataWithJSONObject:cArr options:0 error:NULL];
         NSString *cJSON = cData ? [[NSString alloc] initWithData:cData encoding:NSUTF8StringEncoding] : @"[]";
         [self postWeapi:@"/v3/song/detail" params:@{@"c": cJSON ?: @"[]"} needLogin:NO dedupeBypass:YES
              completion:^(id r2, NSError *e2) {
             NSArray *s2 = (!e2 && [r2 isKindOfClass:[NSDictionary class]]) ? ((NSDictionary *)r2)[@"songs"] : nil;
-            if ([s2 isKindOfClass:[NSArray class]] && s2.count > 0) { completion(s2, nil); return; }
+            if ([s2 isKindOfClass:[NSArray class]] && s2.count > 0) { completion(CalenorNormalizeSongArray(s2), nil); return; }
             completion(nil, e2 ?: error);
         }];
     }];

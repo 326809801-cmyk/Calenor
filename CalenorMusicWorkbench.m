@@ -79,6 +79,14 @@ static BOOL CalenorWbMicroAnimationsAllowed(void) {
     return ![[CalenorConfig shared] perfMode] && !UIAccessibilityIsReduceMotionEnabled();
 }
 
+static NSString *CalenorWbCoverVariant(NSString *url, NSInteger side) {
+    if (![url isKindOfClass:[NSString class]] || url.length == 0) return nil;
+    NSString *u = url;
+    if ([u hasPrefix:@"http://"]) u = [@"https://" stringByAppendingString:[u substringFromIndex:7]];
+    NSString *sep = [u rangeOfString:@"?"].location == NSNotFound ? @"?" : @"&";
+    return [u stringByAppendingFormat:@"%@param=%ldy%ld", sep, (long)side, (long)side];
+}
+
 #pragma mark - 异步封面加载（NSCache 去重 + URL 比对防复用错乱）
 
 static UIImage *CalenorWbDecodeThumbnail(NSData *data, CGFloat pointSize) {
@@ -137,6 +145,7 @@ static void CalenorWbCoverApplyState(UIImageView *iv, NSString *state) {
 }
 
 static void CalenorWbLoadImage(UIImageView *iv, NSString *url) {
+    if ([url isKindOfClass:[NSString class]] && [url hasPrefix:@"http://"]) url = [@"https://" stringByAppendingString:[url substringFromIndex:7]];
     static NSCache *cache = nil;
     static dispatch_queue_t decodeQueue = NULL;
     static NSURLSession *session = nil;
@@ -457,7 +466,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     if (!fpLabel) {
         fpLabel = [[UILabel alloc] init];
         fpLabel.tag = 0xD006;
-        fpLabel.text = @"R112·REVIEW";
+        fpLabel.text = @"R113·REVIEW";
         fpLabel.font = [UIFont systemFontOfSize:8.0 weight:UIFontWeightRegular];
         fpLabel.textColor = [CalenorTheme.secondaryLabelColor colorWithAlphaComponent:0.5];
         fpLabel.textAlignment = NSTextAlignmentCenter;
@@ -833,7 +842,7 @@ static NSString *const kCalenorWbNavTag = @"nav";
         thumb.image = [UIImage systemImageNamed:@"music.note"];
         thumb.tintColor = CalenorTheme.tertiaryLabelColor;
         NSString *pic = [pl[@"picUrl"] isKindOfClass:[NSString class]] ? pl[@"picUrl"] : nil;
-        if (pic.length) CalenorWbLoadImage(thumb, [pic stringByAppendingString:@"?param=32y32"]);
+        if (pic.length) CalenorWbLoadImage(thumb, CalenorWbCoverVariant(pic, 32));
         [row addSubview:thumb];
         objc_setAssociatedObject(row, "wb_sidebar_playlist", pl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [row addTarget:self action:@selector(sidebarPlaylistTapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -2924,7 +2933,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
     cov.backgroundColor = [UIColor colorWithWhite:1 alpha:0.35];
     cov.tintColor = CalenorTheme.tertiaryLabelColor;
     NSString *pic = [pl[@"coverImgUrl"] isKindOfClass:[NSString class]] ? pl[@"coverImgUrl"] : nil;
-    CalenorWbLoadImage(cov, pic.length ? [pic stringByAppendingString:@"?param=300y300"] : nil);
+    CalenorWbLoadImage(cov, pic.length ? CalenorWbCoverVariant(pic, 300) : nil);
     [_content addSubview:cov];
 
     CGFloat ix = coverX + coverSize + (narrowDetail ? 12.0 : 18.0);
@@ -3110,7 +3119,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
         cover.tintColor = CalenorTheme.tertiaryLabelColor;
         id al = track[@"al"] ?: track[@"album"];
         NSString *pic = ([al isKindOfClass:[NSDictionary class]] && [al[@"picUrl"] isKindOfClass:[NSString class]]) ? al[@"picUrl"] : nil;
-        if (pic.length) CalenorWbLoadImage(cover, [pic stringByAppendingString:@"?param=300y300"]);
+        if (pic.length) CalenorWbLoadImage(cover, CalenorWbCoverVariant(pic, 300));
         else cover.image = [UIImage systemImageNamed:@"music.note"];
         [cell addSubview:cover];
         UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(2, cw + 5, cw - 4, 30)];
@@ -3177,7 +3186,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
     cov.backgroundColor = [UIColor colorWithWhite:1 alpha:0.35];
     cov.tintColor = CalenorTheme.tertiaryLabelColor;
     NSString *pic = [pl[@"coverImgUrl"] isKindOfClass:[NSString class]] ? pl[@"coverImgUrl"] : nil;
-    CalenorWbLoadImage(cov, pic.length ? [pic stringByAppendingString:@"?param=300y300"] : nil);
+    CalenorWbLoadImage(cov, pic.length ? CalenorWbCoverVariant(pic, 300) : nil);
     [_content addSubview:cov];
 
     CGFloat ix = 20 + covS + 14.0;
@@ -3648,10 +3657,11 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     c.accessoryView = dur;
     // 封面缩略
     NSString *pic = ([al isKindOfClass:[NSDictionary class]] && [al[@"picUrl"] isKindOfClass:[NSString class]]) ? al[@"picUrl"] : nil;
+    if (pic.length == 0) pic = [t[@"picUrl"] isKindOfClass:[NSString class]] ? t[@"picUrl"] : ([t[@"coverImgUrl"] isKindOfClass:[NSString class]] ? t[@"coverImgUrl"] : nil);
     thumb.image = [UIImage systemImageNamed:@"music.note"];
     thumb.tintColor = CalenorTheme.tertiaryLabelColor;
     if (pic.length) {
-        CalenorWbLoadImage(thumb, [pic stringByAppendingString:@"?param=80y80"]);
+        CalenorWbLoadImage(thumb, CalenorWbCoverVariant(pic, 80));
     }
     return c;
 }
