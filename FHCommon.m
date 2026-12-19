@@ -12,8 +12,8 @@ static NSString *const kKeyRadiusV2    = @"fh_p3_radius_v2";
 static NSString *const kKeyF0BoxW     = @"fh_f0_box_w";
 static NSString *const kKeyF0BoxH     = @"fh_f0_box_h";
 // 双开关：碰撞箱增强默认开；追踪吸附默认关。
-static NSString *const kKeyF0BoxOn     = @"fh_f0_box_enabled";
-static NSString *const kKeyHomingOn    = @"fh_homing_enabled";
+static NSString *const kKeyF0BoxOn     = @"fh_f0_box_enabled_v2"; // R111：新键避免旧存档关闭值导致碰撞箱无声关闭
+static NSString *const kKeyHomingOn    = @"fh_homing_enabled_v2"; // R111：新键默认开，修复旧存档关闭导致吸附无效
 
 static _Atomic bool  gEnabled = true;
 // R32：范围只存一份后端半径 gRadius。旧版 gRange / gP3Radius 双份并存，

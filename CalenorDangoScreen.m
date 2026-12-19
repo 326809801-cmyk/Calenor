@@ -1781,7 +1781,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     // R73：切换榜单/网格时 UILabel 池一次性膨胀会集中分配 layer backing（日志 gridCell 291ms malloc + 267ms
     // CGBitmapFillBytes 急停）。现在每帧最多新建 8 个，分帧补齐；文字逐帧出现，不再单帧冻结数百毫秒。
     NSUInteger newThisFrame = 0;
-    while (pool.count < need && newThisFrame < 24) { // R96：首屏最多 24 个/帧，减少文字逐帧冒出与反复 layout
+    while (pool.count < need && newThisFrame < 16) { // R111：首屏每帧最多新建 16 个，进一步压低单帧 label backing 峰值
         UILabel *lb = [[UILabel alloc] initWithFrame:CGRectZero];
         lb.backgroundColor = [UIColor clearColor];
         lb.userInteractionEnabled = NO;
@@ -1806,6 +1806,11 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     }
     NSInteger nonempty = 0, visible = 0;
     CGRect hostBounds = self.bounds;
+    // R111：文本内容变化时一次 sizeToFit 很贵（CoreGraphics）；把内容更新也分帧（每帧最多 12 个），
+    // 避免切排行榜/歌单时一帧内几十上百个 UILabel 同时排版造成 190–232ms 死停。
+    NSUInteger updatedThisFrame = 0;
+    BOOL deferredText = NO;
+    const NSUInteger kTextUpdateBudget = 12;
     for (NSUInteger i = 0; i < pool.count; i++) {
         UILabel *lb = pool[i];
         if (i >= need) { lb.hidden = YES; continue; }
@@ -1827,6 +1832,12 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         BOOL contentChanged = (prevH != h);
         CGFloat alphaTarget = MAX(0.0, MIN(1.0, sp.opacity));
         if (contentChanged) {
+            if (updatedThisFrame >= kTextUpdateBudget) {
+                lb.hidden = YES; // 本帧先隐藏旧文字，下一帧继续排版（避免显示上一页残留文字）
+                deferredText = YES;
+                continue;
+            }
+            updatedThisFrame++;
             lb.text = sp.text;
             lb.textColor = DgUIColor(sp.color);
             lb.alpha = alphaTarget;
@@ -1876,6 +1887,15 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
             BOOL inBounds = CGRectIntersectsRect(lb.frame, hostBounds);
             if (inWindow && alphaOk && inBounds) visible++;
         }
+    }
+    if (deferredText) {
+        __weak typeof(self) ws = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(ws) s2 = ws;
+            if (!s2) return;
+            s2.lastSigC = 0;
+            if (s2.link.paused && !s2.hidden && !s2.panelSuspended) s2.link.paused = NO;
+        });
     }
     if (bar) { self.labelNonemptyCountB = nonempty; self.labelVisibleCountB = visible; }
     else { self.labelNonemptyCount = nonempty; self.labelVisibleCount = visible; }
