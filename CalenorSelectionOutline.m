@@ -540,14 +540,12 @@ static const int kOutlineEdges[12][2] = {
     {0, 2}, {1, 3}, {4, 6}, {5, 7}, // Y 向
     {0, 4}, {1, 5}, {2, 6}, {3, 7}, // Z 向
 };
-// R110：2D 只画 HitResult.face 对应选中面的 4 条边（0=下 1=上 2=北 3=南 4=西 5=东）
-static const int kOutlineFaceEdges[6][4][2] = {
-    {{0,1},{1,5},{5,4},{4,0}}, // down
-    {{2,3},{3,7},{7,6},{6,2}}, // up
-    {{0,1},{1,3},{3,2},{2,0}}, // north
-    {{4,5},{5,7},{7,6},{6,4}}, // south
-    {{0,2},{2,6},{6,4},{4,0}}, // west
-    {{1,3},{3,7},{7,5},{5,1}}, // east
+// R112：原版方块选中轮廓 = 立方体线框但只画可见棱（背面/底部被方块挡住的 3 条棱不显示，非透方块）。
+// 每条棱相邻的两个面（面编号 0=下 1=上 2=北 3=南 4=西 5=东）；任一面朝相机则该棱可见。
+static const int kOutlineEdgeFaces[12][2] = {
+    {0, 2}, {1, 2}, {0, 3}, {1, 3}, // X 向 4 棱
+    {0, 4}, {0, 5}, {1, 4}, {1, 5}, // Y 向 4 棱
+    {2, 4}, {2, 5}, {3, 4}, {3, 5}, // Z 向 4 棱
 };
 
 // 帧级投影上下文：旋转基/转置/投影矩阵/眼位/视口每帧只算一次，避免 8 角重复重建矩阵。
@@ -889,16 +887,26 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                             CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
                         }
                     } else {
-                        // R110：2D 改为只画 HitResult.face 选中面的 4 条边（不再画 8 角点凸包，侧看不显 3D/不叠粗）。
-                        int face = sHitFace;
-                        if (face < 0 || face > 5) {
-                            // face 非法时退化：只画朝向相机最近的一个面也可，这里回退矩形面（east）
-                            face = 5;
+                        // R112：正确 2D：像原版一样画“可见棱”立方体轮廓——通常是外圈 6 条 + 内圈 3 条（共 9 条），
+                        // 背向相机的 3 条隐藏棱不画（不是透方块、也不只是一个平面）。
+                        simd_float3 eye = ctx.eye;
+                        BOOL inside = eye.x > min.x && eye.x < max.x && eye.y > min.y && eye.y < max.y && eye.z > min.z && eye.z < max.z;
+                        BOOL faceVisible[6];
+                        if (inside) {
+                            faceVisible[0] = faceVisible[1] = faceVisible[2] = faceVisible[3] = faceVisible[4] = faceVisible[5] = YES;
+                        } else {
+                            faceVisible[0] = eye.y < min.y; // down  (-Y)
+                            faceVisible[1] = eye.y > max.y; // up    (+Y)
+                            faceVisible[2] = eye.z < min.z; // north (-Z)
+                            faceVisible[3] = eye.z > max.z; // south (+Z)
+                            faceVisible[4] = eye.x < min.x; // west  (-X)
+                            faceVisible[5] = eye.x > max.x; // east  (+X)
                         }
-                        for (int e = 0; e < 4; e++) {
-                            int a = kOutlineFaceEdges[face][e][0], b = kOutlineFaceEdges[face][e][1];
-                            CGPathMoveToPoint(path, NULL, pts[a].x, pts[a].y);
-                            CGPathAddLineToPoint(path, NULL, pts[b].x, pts[b].y);
+                        for (int e = 0; e < 12; e++) {
+                            int fa = kOutlineEdgeFaces[e][0], fb = kOutlineEdgeFaces[e][1];
+                            if (!faceVisible[fa] && !faceVisible[fb]) continue; // 隐藏棱不画
+                            CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
+                            CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
                         }
                     }
                     // 同上：不 release 旧 path（layer 自己管理引用），只释放我们 create 出来的 +1。
