@@ -24,6 +24,7 @@ static NSString * const kRILastBackupPluginKey = @"CalenorResInjectLastBackup.pl
 static NSString * const kRIResBackupStackKey    = @"CalenorResInjectBackupStack.resource";
 static NSString * const kRIPluginBackupStackKey = @"CalenorResInjectBackupStack.plugin";
 static NSString * const kRICacheBackupStackKey  = @"CalenorResInjectBackupStack.cache";
+static NSString * const kRIAddedRegistryKey     = @"CalenorResInjectAddedRegistry"; // R121：记录所有注入新增文件，供恢复原版时精准清理
 
 static NSString * const kRIDocsMCPacks     = @"MCPacks";
 static NSString * const kRIDocsMCPPlugins  = @"MCP_plugins";
@@ -1167,7 +1168,7 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     for (NSString *k in @[kRIResBackupStackKey, kRIPluginBackupStackKey, kRICacheBackupStackKey]) {
         [ud removeObjectForKey:k];
     }
-    for (NSString *k in @[kRILastBackupResKey, kRILastBackupPluginKey]) [ud removeObjectForKey:k];
+    for (NSString *k in @[kRILastBackupResKey, kRILastBackupPluginKey, kRIAddedRegistryKey]) [ud removeObjectForKey:k];
     [ud synchronize];
     NSString *msg = [NSString stringWithFormat:@"全部还原完成：恢复/移除 %ld 项，清理 %ld 个备份目录，失败 %ld 项", (long)restored, (long)removed, (long)failed];
     if (failNotes.count) msg = [msg stringByAppendingFormat:@"（未完成：%@）", [failNotes componentsJoinedByString:@", "]];
@@ -1175,9 +1176,90 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     return RIMakeResult(failed == 0, restored + removed, failed, msg, nil);
 }
 
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)riAddedRegistry {
+    id v = [[NSUserDefaults standardUserDefaults] arrayForKey:kRIAddedRegistryKey];
+    if (![v isKindOfClass:[NSArray class]]) return @[];
+    NSMutableArray *out = [NSMutableArray array];
+    for (id x in (NSArray *)v) if ([x isKindOfClass:[NSDictionary class]]) [out addObject:x];
+    return out;
+}
+
+- (void)riRegisterAddedFiles:(NSArray<NSString *> *)added forTarget:(NSString *)target {
+    if (!target.length || added.count == 0) return;
+    NSMutableArray *reg = [[self riAddedRegistry] mutableCopy];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *d in reg) [seen addObject:[NSString stringWithFormat:@"%@|%@", d[@"target"] ?: @"", d[@"rel"] ?: @""]];
+    BOOL changed = NO;
+    for (NSString *rel in added) {
+        if (![rel isKindOfClass:[NSString class]] || !rel.length) continue;
+        NSString *key = [NSString stringWithFormat:@"%@|%@", target, rel];
+        if ([seen containsObject:key]) continue;
+        [seen addObject:key];
+        [reg addObject:@{@"target": target, @"rel": rel}];
+        changed = YES;
+    }
+    if (changed) {
+        [[NSUserDefaults standardUserDefaults] setObject:reg forKey:kRIAddedRegistryKey];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
+}
+
+// 收集所有可确认的“注入新增文件”路径（来源：新增登记 + 所有备份 meta.added），用于恢复原版时清掉残留孤立文件
+- (NSMutableSet<NSString *> *)riCollectKnownAddedAbsolutePathsForTargets:(NSSet<NSString *> *)targets {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSDictionary *d in [self riAddedRegistry]) {
+        NSString *t = d[@"target"], *rel = d[@"rel"];
+        if (!t.length || !rel.length) continue;
+        if (targets && ![targets containsObject:t]) continue;
+        NSString *p = [t stringByAppendingPathComponent:rel];
+        if (RIPathInside(p, t)) [paths addObject:p];
+    }
+    NSString *root = [self backupRoot];
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:root error:nil] ?: @[];
+    for (NSString *name in names) {
+        NSString *dir = [root stringByAppendingPathComponent:name];
+        if (!RIIsDirectory(dir)) continue;
+        NSData *md = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"meta.json"]];
+        id obj = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *meta = (NSDictionary *)obj;
+        if (![meta[@"kind"] isEqualToString:@"resource"]) continue;
+        NSString *t = [meta[@"target"] isKindOfClass:[NSString class]] ? meta[@"target"] : @"";
+        if (!t.length) continue;
+        if (targets && ![targets containsObject:t]) continue;
+        NSArray *added = [meta[@"added"] isKindOfClass:[NSArray class]] ? meta[@"added"] : @[];
+        for (id v in added) {
+            if (![v isKindOfClass:[NSString class]]) continue;
+            NSString *rel = (NSString *)v;
+            NSString *p = [t stringByAppendingPathComponent:rel];
+            if (RIPathInside(p, t)) [paths addObject:p];
+        }
+    }
+    return paths;
+}
+
 - (NSDictionary<NSString *, id> *)restoreOriginalVanillaResources {
-    NSString *target = [self detectedResourcePackDir];
-    if (!target.length) return RIMakeResult(NO, 0, 0, @"未找到游戏材质包目录，无法恢复原版", nil);
+    NSString *detected = [self detectedResourcePackDir];
+    NSMutableOrderedSet<NSString *> *targetSet = [NSMutableOrderedSet orderedSet];
+    if (detected.length) [targetSet addObject:detected];
+    for (NSString *cand in [self resourcePackCandidates]) if (cand.length && RIIsDirectory(cand)) [targetSet addObject:cand];
+    // 从备份 meta / 登记表中补充可能的目标基础包（修复“探测目标不对/切过目标包”）
+    NSArray<NSString *> *dirsInRoot = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[self backupRoot] error:nil] ?: @[];
+    for (NSString *n in dirsInRoot) {
+        NSString *dir = [[self backupRoot] stringByAppendingPathComponent:n];
+        NSData *md = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"meta.json"]];
+        id obj = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSString *t = ((NSDictionary *)obj)[@"target"];
+            if ([t isKindOfClass:[NSString class]] && t.length && RIIsDirectory(t)) [targetSet addObject:t];
+        }
+    }
+    for (NSDictionary *d in [self riAddedRegistry]) {
+        NSString *t = d[@"target"];
+        if ([t isKindOfClass:[NSString class]] && t.length && RIIsDirectory(t)) [targetSet addObject:t];
+    }
+    if (targetSet.count == 0) return RIMakeResult(NO, 0, 0, @"未找到游戏材质包目录，无法恢复原版", nil);
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *bundle = [NSBundle mainBundle].bundlePath;
     NSArray<NSString *> *roots = @[
@@ -1187,24 +1269,52 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     NSMutableArray<NSString *> *validRoots = [NSMutableArray array];
     for (NSString *r in roots) if (RIIsDirectory(r)) [validRoots addObject:r];
     if (validRoots.count == 0) return RIMakeResult(NO, 0, 0, @"安装包内未找到内置原版资源目录", nil);
-    NSString *backupDir = [self riNewBackupDir];
-    NSString *filesDir = [backupDir stringByAppendingPathComponent:@"files"];
-    NSMutableArray<NSString *> *added = [NSMutableArray array];
-    NSMutableArray<NSString *> *replaced = [NSMutableArray array];
-    NSInteger success = 0, fail = 0;
-    for (NSString *root in validRoots) {
-        RIMergeDirectory(root, target, filesDir, @"", YES, added, replaced, &success, &fail, NULL, NULL);
+
+    // 先清理可确认的注入新增文件（registry + 所有资源备份 meta.added），再覆盖原版
+    NSMutableSet<NSString *> *targets = [NSMutableSet setWithArray:targetSet.array];
+    NSMutableSet<NSString *> *knownAdded = [self riCollectKnownAddedAbsolutePathsForTargets:targets];
+    NSInteger removedAdded = 0;
+    for (NSString *p in knownAdded) {
+        if ([fm fileExistsAtPath:p]) {
+            if ([fm removeItemAtPath:p error:nil]) removedAdded++;
+        }
     }
-    if (success == 0) {
-        [fm removeItemAtPath:backupDir error:nil];
-        return RIMakeResult(NO, 0, fail, @"原版恢复失败：没有写入任何文件", nil);
+
+    NSInteger success = 0, fail = 0, restoredTargets = 0;
+    NSMutableArray<NSString *> *failTargets = [NSMutableArray array];
+    for (NSString *target in targetSet) {
+        if (!RIIsDirectory(target)) continue;
+        NSString *backupDir = [self riNewBackupDir];
+        NSString *filesDir = [backupDir stringByAppendingPathComponent:@"files"];
+        NSMutableArray<NSString *> *added = [NSMutableArray array];
+        NSMutableArray<NSString *> *replaced = [NSMutableArray array];
+        NSInteger sCount = 0, fCount = 0;
+        for (NSString *root in validRoots) {
+            RIMergeDirectory(root, target, filesDir, @"", YES, added, replaced, &sCount, &fCount, NULL, NULL);
+        }
+        success += sCount; fail += fCount;
+        if (sCount > 0) {
+            restoredTargets++;
+            if (fCount == 0) [fm removeItemAtPath:backupDir error:nil];
+            else [failTargets addObject:target.lastPathComponent];
+        } else {
+            [fm removeItemAtPath:backupDir error:nil];
+            if (fCount > 0) [failTargets addObject:target.lastPathComponent];
+        }
     }
-    if (fail == 0) {
-        [fm removeItemAtPath:backupDir error:nil]; // 已恢复原版，无需保留中间备份（避免误入备份栈）
+    // 清空新增登记（已清理）
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:kRIAddedRegistryKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSString *msg;
+    if (success > 0) {
+        msg = [NSString stringWithFormat:@"原版资源恢复完成：目标 %ld 个，覆盖回原版 %ld 个文件，清理注入新增 %ld 个，失败 %ld 个；请完全退出游戏重开",
+               (long)restoredTargets, (long)success, (long)removedAdded, (long)fail];
+    } else {
+        msg = [NSString stringWithFormat:@"原版恢复失败：没有写入任何文件（失败 %ld）", (long)fail];
+        if (failTargets.count) msg = [msg stringByAppendingFormat:@"；失败目标：%@", [failTargets componentsJoinedByString:@","]];
     }
-    NSString *msg = [NSString stringWithFormat:@"原版资源恢复完成：覆盖回原版 %ld 个文件，失败 %ld 个；请完全退出游戏重开", (long)success, (long)fail];
-    NSLog(@"[Calenor][ResInject] %@ → %@", msg, target.lastPathComponent);
-    return RIMakeResult(fail == 0, success, fail, msg, fail == 0 ? nil : backupDir);
+    NSLog(@"[Calenor][ResInject] %@", msg);
+    return RIMakeResult(fail == 0 && success > 0, success, fail, msg, nil);
 }
 
 #pragma mark 资源包注入
@@ -1287,6 +1397,7 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     NSString *msg;
     if (success > 0) {
         RIWriteMeta(backupDir, @"resource", target, added, replaced);
+        [self riRegisterAddedFiles:added forTarget:target]; // R121：登记新增文件，恢复原版时可精准清理
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         [ud setObject:backupDir forKey:kRILastBackupResKey];
         [self riPushBackupDir:backupDir forStackKey:kRIResBackupStackKey];
@@ -1314,7 +1425,8 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
         if (r) [regexes addObject:r];
     }
     NSMutableArray<NSString *> *toMove = [NSMutableArray array];
-    for (NSString *sub in @[@"resource_packs", @"packcache", @"storge"]) {
+    // R121：清理缓存绝不扫描 resource_packs（旧实现会把基础材质包里的 ui_common/textures_list 原版文件移走，导致花屏/残留更严重）
+    for (NSString *sub in @[@"packcache", @"storge"]) {
         NSString *root = [gameRoot stringByAppendingPathComponent:sub];
         if (!RIIsDirectory(root)) continue;
         NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
