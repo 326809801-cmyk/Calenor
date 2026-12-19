@@ -1386,7 +1386,7 @@ static char kCalenorAssistSectionKwKey;
                                         on:[[CalenorAutoClicker shared] masterEnabled] action:@selector(acMasterToggled:)];
     acMaster.onTintColor = [[CalenorTheme shared] accentColor];
     [self buttonRowIn:acCard y:56 title:(acN >= 10 ? @"添加连点按钮（已达 10 个上限）" : @"添加连点按钮")
-           destructive:NO action:@selector(acAddTapped)];
+           destructive:NO secondary:NO action:@selector(acAddTapped)];
     [self switchRowIn:acCard y:104 title:@"打开背包/设置时隐藏按钮"
                    subtitle:nil on:[[CalenorAutoClicker shared] temporarilyHidden] action:@selector(acTempHideToggled:)];
     CGFloat acY = 152.0;
