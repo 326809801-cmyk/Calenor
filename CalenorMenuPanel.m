@@ -8,6 +8,7 @@
 #import "CalenorFPSHUD.h"
 #import "CalenorCPSHUD.h"
 #import "CalenorTheme.h"
+#import "CalenorAutoClicker.h"
 #import "CalenorConsoleUI.h"
 #import "CalenorWorldLyrics.h" // r24：完全禁用时停真 3D 歌词
 #import "CalenorChatLyrics.h" // v1.9.4：2D 聊天栏歌词（面板抑制/禁用与 3D 同步）
@@ -157,6 +158,7 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         [[CalenorChatLyricsManager shared] setSuppressedByMenu:YES]; // v1.9.4：2D 歌词同面板抑制
         [[CalenorIslandHUD shared] setSuppressedByMenu:YES];
         [[CalenorLyricMode shared] setSuppressedByMenu:YES]; // r21：当前活动歌词统一抑制
+        [[CalenorAutoClicker shared] setSuppressedByMenu:YES]; // R115：面板打开期间隐藏连点按钮并停表
         // v1.9.0 面板飘雪：偏好开 → 面板出现即全屏雪（含面板上方）；面板关闭即停（见 dismiss）
         if ([[CalenorConfig shared] menuSnowOn]) [[CalenorVisualFXCenter shared] setMenuSnowRunning:YES];
         CFTimeInterval yxKeyT0 = CACurrentMediaTime();
@@ -237,6 +239,7 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
             [[CalenorChatLyricsManager shared] setSuppressedByMenu:NO];
             [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
             [[CalenorLyricMode shared] setSuppressedByMenu:NO];
+            [[CalenorAutoClicker shared] setSuppressedByMenu:NO];
             [[CalenorVisualFXCenter shared] setMenuSnowRunning:NO];
             return;
         }
@@ -258,6 +261,7 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
             [[CalenorChatLyricsManager shared] setSuppressedByMenu:NO];
             [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
             [[CalenorLyricMode shared] setSuppressedByMenu:NO];
+            [[CalenorAutoClicker shared] setSuppressedByMenu:NO];
             [[CalenorVisualFXCenter shared] setMenuSnowRunning:NO];
             UIWindow *host = mainAppWindow();
             if (!host) {
