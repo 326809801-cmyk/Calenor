@@ -275,7 +275,7 @@ static volatile int      gScanMode        = 1;    // P3.11：扫描模式（1=�
 // 不校验类身份，若 x21 不是 Level/Region 对象就会劫持一个无关虚方法（签名不符 → 崩）。
 // 该通道历史上从未被真机调用过（总=0），停用零损失；窄相垫通道不受影响。
 static volatile int      gF0Enable        = 1;    // P3.14：1=F0 宽相盒现场装启用（已加 sret 透传 + BlockSource 类守卫）
-static volatile int      gPadInstallEnable = 0;   // R107：关候选 vtable+0x158 thunk 现场装（窄相垫唯一来源=slot89 stub，避免双写源/劫持他类 vtable）
+static volatile int      gPadInstallEnable = 1;   // R110：恢复候选 vtable+0x158 thunk 兜底（slot89 未命中/未装时仍能写 d9–d12 pad；与 slot89 同值双保险）
 static volatile long long gF0X21Last      = 0;    // 上次判定 x21
 static volatile long long gF0X21Changes   = 0;    // x21 变更次数（判定间）
 static volatile long long gF0VtLast       = 0;    // 上次判定 [x21]

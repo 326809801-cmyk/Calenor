@@ -540,6 +540,15 @@ static const int kOutlineEdges[12][2] = {
     {0, 2}, {1, 3}, {4, 6}, {5, 7}, // Y 向
     {0, 4}, {1, 5}, {2, 6}, {3, 7}, // Z 向
 };
+// R110：2D 只画 HitResult.face 对应选中面的 4 条边（0=下 1=上 2=北 3=南 4=西 5=东）
+static const int kOutlineFaceEdges[6][4][2] = {
+    {{0,1},{1,5},{5,4},{4,0}}, // down
+    {{2,3},{3,7},{7,6},{6,2}}, // up
+    {{0,1},{1,3},{3,2},{2,0}}, // north
+    {{4,5},{5,7},{7,6},{6,4}}, // south
+    {{0,2},{2,6},{6,4},{4,0}}, // west
+    {{1,3},{3,7},{7,5},{5,1}}, // east
+};
 
 // 帧级投影上下文：旋转基/转置/投影矩阵/眼位/视口每帧只算一次，避免 8 角重复重建矩阵。
 typedef struct {
@@ -880,52 +889,16 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                             CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
                         }
                     } else {
-                        // R104 2D：不再拼“可见面 9 条边”（侧看时前后/侧面边重叠会显粗、仍像透视）。
-                        // 直接对 8 个角点求屏幕凸包，只画外轮廓 6 边形：背后/底部/被挡的棱一律不出现，
-                        // 线宽均匀，任何角度都不会叠出粗边；3D 开关打开才是 12 边全透视。
-                        typedef struct { CGPoint p; int idx; } OutlineHullPt;
-                        OutlineHullPt hp[8];
-                        for (int i = 0; i < 8; i++) { hp[i].p = pts[i]; hp[i].idx = i; }
-                        // 简单插入排序：x 升序，x 相同 y 升序
-                        for (int i = 1; i < 8; i++) {
-                            OutlineHullPt key = hp[i]; int j = i - 1;
-                            while (j >= 0 && (hp[j].p.x > key.p.x || (hp[j].p.x == key.p.x && hp[j].p.y > key.p.y))) { hp[j+1] = hp[j]; j--; }
-                            hp[j+1] = key;
+                        // R110：2D 改为只画 HitResult.face 选中面的 4 条边（不再画 8 角点凸包，侧看不显 3D/不叠粗）。
+                        int face = sHitFace;
+                        if (face < 0 || face > 5) {
+                            // face 非法时退化：只画朝向相机最近的一个面也可，这里回退矩形面（east）
+                            face = 5;
                         }
-                        int hull[16]; int hn = 0;
-                        // 下凸包
-                        for (int i = 0; i < 8; i++) {
-                            while (hn >= 2) {
-                                CGPoint a = hp[hull[hn-2]].p, b = hp[hull[hn-1]].p, c = hp[i].p;
-                                CGFloat cr = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-                                if (cr > 0.0001) break;
-                                hn--;
-                            }
-                            hull[hn++] = i;
-                        }
-                        // 上凸包
-                        int lower = hn + 1;
-                        for (int i = 6; i >= 0; i--) {
-                            while (hn >= lower) {
-                                CGPoint a = hp[hull[hn-2]].p, b = hp[hull[hn-1]].p, c = hp[i].p;
-                                CGFloat cr = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-                                if (cr > 0.0001) break;
-                                hn--;
-                            }
-                            hull[hn++] = i;
-                        }
-                        if (hn > 1) hn--; // 首尾重复
-                        if (hn >= 3) {
-                            for (int i = 0; i < hn; i++) {
-                                CGPoint a = hp[hull[i]].p, b = hp[hull[(i + 1) % hn]].p;
-                                CGPathMoveToPoint(path, NULL, a.x, a.y);
-                                CGPathAddLineToPoint(path, NULL, b.x, b.y);
-                            }
-                        } else {
-                            for (int e = 0; e < 12; e++) {
-                                CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
-                                CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
-                            }
+                        for (int e = 0; e < 4; e++) {
+                            int a = kOutlineFaceEdges[face][e][0], b = kOutlineFaceEdges[face][e][1];
+                            CGPathMoveToPoint(path, NULL, pts[a].x, pts[a].y);
+                            CGPathAddLineToPoint(path, NULL, pts[b].x, pts[b].y);
                         }
                     }
                     // 同上：不 release 旧 path（layer 自己管理引用），只释放我们 create 出来的 +1。
@@ -941,11 +914,18 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                         self.lastR = sColorR; self.lastG = sColorG; self.lastB = sColorB; self.lastA = sColorA;
                         self.colorApplied = YES;
                     }
-                    int effW = sCfg3D ? sWidthPx : (int)MAX(1, lround(sWidthPx * 0.72)); // R99：2D 收细一档，侧看不再显粗
+                    // R110：2D 线宽按屏幕 scale 换算成真实细线（原先把 px 当 pt 用导致 2x/3x 屏粗 2–3 倍）
+                    int effW = sWidthPx;
+                    if (!sCfg3D) {
+                        CGFloat sc = MAX(1.0, UIScreen.mainScreen.scale);
+                        effW = (int)MAX(1, lround(sWidthPx * 0.72 / sc));
+                    }
                     if (self.lastWidth != effW) {
                         self.edgeLayer.lineWidth = (CGFloat)effW;
                         self.lastWidth = effW;
                     }
+                    self.edgeLayer.lineJoin = sCfg3D ? kCALineJoinRound : kCALineJoinMiter;
+                    self.edgeLayer.lineCap = sCfg3D ? kCALineCapRound : kCALineCapButt;
                     edgeVisible = YES;
                 }
             }

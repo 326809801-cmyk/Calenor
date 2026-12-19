@@ -541,9 +541,9 @@ typedef void (^CalenorLyricValueChange)(float value);
     row.alignment = UIStackViewAlignmentCenter;
     row.distribution = UIStackViewDistributionFill;
     row.spacing = 12;
-    [row.heightAnchor constraintGreaterThanOrEqualToConstant:42.0].active = YES;
-    [toggle.widthAnchor constraintEqualToConstant:44.0].active = YES;
-    [toggle.heightAnchor constraintEqualToConstant:27.0].active = YES;
+    [row.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
+    // R110：UISwitch 使用系统 intrinsic size（51x31），不再硬压成 44x27 导致开关穿模/越界。
+    [toggle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [group addArrangedSubview:row];
     __weak CalenorLyricSettingsView *weakSelf = self;
     [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {

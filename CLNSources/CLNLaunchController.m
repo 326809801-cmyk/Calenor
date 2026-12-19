@@ -547,8 +547,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _revealFrostTint = [[UIView alloc] initWithFrame:_revealFrostView.contentView.bounds];
     _revealFrostTint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _revealFrostTint.userInteractionEnabled = NO;
-    _revealFrostTint.backgroundColor = [UIColor colorWithRed:1.0 green:0.95 blue:0.98
-                                                    alpha:_revealFrostUsesSystemGlass ? 0.015 : 0.035];
+    _revealFrostTint.backgroundColor = UIColor.clearColor; // R110：去掉白/粉蒙版，统一最通透
     [_revealFrostView.contentView addSubview:_revealFrostTint];
     [self.view insertSubview:_revealFrostView belowSubview:_capsule];
 
@@ -2344,7 +2343,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         self->_capsule.transform = CGAffineTransformIdentity;
         self->_capsule.cornerRadius = 32;
         // R88：系统 Clear 玻璃可到 0.86 仍保持背景清楚；低版本薄模糊只到 0.30，绝不糊住画面。
-        self->_revealFrostView.alpha = self->_revealFrostUsesSystemGlass ? 0.86 : 0.30;
+        self->_revealFrostView.alpha = 0.42; // R110：不再两档深浅，统一最通透薄玻璃
         self->_revealFrostView.transform = CGAffineTransformIdentity;
         self->_revealFrostView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感

@@ -468,7 +468,7 @@ static NSString *sRoamProbePath = nil;
     });
     NSString *cat = cats[arc4random_uniform((uint32_t)cats.count)];
     NSInteger offset = (NSInteger)arc4random_uniform(100); // 随机翻页 0~99
-    NSDictionary *params = @{@"cat": cat, @"order": @"hot", @"limit": @30, @"offset": @(offset)};
+    NSDictionary *params = @{@"cat": cat, @"order": @"hot", @"limit": @60, @"offset": @(offset)};
     [self postWeapi:@"/top/playlist" params:params needLogin:NO
          completion:^(id result, NSError *error) {
         if (!error) {
@@ -480,7 +480,7 @@ static NSString *sRoamProbePath = nil;
         }
         // 降级：个性化推荐固定池（端点不可用时至少有内容）
         [self postWeapi:@"/personalized/playlist"
-                 params:@{@"limit": @30, @"offset": @0, @"total": @YES, @"n": @1000}
+                 params:@{@"limit": @60, @"offset": @0, @"total": @YES, @"n": @1000}
               needLogin:NO completion:^(id r2, NSError *e2) {
             if (e2) { completion(nil, e2); return; }
             completion(CalenorNemDictArray([r2 isKindOfClass:[NSDictionary class]] ? r2[@"result"] : nil), nil);

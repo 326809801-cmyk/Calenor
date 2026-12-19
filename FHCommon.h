@@ -55,7 +55,7 @@ extern void  FHSetF0BoxH(float v);
 
 // ── 双开关（运行时分层，互不干扰）──────────────────────────────
 // 开关A「碰撞箱增强」= F0 宽高盒（key fh_f0_box_enabled，默认开）。
-// 开关B「追踪吸附」= homing 暴力追击（key fh_homing_enabled，默认关）；F-19 位置 snap 为其末选路线 c。
+// 开关B「追踪吸附」= homing 暴力追击（key fh_homing_enabled，R110 默认开）；F-19 位置 snap 为其末选路线 c。
 extern BOOL  FHF0BoxEnabled(void);
 extern void  FHSetF0BoxEnabled(BOOL v);
 extern BOOL  FHHomingEnabled(void);

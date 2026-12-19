@@ -10,6 +10,7 @@
 #import <zlib.h>
 #import <string.h>
 #import <unistd.h>
+#import <math.h>
 
 NSString * const CalenorResourceInjectorQueueDidChangeNotification = @"CalenorResourceInjectorQueueDidChange";
 
@@ -222,8 +223,9 @@ static BOOL RILooksLikePackRoot(NSString *dir) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray<NSString *> *markers = @[@"manifest.json", @"pack_manifest.json", @"textures", @"ui", @"sounds",
                                      @"models", @"entity", @"materials", @"particles", @"animations",
-                                     @"render_controllers", @"shaders", @"font", @"texts", @"subpacks",
-                                     @"attachables", @"blocks.json", @"sounds.json"];
+                                     @"animation_controllers", @"render_controllers", @"shaders", @"font", @"texts",
+                                     @"subpacks", @"attachables", @"blocks.json", @"sounds.json", @"biomes_client.json",
+                                     @"items", @"blocks", @"fogs", @"texture_sets", @"texture_arrays", @"definitions"];
     for (NSString *m in markers) {
         if ([fm fileExistsAtPath:[dir stringByAppendingPathComponent:m]]) return YES;
     }
@@ -231,17 +233,60 @@ static BOOL RILooksLikePackRoot(NSString *dir) {
 }
 
 /// 压缩包解包后可能多包一层同名目录；自动下钻找到真正的包根。
-static NSString *RIFindPackRoot(NSString *extractedDir) {
-    if (RILooksLikePackRoot(extractedDir)) return extractedDir;
-    NSArray<NSString *> *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:extractedDir error:nil];
+static NSString *RIFindPackRootDepth(NSString *dir, int depth) {
+    if (!RIIsDirectory(dir)) return nil;
+    if (RILooksLikePackRoot(dir)) return dir;
+    if (depth <= 0) return nil;
+    NSArray<NSString *> *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
     NSMutableArray<NSString *> *dirs = [NSMutableArray array];
     for (NSString *item in items ?: @[]) {
         if ([item hasPrefix:@"."] || [item isEqualToString:@"__MACOSX"]) continue;
-        NSString *full = [extractedDir stringByAppendingPathComponent:item];
+        NSString *full = [dir stringByAppendingPathComponent:item];
         if (RIIsDirectory(full)) [dirs addObject:full];
     }
-    for (NSString *d in dirs) if (RILooksLikePackRoot(d)) return d;
-    return extractedDir;
+    for (NSString *d in dirs) {
+        NSString *hit = RIFindPackRootDepth(d, depth - 1);
+        if (hit) return hit;
+    }
+    return nil;
+}
+static NSString *RIFindPackRoot(NSString *extractedDir) {
+    // R110：普通/国际版材质包常见“压缩包内多套一层/两层目录”，递归下钻最多 3 层再判定。
+    return RIFindPackRootDepth(extractedDir, 3) ?: extractedDir;
+}
+
+// R110：自动优先级评分（越高越后合并、冲突时覆盖低优先级）。
+// 显式 manifest priority > pack_manifest > manifest > 功能型内容(entity/render_controllers/ui/font...) > 纯贴图。
+static NSInteger RIPackPriorityScore(NSString *packRoot, NSString *name) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSInteger score = 0;
+    for (NSString *mf in @[@"pack_manifest.json", @"manifest.json"]) {
+        NSString *mp = [packRoot stringByAppendingPathComponent:mf];
+        if (![fm fileExistsAtPath:mp]) continue;
+        score += [mf isEqualToString:@"pack_manifest.json"] ? 1000 : 500;
+        NSData *d = [NSData dataWithContentsOfFile:mp];
+        if (!d) break;
+        id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *dict = (NSDictionary *)obj;
+            for (NSString *pk in @[@"priority", @"pack_priority", @"inject_priority"]) {
+                id v = dict[pk];
+                if (!v) { id h = dict[@"header"]; if ([h isKindOfClass:[NSDictionary class]]) v = ((NSDictionary *)h)[pk]; }
+                if ([v respondsToSelector:@selector(doubleValue)]) {
+                    double pv = [v doubleValue];
+                    if (isfinite(pv)) score += 10000 + (NSInteger)llround(pv * 100.0);
+                }
+            }
+        }
+        break;
+    }
+    for (NSString *marker in @[@"entity", @"render_controllers", @"attachables", @"animation_controllers", @"animations",
+                               @"models", @"ui", @"font", @"texts", @"particles", @"sounds"]) {
+        if ([fm fileExistsAtPath:[packRoot stringByAppendingPathComponent:marker]]) score += 30;
+    }
+    if ([name.lowercaseString containsString:@"hitbox"] || [name.lowercaseString containsString:@"碰撞"]) score += 20;
+    if ([name.lowercaseString containsString:@"cape"] || [name.lowercaseString containsString:@"披风"]) score += 20;
+    return score;
 }
 
 #pragma mark - 合并复制 + 备份/撤销记录
@@ -722,12 +767,10 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
         return RIMakeResult(NO, 0, 0, @"未找到游戏材质包目录（resource_packs 下没有带清单的包目录）", nil);
     }
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *backupDir = [self riNewBackupDir];
-    NSString *filesDir = [backupDir stringByAppendingPathComponent:@"files"];
-    NSMutableArray<NSString *> *added = [NSMutableArray array];
-    NSMutableArray<NSString *> *replaced = [NSMutableArray array];
-    NSInteger success = 0, fail = 0;
     NSString *docs = [self documentsPath];
+    NSInteger fail = 0;
+    NSMutableArray<NSDictionary *> *resolved = [NSMutableArray array];
+    NSInteger order = 0;
     for (NSString *src in paths) {
         if (![src isKindOfClass:[NSString class]] || !src.length) { fail++; continue; }
         if (!RIPathInside(src, docs) || ![fm fileExistsAtPath:src]) { fail++; continue; }
@@ -755,6 +798,33 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
             if (tempDir.length) [fm removeItemAtPath:tempDir error:nil];
             continue;
         }
+        NSInteger score = RIPackPriorityScore(packRoot, src.lastPathComponent);
+        [resolved addObject:@{@"src": src, @"packRoot": packRoot, @"tempDir": tempDir ?: @"",
+                              @"score": @(score), @"order": @(order++)}];
+    }
+    if (resolved.count == 0) {
+        NSString *msg = fail > 0 ? @"注入失败：没有可用的材质包（请检查格式）" : @"注入完成：没有可写入的文件";
+        return RIMakeResult(NO, 0, fail, msg, nil);
+    }
+    // R110 自动优先级：分数升序合并（低→高），同分按队列顺序（后加入的覆盖先加入的）；高优先级最后覆盖。
+    [resolved sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSInteger sa = [a[@"score"] integerValue], sb = [b[@"score"] integerValue];
+        if (sa != sb) return sa < sb ? NSOrderedAscending : NSOrderedDescending;
+        NSInteger oa = [a[@"order"] integerValue], ob = [b[@"order"] integerValue];
+        if (oa != ob) return oa < ob ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    NSString *backupDir = [self riNewBackupDir];
+    NSString *filesDir = [backupDir stringByAppendingPathComponent:@"files"];
+    NSMutableArray<NSString *> *added = [NSMutableArray array];
+    NSMutableArray<NSString *> *replaced = [NSMutableArray array];
+    NSInteger success = 0;
+    NSMutableArray<NSString *> *orderLog = [NSMutableArray array];
+    for (NSDictionary *item in resolved) {
+        NSString *src = item[@"src"];
+        NSString *packRoot = item[@"packRoot"];
+        NSString *tempDir = item[@"tempDir"];
+        [orderLog addObject:[NSString stringWithFormat:@"%@(%ld)", src.lastPathComponent, (long)[item[@"score"] integerValue]]];
         NSInteger beforeOK = success, beforeFail = fail;
         RIMergeDirectory(packRoot, target, filesDir, @"", YES, added, replaced, &success, &fail);
         if (success == beforeOK && fail > beforeFail) {
@@ -770,15 +840,15 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         [ud setObject:backupDir forKey:kRILastBackupResKey];
         [ud synchronize];
-        msg = [NSString stringWithFormat:@"注入完成：写入 %ld 个文件，失败 %ld 个", (long)success, (long)fail];
+        msg = [NSString stringWithFormat:@"注入完成：写入 %ld 个文件，失败 %ld 个（优先级：%@）",
+               (long)success, (long)fail, [orderLog componentsJoinedByString:@" → "]];
     } else {
         [fm removeItemAtPath:backupDir error:nil];
         backupDir = nil;
         msg = fail > 0 ? @"注入失败：没有写入任何文件（请检查材质包格式）" : @"注入完成：没有可写入的文件";
     }
-    NSLog(@"[Calenor][ResInject] %@ → %@ added=%ld replaced=%ld", msg, target.lastPathComponent, (long)added.count, (long)replaced.count);
-    NSMutableDictionary *res = [RIMakeResult(success > 0 && fail == 0, success, fail, msg, backupDir) mutableCopy];
-    return res;
+    NSLog(@"[Calenor][ResInject] %@ → %@ added=%ld replaced=%ld order=%@", msg, target.lastPathComponent, (long)added.count, (long)replaced.count, orderLog);
+    return RIMakeResult(success > 0 && fail == 0, success, fail, msg, backupDir);
 }
 
 - (NSDictionary<NSString *, id> *)riCleanFilesMatchingPatterns:(NSArray<NSString *> *)patterns {

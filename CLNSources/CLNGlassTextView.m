@@ -128,7 +128,8 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
         [self addSubview:_contentView];
 
         _effectView = [[UIVisualEffectView alloc] initWithEffect:effect];
-        _effectView.alpha = _usesSystemGlass ? 1.0 : 0.40;
+        // R110：真通透——系统 Clear 玻璃不再满不透明度盖住背景；保留 55% 折射，叠回细棱边高光读字。
+        _effectView.alpha = _usesSystemGlass ? 0.55 : 0.28;
         _effectView.frame = _contentView.bounds;
         _effectView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _effectView.userInteractionEnabled = NO;
@@ -148,8 +149,8 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
         _overlayView = [[UIImageView alloc] initWithFrame:_contentView.bounds];
         _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _overlayView.userInteractionEnabled = NO;
-        _overlayView.alpha = 0.0; // R104：关掉全部自绘高光/白腹/色散，避免把字标垫实
-        _overlayView.hidden = YES;
+        _overlayView.alpha = 0.55; // R110：恢复细棱边高光/镜面反光（字腹仍极薄 0.035，不垫白）
+        _overlayView.hidden = NO;
         [_contentView addSubview:_overlayView];
 
         // 一道从左扫到右的斜向高光（进入画面时掠过一次）

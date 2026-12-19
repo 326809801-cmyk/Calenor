@@ -38,6 +38,8 @@ static BOOL RIDirExists(NSString *path) {
 - (void)buildResourceTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr;
 - (void)buildResourceQueueTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr;
 - (void)buildPluginTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr;
+- (void)buildPluginUnifiedTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr;
+- (void)buildMCPInjectActionsWithWidth:(CGFloat)w y:(CGFloat *)yPtr;
 - (void)buildMCPInjectTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr;
 - (void)buildSkinTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr;
 - (void)runResultAction:(NSDictionary<NSString *, id> *(^)(void))work;
@@ -124,7 +126,7 @@ static BOOL RIDirExists(NSString *path) {
     _spinner.hidesWhenStopped = YES;
     [self addSubview:_spinner];
 
-    _tabs = [[UISegmentedControl alloc] initWithItems:@[@"资源包", @"注入队列", @"MCP 插件", @"MCP 注入", @"皮肤库"]];
+    _tabs = [[UISegmentedControl alloc] initWithItems:@[@"资源包", @"插件", @"皮肤"]];
     _tabs.selectedSegmentIndex = 0;
     _tabs.selectedSegmentTintColor = [CalenorTheme shared].accentColor;
     _tabs.backgroundColor = [CalenorTheme.cardFillColor colorWithAlphaComponent:0.55];
@@ -140,7 +142,7 @@ static BOOL RIDirExists(NSString *path) {
         __strong typeof(wself) s = wself;
         if (!s) return;
         UISegmentedControl *seg = (UISegmentedControl *)a.sender;
-        s->_tab = MAX(0, MIN(4, seg.selectedSegmentIndex));
+        s->_tab = MAX(0, MIN(2, seg.selectedSegmentIndex));
         [CalenorUISfx play:CalenorSfxClick];
         [s rebuildContent];
     }] forControlEvents:UIControlEventValueChanged];
@@ -159,12 +161,16 @@ static BOOL RIDirExists(NSString *path) {
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
     if (w <= 1 || h <= 1) return;
+    BOOL standalone = (self.onClose == nil);
+    _backButton.hidden = standalone;
     _backButton.frame = CGRectMake(16, 4, 104, 40);
-    _titleLabel.frame = CGRectMake(MAX(124, w / 2.0 - 70), 4, 140, 40);
+    _titleLabel.textAlignment = standalone ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+    _titleLabel.frame = standalone ? CGRectMake(18, 4, 220, 40) : CGRectMake(MAX(124, w / 2.0 - 70), 4, 140, 40);
+    _titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
     _refreshButton.frame = CGRectMake(w - 50, 6, 38, 36);
     _spinner.center = CGPointMake(w - 34, 24);
-    _tabs.frame = CGRectMake(14, 48, w - 28, 34);
-    _scroll.frame = CGRectMake(0, 90, w, MAX(1, h - 90));
+    _tabs.frame = CGRectMake(14, 46, w - 28, 32);
+    _scroll.frame = CGRectMake(0, 84, w, MAX(1, h - 84));
     if (fabs(_scroll.bounds.size.width - _builtWidth) > 0.5 && _scroll.bounds.size.width > 1) {
         _builtWidth = _scroll.bounds.size.width;
         if (!_rebuilding) {
@@ -288,14 +294,10 @@ static BOOL RIDirExists(NSString *path) {
     CGFloat trailingW = trailing.bounds.size.width;
     CGFloat textX = 60.0;
     CGFloat textW = MAX(40.0, cw - textX - 14.0 - trailingW - 10.0);
-    UILabel *nameL = [self riLabel:name size:13.5 weight:UIFontWeightMedium color:CalenorTheme.labelColor];
-    nameL.frame = CGRectMake(textX, sub.length ? y + 7 : y + 14, textW, 20);
+    UILabel *nameL = [self riLabel:name size:14 weight:UIFontWeightMedium color:CalenorTheme.labelColor];
+    nameL.frame = CGRectMake(textX, y + 14, textW, 22);
     [card addSubview:nameL];
-    if (sub.length) {
-        UILabel *subL = [self riLabel:sub size:11 weight:UIFontWeightRegular color:CalenorTheme.tertiaryLabelColor];
-        subL.frame = CGRectMake(textX, y + 27, textW, 15);
-        [card addSubview:subL];
-    }
+    (void)sub; // R110：不显示小字说明
     trailing.frame = CGRectMake(cw - 14.0 - trailingW, y + (52.0 - trailing.bounds.size.height) / 2.0,
                                 trailingW, trailing.bounds.size.height);
     [card addSubview:trailing];
@@ -322,9 +324,7 @@ static BOOL RIDirExists(NSString *path) {
     CGFloat y = 12.0;
     switch (_tab) {
         case 0: [self buildResourceTabWithWidth:w y:&y]; break;
-        case 1: [self buildResourceQueueTabWithWidth:w y:&y]; break;
-        case 2: [self buildPluginTabWithWidth:w y:&y]; break;
-        case 3: [self buildMCPInjectTabWithWidth:w y:&y]; break;
+        case 1: [self buildPluginUnifiedTabWithWidth:w y:&y]; break;
         default: [self buildSkinTabWithWidth:w y:&y]; break;
     }
     _contentView.frame = CGRectMake(0, 0, w, y + 24.0);
@@ -341,26 +341,20 @@ static BOOL RIDirExists(NSString *path) {
     CalenorResourceInjector *e = [CalenorResourceInjector shared];
     NSString *target = [e detectedResourcePackDir];
 
-    // 目标目录卡
-    UIView *status = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:70];
-    UILabel *t = [self riLabel:@"目标材质包目录" size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
-    t.frame = CGRectMake(14, 9, cw - 28, 20);
+    // 目标目录卡（R110：去掉长路径小字，只保留包名/状态 + 切换）
+    UIView *status = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:56];
+    UILabel *t = [self riLabel:@"目标材质包" size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
+    t.frame = CGRectMake(14, 8, cw - 28, 20);
     [status addSubview:t];
-    UILabel *pathL = [self riLabel:target.length ? target.lastPathComponent : @"未找到游戏材质包目录" size:12 weight:UIFontWeightRegular
+    UILabel *pathL = [self riLabel:target.length ? target.lastPathComponent : @"未找到游戏材质包目录" size:13 weight:UIFontWeightMedium
                              color:target.length ? CalenorTheme.secondaryLabelColor : [CalenorTheme dangerColor]];
     pathL.lineBreakMode = NSLineBreakByTruncatingMiddle;
     CGFloat pathW = cw - 28.0 - (_candidates.count > 1 ? 66.0 : 0.0);
-    pathL.frame = CGRectMake(14, 30, pathW, 18);
+    pathL.frame = CGRectMake(14, 29, pathW, 20);
     [status addSubview:pathL];
-    if (target.length) {
-        UILabel *full = [self riLabel:target size:10.5 weight:UIFontWeightRegular color:CalenorTheme.tertiaryLabelColor];
-        full.lineBreakMode = NSLineBreakByTruncatingMiddle;
-        full.frame = CGRectMake(14, 50, cw - 28, 14);
-        [status addSubview:full];
-    }
     if (_candidates.count > 1) {
         __weak typeof(self) wself = self;
-        UIButton *switchBtn = [self riButton:@"切换" style:RIBtnStyleSecondary frame:CGRectMake(cw - 14 - 60, 20, 60, 30) handler:^{
+        UIButton *switchBtn = [self riButton:@"切换" style:RIBtnStyleSecondary frame:CGRectMake(cw - 14 - 60, 13, 60, 30) handler:^{
             __strong typeof(wself) s = wself;
             if (!s) return;
             NSString *next = [[CalenorResourceInjector shared] cyclePreferredResourcePackDir];
@@ -370,7 +364,7 @@ static BOOL RIDirExists(NSString *path) {
         }];
         [status addSubview:switchBtn];
     }
-    *yPtr += 70.0 + 12.0;
+    *yPtr += 56.0 + 12.0;
 
     // 资源包列表卡
     NSInteger rows = (NSInteger)_packs.count;
@@ -444,14 +438,11 @@ static BOOL RIDirExists(NSString *path) {
 - (void)buildResourceQueueTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr {
     CGFloat cw = [self riCardWidthForContentWidth:w];
     NSInteger rows = (NSInteger)_rNames.count;
-    UIView *info = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:52];
-    UILabel *t = [self riLabel:[NSString stringWithFormat:@"资源包注入队列 · %ld 项", (long)rows] size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
-    t.frame = CGRectMake(14, 8, cw - 28, 20);
+    UIView *info = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:40];
+    UILabel *t = [self riLabel:[NSString stringWithFormat:@"资源包队列 · %ld 项", (long)rows] size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
+    t.frame = CGRectMake(14, 9, cw - 28, 22);
     [info addSubview:t];
-    UILabel *sub = [self riLabel:@"按加入顺序覆盖同名文件，其余原版文件保留；写入前自动备份" size:11 weight:UIFontWeightRegular color:CalenorTheme.secondaryLabelColor];
-    sub.frame = CGRectMake(14, 28, cw - 28, 16);
-    [info addSubview:sub];
-    *yPtr += 52.0 + 12.0;
+    *yPtr += 40.0 + 12.0;
 
     CGFloat listH = rows > 0 ? (10.0 + rows * 46.0) : 60.0;
     UIView *list = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:listH];
@@ -502,17 +493,51 @@ static BOOL RIDirExists(NSString *path) {
 
 #pragma mark MCP 插件 / 注入
 
+- (void)buildPluginUnifiedTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr {
+    [self buildPluginTabWithWidth:w y:yPtr];
+    [self buildMCPInjectActionsWithWidth:w y:yPtr];
+}
+
+- (void)buildMCPInjectActionsWithWidth:(CGFloat)w y:(CGFloat *)yPtr {
+    CGFloat cw = [self riCardWidthForContentWidth:w];
+    UIView *actions = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:98];
+    CGFloat gap = 8.0;
+    CGFloat bw = (cw - 28.0 - gap) / 2.0;
+    __weak typeof(self) wself = self;
+    UIButton *clear = [self riButton:@"清空队列" style:RIBtnStyleDanger frame:CGRectMake(14, 9, bw, 36) handler:^{
+        __strong typeof(wself) s = wself;
+        if (!s) return;
+        [[CalenorResourceInjector shared] clearPluginQueue];
+        [s reloadAll];
+        [CalenorToastView showToast:@"插件队列已清空" isError:NO];
+    }];
+    UIButton *undo = [self riButton:@"撤销上次注入" style:RIBtnStyleSecondary frame:CGRectMake(14 + bw + gap, 9, bw, 36) handler:^{
+        __strong typeof(wself) s = wself;
+        if (!s) return;
+        [s runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] undoLastPluginInjection]; }];
+    }];
+    UIButton *ecBtn = [self riButton:@"注入 EC" style:RIBtnStylePrimary frame:CGRectMake(14, 53, bw, 36) handler:^{
+        __strong typeof(wself) s = wself;
+        if (!s) return;
+        [s runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] injectPluginQueueToEC]; }];
+    }];
+    UIButton *bjBtn = [self riButton:@"注入布吉岛" style:RIBtnStylePrimary frame:CGRectMake(14 + bw + gap, 53, bw, 36) handler:^{
+        __strong typeof(wself) s = wself;
+        if (!s) return;
+        [s runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] injectPluginQueueToBijidao]; }];
+    }];
+    [actions addSubview:clear]; [actions addSubview:undo]; [actions addSubview:ecBtn]; [actions addSubview:bjBtn];
+    *yPtr += 98.0 + 12.0;
+}
+
 - (void)buildPluginTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr {
     CGFloat cw = [self riCardWidthForContentWidth:w];
     NSInteger rows = (NSInteger)_plugins.count;
-    UIView *info = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:52];
+    UIView *info = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:40];
     UILabel *t = [self riLabel:[NSString stringWithFormat:@"MCP 插件 · %ld 个", (long)rows] size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
-    t.frame = CGRectMake(14, 8, cw - 28, 20);
+    t.frame = CGRectMake(14, 9, cw - 28, 22);
     [info addSubview:t];
-    UILabel *sub = [self riLabel:@"来源：Documents/MCP_plugins（文件夹）" size:11 weight:UIFontWeightRegular color:CalenorTheme.secondaryLabelColor];
-    sub.frame = CGRectMake(14, 28, cw - 28, 16);
-    [info addSubview:sub];
-    *yPtr += 52.0 + 12.0;
+    *yPtr += 40.0 + 12.0;
 
     CGFloat listH = rows > 0 ? (12.0 + rows * 52.0) : 64.0;
     UIView *list = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:listH];
@@ -633,14 +658,11 @@ static BOOL RIDirExists(NSString *path) {
 - (void)buildSkinTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr {
     CGFloat cw = [self riCardWidthForContentWidth:w];
     NSInteger rows = (NSInteger)_skins.count;
-    UIView *info = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:52];
+    UIView *info = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:40];
     UILabel *t = [self riLabel:[NSString stringWithFormat:@"皮肤库 · %ld 个", (long)rows] size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
-    t.frame = CGRectMake(14, 8, cw - 28, 20);
+    t.frame = CGRectMake(14, 9, cw - 28, 22);
     [info addSubview:t];
-    UILabel *sub = [self riLabel:@"来源：Documents/Skin_packs（.png / .zip），点注入选游戏内槽位" size:11 weight:UIFontWeightRegular color:CalenorTheme.secondaryLabelColor];
-    sub.frame = CGRectMake(14, 28, cw - 28, 16);
-    [info addSubview:sub];
-    *yPtr += 52.0 + 12.0;
+    *yPtr += 40.0 + 12.0;
 
     CGFloat listH = rows > 0 ? (12.0 + rows * 56.0) : 64.0;
     UIView *list = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:listH];

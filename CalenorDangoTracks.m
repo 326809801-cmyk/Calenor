@@ -679,13 +679,13 @@ static NSDictionary *DgSearchPlaylistSource(NSDictionary *d) {
     DgPlaylist *p = state.opened;
     if (state.page == DgPagePLAYLIST && p != nil) {
         CGFloat ptA11 = 1.0f / _ui.scale; // 【A11/D-SCALE】pt 锚定换算；【-34 委托定值】头部封面 88→72pt
-        CGRect cv = DgB(x, y, 76.0f * ptA11, 76.0f * ptA11); // R99：头部歌单封面 72→76pt（只大一点）
+        CGRect cv = DgB(x, y, 92.0f * ptA11, 92.0f * ptA11); // R110：头部歌单封面 76→92pt（用户要求调大）
         // 【-36 R3】封面 nil 按 stateForKey 三态占位；key 与 playlistRounded 内部构造一致（Data.m:752）
         UIImage *cvTex = [DgCovers.shared playlistRounded:p factor:0.1f];
-        if (cvTex) [_ui drawCover:cv tex:cvTex radius:19.0f * ptA11];
-        else DgDrawCoverPlaceholder(_ui, cv, 19.0f * ptA11, [DgCovers.shared stateForKey:[DgCovers playlistKey:p factor:0.1f]]);
+        if (cvTex) [_ui drawCover:cv tex:cvTex radius:22.0f * ptA11];
+        else DgDrawCoverPlaceholder(_ui, cv, 22.0f * ptA11, [DgCovers.shared stateForKey:[DgCovers playlistKey:p factor:0.1f]]);
         x = CGRectGetMaxX(cv) + 18.0f;
-        headerH = 112.0f;
+        headerH = 132.0f;
     }
 
     // 标题（TracksPage.kt:296-300）
@@ -1262,8 +1262,8 @@ static NSDictionary *DgSearchPlaylistSource(NSDictionary *d) {
         // R51：封面网格按“从左到右填满整行、放不下再换行”自适应列数（不再固定最多 6 列 / 右缘留白）。
         // 基础列数 n = floor((W+gap)/(minC+gap))，保证每格 ≥ minC 且整行铺满 area.width；
         // 若单格超过 maxC 则继续加列，直到单格落入 [minC,maxC]（极端宽屏也铺满，不靠裁 maxC 留右白）。
-        CGFloat minC = 112.0f / _ui.scale;
-        CGFloat maxC = 170.0f / _ui.scale;
+        CGFloat minC = 124.0f / _ui.scale; // R110：歌单网格封面整体调大（收藏/账号/推荐共用）
+        CGFloat maxC = 188.0f / _ui.scale;
         int nStart = MAX(2, (int)floor((area.size.width + gap) / (minC + gap)));
         cols = nStart;
         coverW = (area.size.width - gap * (cols - 1)) / cols;

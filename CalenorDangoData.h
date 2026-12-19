@@ -86,6 +86,7 @@ typedef NS_ENUM(NSInteger, DgPlayState) { // MusicPlayer.kt:19 State
 @property (nonatomic, copy, readonly, nullable) NSString *status; // 过期自动清空（Library.kt:59-63）
 @property (nonatomic, copy, readonly, nullable) NSArray<DgPlaylist *> *recommend;
 @property (nonatomic, readonly) BOOL recommendLoading;
+@property (nonatomic, readonly) NSUInteger recommendGeneration; // R110：推荐列表刷新版本（内容签名/唤醒用）
 @property (nonatomic, copy, readonly, nullable) NSArray<DgPlaylist *> *charts;
 @property (nonatomic, readonly) BOOL chartsLoading;
 @property (nonatomic, copy, readonly, nullable) NSArray<DgTrack *> *searchResults;
@@ -107,6 +108,7 @@ typedef NS_ENUM(NSInteger, DgPlayState) { // MusicPlayer.kt:19 State
 - (DgPlaylist *)localPlaylist;   // B19：本地音乐伪歌单（pid=DgLocalID）
 - (void)reloadPlaylists;
 - (void)loadRecommend;
+- (void)refreshRecommend; // R110：强制刷新推荐歌单（切回主页/点换一批调用）
 - (void)loadCharts;
 - (void)loadTracks:(long long)pid refresh:(BOOL)refresh;
 - (nullable NSArray<DgTrack *> *)tracks:(long long)pid;

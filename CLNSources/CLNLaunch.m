@@ -1,5 +1,6 @@
 #import "CLNLaunch.h"
 #import "CLNLaunchController.h"
+#import "CLNGlassBridge.h"
 #import "CLNConfig.h"
 #import "CLNLog.h"
 #import "CalenorIslandHUD.h"
@@ -44,6 +45,8 @@
 @property (nonatomic) BOOL suspended;   // 已拆过窗口：阻止后台轮询/场景通知把窗口重新挂回来
 @property (nonatomic) NSInteger sceneAttempts;
 @end
+
+static void CLNShowReadyHint(void);
 
 @implementation CLNLaunchPresenter
 
@@ -317,6 +320,59 @@
         break;
     }
     CLNLog(@"tearDown 完成：superview=%@ hidden=%@", window.superview ? @"有" : @"nil", window.hidden ? @"YES" : @"NO");
+    if ([reason rangeOfString:@"建新窗"].location == NSNotFound && [reason rangeOfString:@"CLNLaunchDismiss"].location == NSNotFound) {
+        CLNShowReadyHint();
+    }
+}
+
+// R110：启动结束后游戏画面底部中央的极轻液态玻璃小提示：Calenor · 已就绪
+// 不抢眼、不可交互、约 2 秒自动淡出；无说明小字。
+static void CLNShowReadyHint(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIWindow *host = nil;
+        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            if (!w || w.hidden || !w.rootViewController) continue;
+            NSString *cn = NSStringFromClass(w.class);
+            if ([cn containsString:@"CLNLaunch"] || [cn containsString:@"Calenor"] || [cn containsString:@"FloatingBall"]) continue;
+            host = w; break;
+        }
+        if (!host) return;
+        NSString *text = @"Calenor · 已就绪";
+        UIFont *font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+        NSDictionary *attrs = @{NSFontAttributeName: font, NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.82],
+                                NSKernAttributeName: @(0.6)};
+        NSAttributedString *as = [[NSAttributedString alloc] initWithString:text attributes:attrs];
+        CGSize ts = [as size];
+        CGFloat padX = 12.0, h = 26.0;
+        UIView *pill = [[UIView alloc] initWithFrame:CGRectMake((host.bounds.size.width - (ts.width + padX * 2)) / 2.0,
+                                                                host.bounds.size.height - 64.0 - h,
+                                                                ts.width + padX * 2, h)];
+        pill.userInteractionEnabled = NO;
+        pill.layer.cornerRadius = h / 2.0;
+        pill.clipsToBounds = YES;
+        pill.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
+        UIVisualEffect *glass = CLNSystemGlassEnabled ? CLNMakeSystemGlassEffect(YES) : nil;
+        if (glass) {
+            UIVisualEffectView *ev = [[UIVisualEffectView alloc] initWithEffect:glass];
+            ev.frame = pill.bounds; ev.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            ev.userInteractionEnabled = NO;
+            [pill addSubview:ev];
+        } else {
+            pill.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.22];
+        }
+        UILabel *lab = [[UILabel alloc] initWithFrame:pill.bounds];
+        lab.attributedText = as; lab.textAlignment = NSTextAlignmentCenter; lab.userInteractionEnabled = NO;
+        [pill addSubview:lab];
+        pill.alpha = 0.0; pill.transform = CGAffineTransformMakeScale(0.96, 0.96);
+        [host addSubview:pill];
+        [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            pill.alpha = 0.85; pill.transform = CGAffineTransformIdentity;
+        } completion:^(__unused BOOL finished) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [UIView animateWithDuration:0.55 animations:^{ pill.alpha = 0.0; } completion:^(__unused BOOL done) { [pill removeFromSuperview]; }];
+            });
+        }];
+    });
 }
 
 - (UIWindowScene *)activeScene {

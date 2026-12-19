@@ -170,6 +170,7 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
 @property (nonatomic) int64_t statusExpiresNanos;
 @property (nonatomic, copy, nullable) NSArray<DgPlaylist *> *recommend;
 @property (nonatomic) BOOL recommendLoading;
+@property (nonatomic) NSUInteger recommendGeneration;
 @property (nonatomic, copy, nullable) NSArray<DgPlaylist *> *charts;
 @property (nonatomic) BOOL chartsLoading;
 @property (nonatomic, copy, nullable) NSArray<DgTrack *> *searchResults;
@@ -272,7 +273,12 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
 }
 - (void)loadRecommend { // Library.kt:118-127
     if (self.recommend != nil || self.recommendLoading) return;
+    [self refreshRecommend];
+}
+- (void)refreshRecommend { // R110：可重复刷新（切回主页/换一批）；旧请求仍在飞时丢弃重复触发
+    if (self.recommendLoading) return;
     self.recommendLoading = YES;
+    DgNotifyUiDirty();
     __weak typeof(self) wself = self;
     [[CalenorNemApi shared] recommendPlaylists:^(id result, NSError *error) {
         typeof(self) self = wself; if (!self) return;
@@ -282,10 +288,12 @@ static NSArray<NSURL *> *DgLocalAudioFileURLs(void) {
         }
         self.recommend = error ? nil : out;
         self.recommendLoading = NO;
+        self.recommendGeneration++;
         // -43 R14：可见前两屏封面在数据到达时即发起请求，打破"暂停期无绘制帧→不 fetch→不唤醒"循环
         // R47：预取系数与封面网格实际绘制一致（0.08f），避免预取 0.1 变体后网格 0.08 仍 miss 再派生一份。
-        if (!error) { NSUInteger n = MIN(out.count, 12); for (NSUInteger i = 0; i < n; i++) [DgCovers.shared playlistRounded:out[i] factor:0.08f]; }
+        if (!error) { NSUInteger n = MIN(out.count, 18); for (NSUInteger i = 0; i < n; i++) [DgCovers.shared playlistRounded:out[i] factor:0.08f]; }
         if (error) { self.statusText = DgI18nText(@"Source unavailable. Please retry."); self.statusExpiresNanos = 0; }
+        DgNotifyUiDirty();
     }];
 }
 - (void)loadCharts { // Library.kt:128-137

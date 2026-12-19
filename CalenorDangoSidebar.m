@@ -520,6 +520,15 @@ static DgGlassStyle DgSidebarMenuGlass(void) {
     // 保留源码 section 的 16pt 行高递进，避免下方导航行整体上窜、与「我的音乐」分区节奏不一致。
     y += 16.0f;
 
+    // ⓪推荐歌单 → go:DgPageHOME（R110：用户要求主页推荐歌单成为显式导航项；切换回来会刷新）
+    {
+        __weak typeof(self) wself = self;
+        [self dgNavTargetKey:nil glyph:@"★" label:@"推荐歌单" active:page == DgPageHOME redIcon:NO
+                        side:side yRef:&y newKey:&newKey newTarget:&newTarget action:^{
+            __strong typeof(wself) self = wself; if (!self) return;
+            [self.screen go:DgPageHOME];
+        }];
+    }
     // ①排行榜 → go:DgPageCHARTS（就近源码 181 行 Charts nav 语义与图标 ▤）
     {
         __weak typeof(self) wself = self;
@@ -808,7 +817,7 @@ static DgGlassStyle DgSidebarMenuGlass(void) {
     // R32 C1：构建指纹 8pt 低 alpha 页脚小字（账号行底部），截图即可确认设备实际加载的 dylib。
     CGFloat fpSize = [self dgPt:8.0f];
     CGFloat fpCy = ub.origin.y + ubH - 5.0f;
-    [ui text:@"R109·REVIEW" x:ub.origin.x + 6.0f cy:fpCy size:fpSize
+    [ui text:@"R110·REVIEW" x:ub.origin.x + 6.0f cy:fpCy size:fpSize
         color:DgColorA(DgTextSecondary, 0.5) font:DgFontRegular];
 }
 

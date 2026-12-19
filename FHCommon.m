@@ -78,7 +78,7 @@ void FHLoadSettings(void) {
 
     // 双开关：碰撞箱默认开；追踪吸附默认关。旧键不读。
     atomic_store(&gF0BoxOn, [d objectForKey:kKeyF0BoxOn] ? [d boolForKey:kKeyF0BoxOn] : true);
-    atomic_store(&gHomingOn, [d objectForKey:kKeyHomingOn] ? [d boolForKey:kKeyHomingOn] : false);
+    atomic_store(&gHomingOn, [d objectForKey:kKeyHomingOn] ? [d boolForKey:kKeyHomingOn] : true); // R110：追踪吸附默认开（用户要求吸附生效）
     FHSaveSettings();
 }
 

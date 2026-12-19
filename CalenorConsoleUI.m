@@ -85,6 +85,7 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     NSUInteger _lastBuiltConfigVersion; // r7：当前页面树对应的配置版本（同版本不重建）
     NSMutableDictionary<NSNumber *, UIView *> *_pageCache; // R91：按配置版本缓存非音乐页，切回秒开
     NSUInteger _pageCacheVersion;
+    NSUInteger _pageCacheVisualSig; // R110：页缓存只在玻璃/外观签名变化时失效
     __weak CalenorMusicWorkbench *_musicWorkbench; // R10：材质/性能开关变化时只刷新现有音乐页，不重建整棵树
     NSString *_assistFilterText; // U-9：辅助功能页搜索关键字（空=全部显示）
     CalenorResourceInjectorView *_resInjectorView; // R108：资源注入器子页（挂在 _contentWrap 内，复用外卡尺寸/圆角/玻璃）
@@ -122,6 +123,8 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     _currentPage = nil;
     [_resInjectorView removeFromSuperview];
     _resInjectorView = nil;
+    [_pageCache removeAllObjects];
+    _pageCacheVisualSig = 0;
     [self rebuildChromeAnimated:NO];
 }
 
@@ -129,6 +132,23 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     if (card != _card || !card) return;
     _contentTop = top;
     [self rebuildChromeAnimated:NO];
+}
+
+- (NSUInteger)currentVisualSignature {
+    CalenorTheme *t = [CalenorTheme shared];
+    CalenorConfig *cfg = [CalenorConfig shared];
+    NSUInteger h = 1469598103934665603ULL;
+    #define CALENOR_MIX_SIG(v) do { h ^= (NSUInteger)(v); h *= 1099511628211ULL; } while (0)
+    CALENOR_MIX_SIG(t.glassEnabled ? 1 : 0);
+    CALENOR_MIX_SIG(t.liquidGlassEnabled ? 1 : 0);
+    CALENOR_MIX_SIG((NSInteger)t.glassTier);
+    CALENOR_MIX_SIG((NSInteger)llround(t.glassStrength * 100.0));
+    CALENOR_MIX_SIG((NSInteger)t.accentIndex);
+    CALENOR_MIX_SIG([cfg boolForKey:@"panel_bg_on" default:NO] ? 1 : 0);
+    CALENOR_MIX_SIG(cfg.perfMode ? 1 : 0);
+    CALENOR_MIX_SIG([cfg boolForKey:@"ui_transition_on" default:YES] ? 1 : 0);
+    #undef CALENOR_MIX_SIG
+    return h;
 }
 
 - (void)syncFromConfig {
@@ -139,8 +159,16 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     // 快速开关面板时等于反复构建/销毁整棵页面树 → 主线程 HANG 117ms 的直接来源。
     NSUInteger ver = [CalenorConfig shared].configVersion;
     if (ver == _lastBuiltConfigVersion && _currentPage && _currentPage.superview) return;
-    // R108 回退：恢复 R106 行为——配置版本变化直接重建当前页，保证卡片玻璃/文字/布局与最新开关一致；
-    // R107 的“只原地刷新开关值、不重建卡片”会让切背景玻璃后设置块停留在旧材质，已撤掉。
+    NSUInteger visSig = [self currentVisualSignature];
+    // R110：玻璃/外观签名没变时只原地刷新控件值（不重建整页）；只有外观/玻璃变化才重建并清缓存。
+    if (_currentPage && _currentPage.superview && _currentIndex != 3 && visSig == _pageCacheVisualSig) {
+        [self refreshCachedPageControls:_currentPage];
+        objc_setAssociatedObject(_currentPage, &kCalenorPageCfgVersionKey, @(ver), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (_pageCache[@(_currentIndex)] == _currentPage) _pageCacheVersion = ver;
+        _lastBuiltConfigVersion = ver;
+        CalenorPerfAreaRecord(CalenorPerfAreaConsoleSync, "syncRefresh", (CACurrentMediaTime() - __areaT0) * 1000.0);
+        return;
+    }
     [self rebuildCurrentPageAnimated:NO];
 
     CalenorPerfAreaRecord(CalenorPerfAreaConsoleSync, "syncFromConfig", (CACurrentMediaTime() - __areaT0) * 1000.0);
@@ -226,8 +254,8 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
 
 #pragma mark - 导航
 
-- (NSArray<NSString *> *)navTitles { return @[@"首页", @"辅助功能", @"视觉美化", @"音乐", @"关于"]; }
-- (NSArray<NSString *> *)navIcons  { return @[@"house", @"slider.horizontal.3", @"paintbrush", @"music.note", @"info.circle"]; }
+- (NSArray<NSString *> *)navTitles { return @[@"首页", @"辅助功能", @"视觉美化", @"音乐", @"资源注入", @"关于"]; }
+- (NSArray<NSString *> *)navIcons  { return @[@"house", @"slider.horizontal.3", @"paintbrush", @"music.note", @"shippingbox", @"info.circle"]; }
 
 - (void)buildNavItems {
     if (!_navButtons) _navButtons = [NSMutableArray array];
@@ -372,11 +400,11 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
     [self closeResourceInjectorPage];
     NSUInteger curCfgVer = [CalenorConfig shared].configVersion;
     _lastBuiltConfigVersion = curCfgVer; // r7：记录本次构建对应的配置版本
-    // R108 回退：恢复 R106 的缓存失效口径——配置版本一变就清空页缓存并重建当前页。
-    // 任何开关/滑杆/强调色/玻璃档位写入都会 bump configVersion，旧页的卡片玻璃、文字颜色与启用态必须跟着重建。
-    if (_pageCacheVersion != curCfgVer) {
+    // R110：页缓存不再因 configVersion 变化整体清空；仅玻璃/外观签名变化才失效（避免旧卡片玻璃停留旧材质）。
+    NSUInteger visSig = [self currentVisualSignature];
+    if (_pageCacheVisualSig != visSig) {
         [_pageCache removeAllObjects];
-        _pageCacheVersion = curCfgVer;
+        _pageCacheVisualSig = visSig;
     }
     UIView *old = _currentPage;
     // R25 需求2：切页/返回前先把旧页可能挂在 window 上的全屏音乐面板立刻撤下，
@@ -551,7 +579,8 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
         case 1: return [self buildAssistPage];
         case 2: return [self buildBeautyPage];
         case 3: return [self buildMusicPage];
-        case 4: return [self buildAboutPage];
+        case 4: return [self buildResourceInjectorPage];
+        case 5: return [self buildAboutPage];
         default: return [self buildHomePage];
     }
 }
@@ -2185,30 +2214,22 @@ static BOOL s_hudEditActive = NO;
         [g4 addSubview:dot];
     }
 
-    // R108：资源注入器入口（夹在视觉美化最下面；子页复用同一外卡尺寸/圆角/玻璃，不带独立窗口与自定义面板背景）。
-    [self sectionTitle:@"资源注入" in:sv y:&y width:w];
-    UIView *g5 = [self cardIn:sv y:&y width:w height:60];
-    [self buttonRowIn:g5 y:8 title:@"打开资源注入器" destructive:NO secondary:NO action:@selector(openResourceInjectorTapped)];
-
     sv.contentSize = CGSizeMake(w, y + 20);
     return sv;
 }
 
-#pragma mark - R108 资源注入器子页（挂在 _contentWrap 内，尺寸/圆角/玻璃跟随面板）
+#pragma mark - R110 资源注入器一级页面（左侧导航独立选项，不再藏在视觉美化页内）
 
-- (void)openResourceInjectorTapped {
-    if (!_contentWrap || _resInjectorView) return;
-    if (_currentPage) _currentPage.hidden = YES;
-    CalenorResourceInjectorView *v = [[CalenorResourceInjectorView alloc] initWithFrame:_contentWrap.bounds];
+- (UIView *)buildResourceInjectorPage {
+    UIView *root = [[UIView alloc] initWithFrame:_contentWrap ? _contentWrap.bounds : CGRectZero];
+    root.backgroundColor = UIColor.clearColor;
+    root.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    CalenorResourceInjectorView *v = [[CalenorResourceInjectorView alloc] initWithFrame:root.bounds];
     v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    __weak typeof(self) wself = self;
-    v.onClose = ^{
-        __strong typeof(wself) s = wself;
-        if (s) [s closeResourceInjectorPage];
-    };
-    [_contentWrap addSubview:v];
-    _resInjectorView = v;
+    v.onClose = nil; // 一级页面：不显示“返回视觉美化”
+    [root addSubview:v];
     [v reloadAll];
+    return root;
 }
 
 - (void)closeResourceInjectorPage {

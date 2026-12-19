@@ -196,7 +196,7 @@ typedef NS_ENUM(NSInteger, DgGrab) { // [MAP] MusicScreen.kt:324 enum Grab
     [self.tracks resetScroll];
     [self.grid resetScroll];
     switch (p) {
-        case DgPageHOME: [[DgLibrary shared] loadRecommend]; break;
+        case DgPageHOME: [[DgLibrary shared] refreshRecommend]; break; // R110：切回推荐主页自动刷新
         case DgPageCHARTS: [[DgLibrary shared] loadCharts]; break;
         case DgPageQUEUE: if ([DgScreenState shared].coverView) [self.tracks focusCurrentInCoverflow]; break;
         default: break;
@@ -949,6 +949,17 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
             // B3：侧栏头部已显示品牌标 "Calenor"；手机端正文区不再重复画主页标题，避免双标题。iPad 原值不变。
             NSString *homeTitle = DgIsPhone() ? @"" : DgI18nText(@"Welcome to Calenor");
             [self.grid draw:body title:homeTitle sub:sub items:items loading:([DgLibrary shared].recommendLoading && items.count == 0)];
+            // R110：主页右上角“换一批”刷新入口（不显示说明小字）
+            {
+                CGFloat bsw = 1.0f / ui.scale;
+                CGRect rb = DgB(CGRectGetMaxX(body) - 76.0f * bsw, body.origin.y + 2.0f * bsw, 70.0f * bsw, 30.0f * bsw);
+                [ui text:@"换一批" x:rb.origin.x + 8.0f * bsw cy:CGRectGetMidY(rb) size:13.0f * bsw
+                     color:DgColorA(DgTextPrimary, [ui hover:rb] ? 1.0f : 0.72f) font:DgFontSemibold];
+                [ui addHit:rb key:nil action:^{
+                    [CalenorUISfx play:CalenorSfxPage];
+                    [[DgLibrary shared] refreshRecommend];
+                }];
+            }
             break;
         }
         case DgPageCHARTS: {
@@ -1908,6 +1919,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     h = [self mix:h v:(uint64_t)lib.playlists.count];
     h = [self mix:h v:(uint64_t)lib.playlistsLoading];
     h = [self mix:h v:(uint64_t)lib.recommend.count];
+    h = [self mix:h v:(uint64_t)lib.recommendGeneration]; // R110：刷新后同数量也能触发重绘
     h = [self mix:h v:(uint64_t)lib.charts.count];
     h = [self mix:h v:(uint64_t)lib.recommendLoading];
     h = [self mix:h v:(uint64_t)lib.chartsLoading];
