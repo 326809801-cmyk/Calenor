@@ -15,7 +15,7 @@ static float clampSetting(CGFloat value, float lo, float hi, float fallback) {
 }
 static const NSInteger CalenorWLMissFrameLimit = 3;
 static const NSInteger CalenorWLIdentityConfirmLimit = 2;
-static const NSInteger CalenorWLComfortSlotOrder[7] = {0, 1, 2, 3, 4, 6, 5};
+// R109：随机六槽（左侧 0-2：左上/左中/左下；右侧 3-5：右上/右中/右下）由 arc4random 真正随机选取。
 
 static UIImage *CalenorWLFXGlowImage(void) {
     static UIImage *image;
@@ -39,19 +39,6 @@ static UIImage *CalenorWLFXGlowImage(void) {
     return image;
 }
 
-static NSInteger CalenorWLComfortSlotSide(NSInteger slot) {
-    switch (slot) {
-        case 0: case 2: case 5: return -1;
-        case 1: case 3: case 6: return 1;
-        default: return 0;
-    }
-}
-
-static NSInteger CalenorWLMirrorComfortSlot(NSInteger slot) {
-    static const NSInteger mirror[7] = {1, 0, 3, 2, 4, 6, 5};
-    return mirror[slot >= 0 && slot < 7 ? slot : 0];
-}
-
 enum { CalenorWLSlotCount = 2 };
 
 @implementation CalenorWorldLyrics {
@@ -66,8 +53,6 @@ enum { CalenorWLSlotCount = 2 };
     NSString *_laidOutText[CalenorWLSlotCount];
     CalenorWLPlane _placement[CalenorWLSlotCount];
     CalenorWorldLyricsLine *_placedLine[CalenorWLSlotCount]; // R98：每句只在首次出现时按当前准星锚定一次
-    simd_float3 _projEye; // R98：投影用眼位低通（只滤走路晃动，不滤旋转）
-    BOOL _hasProjEye;
     CGSize _lastViewport;
     CGFloat _layoutWidth;
     UIFont *_font;
@@ -87,8 +72,8 @@ enum { CalenorWLSlotCount = 2 };
     BOOL _frameDirty;
     BOOL _motionActive[CalenorWLSlotCount];
     BOOL _randomSpawn;
-    NSInteger _slot[CalenorWLSlotCount], _side[CalenorWLSlotCount], _lastSide;
-    NSUInteger _sideRun, _slotSequence;
+    NSInteger _slot[CalenorWLSlotCount], _side[CalenorWLSlotCount], _lastSide, _lastSlot;
+    NSUInteger _sideRun;
     uint32_t _spawnSample[CalenorWLSlotCount];
     simd_float3 _offset[CalenorWLSlotCount];
     float _baseUnits[CalenorWLSlotCount], _projectionX[CalenorWLSlotCount], _projectionY[CalenorWLSlotCount];
@@ -152,7 +137,7 @@ enum { CalenorWLSlotCount = 2 };
     _renderDirty = YES;
     _sizeDirty[0] = _sizeDirty[1] = YES;
     float x = clampSetting(cfg.worldLyricsOffX, -6, 6, 0);
-    float y = clampSetting(cfg.worldLyricsOffY, -6, 6, 0.55f);
+    float y = clampSetting(cfg.worldLyricsOffY, -6, 6, 0.0f);
     float distance = clampSetting(cfg.worldLyricsBaseDist, 2, 20, 5);
     float tilt = clampSetting(cfg.worldLyricsYaw, -1.05f, 1.05f, 0);
     float randomRange = clampSetting(cfg.worldLyricsRandomRange, 0, 1, 0.5f);
@@ -162,21 +147,15 @@ enum { CalenorWLSlotCount = 2 };
         _offX = x; _offY = y; _distance = distance; _tilt = tilt; _randomRange = randomRange;
     }
     _blockHeight = clampSetting(cfg.worldLyricsBlockHeight, 0.35f, 2.20f, 0.60f); // R84：3D 极限大小 1.0→2.2
-    float oldFollow = _follow;
-    // R90：撤掉 R84 的 wl_follow 强制迁移，严格按用户配置值走（默认 0 = 世界锁定）。
-    _follow = clampSetting(cfg.worldLyricsFollow, 0, 1, 0.0f);
-    if (oldFollow != _follow) {
-        // 跟随档位切换：旧放置全部失效，下一帧按新档位重新生成快照。
-        _placement[0].placed = _placement[1].placed = NO;
-        _sizeDirty[0] = _sizeDirty[1] = YES;
-        _renderDirty = YES;
-    }
+    // R109：固定世界锁定——忽略旧配置里残留的 wl_follow（r26 默认 0.35 会让歌词跟镜头转）。
+    // 每句新歌词只在刷新那一帧按当前准星锚定，唱完前不再跟随镜头移动/旋转。
+    _follow = 0.0f;
     BOOL randomNow = cfg.worldLyricsRandomSpawn;
     if (randomNow != _randomSpawn) {
         _randomSpawn = randomNow;
         _sideRun = 0;
         _lastSide = 0;
-        _slotSequence = 0;
+        _lastSlot = -1;
         _placement[0].placed = _placement[1].placed = NO;
         _sizeDirty[0] = _sizeDirty[1] = YES;
         _renderDirty = YES;
@@ -379,28 +358,30 @@ enum { CalenorWLSlotCount = 2 };
     CalenorWorldLyricsLine *current = _manager.model.currentLine;
     if (reset || current != old) {
         _placement[current.slot].placed = NO;
+        _placedLine[current.slot] = nil;
         if (_randomSpawn) {
-            NSInteger slotIndex = CalenorWLComfortSlotOrder[_slotSequence % 7];
-            _slotSequence++;
-            NSInteger side = CalenorWLComfortSlotSide(slotIndex);
-            if (_sideRun >= 2 && side != 0 && side == _lastSide) {
-                slotIndex = CalenorWLMirrorComfortSlot(slotIndex);
+            // 真正随机六槽：不连续撞同一槽；同侧最多连续两句，第三句强制换另一侧。
+            NSInteger slotIndex = (NSInteger)arc4random_uniform(6);
+            if (slotIndex == _lastSlot) slotIndex = (slotIndex + 1 + (NSInteger)arc4random_uniform(5)) % 6;
+            NSInteger side = slotIndex < 3 ? -1 : 1;
+            if (_sideRun >= 2 && side == _lastSide) {
+                NSInteger base = (_lastSide < 0) ? 3 : 0;
+                slotIndex = base + (NSInteger)arc4random_uniform(3);
                 side = -side;
             }
             _slot[current.slot] = slotIndex;
             _side[current.slot] = side;
-            if (side == 0) {
-                _sideRun = 0;
-                _lastSide = 0;
-            } else {
-                _sideRun = side == _lastSide ? _sideRun + 1 : 1;
-                _lastSide = side;
-            }
+            _lastSlot = slotIndex;
+            _sideRun = (side == _lastSide) ? _sideRun + 1 : 1;
+            _lastSide = side;
             _spawnSample[current.slot] = arc4random();
         } else {
             _slot[current.slot] = 0;
             _side[current.slot] = 0;
             _spawnSample[current.slot] = 0;
+            _lastSlot = -1;
+            _sideRun = 0;
+            _lastSide = 0;
         }
         _sizeDirty[current.slot] = YES;
         _renderDirty = YES;
@@ -463,10 +444,9 @@ enum { CalenorWLSlotCount = 2 };
     _idleLowFps = NO;
     _sideRun = 0;
     _lastSide = 0;
-    _slotSequence = 0;
+    _lastSlot = -1;
     _placement[0].placed = _placement[1].placed = NO;
     _placedLine[0] = _placedLine[1] = nil;
-    _hasProjEye = NO;
     if (_canvas.superview) [[CalenorLayerHost shared] detachView:_canvas];
 }
 
@@ -533,11 +513,9 @@ enum { CalenorWLSlotCount = 2 };
     float units = _baseUnits[slot] * (1 + 0.018f * breath);
     CATransform3D transform;
     float depth = 0;
-    // R98：世界锁定投影只对眼位做很轻的低通（滤掉走路视角上下晃动/台阶抖动），
-    // 旋转仍用原始相机，所以转视角立即跟手；新句锚定仍用原始相机当前准星方向。
-    CalenorWLCamera projCam = camera;
-    if (_follow <= 0.001f && _hasProjEye) projCam.cameraToWorld.columns[3].xyz = _projEye;
-    BOOL projOK = CalenorWLProjectPlane(_placement[slot], projCam, _lastViewport,
+    // R109：固定世界锁定，投影直接用防撕裂原始相机（无眼位低通/无跟随），
+    // 刷新帧按当前准星落位后，句内镜头移动不会带着歌词走。
+    BOOL projOK = CalenorWLProjectPlane(_placement[slot], camera, _lastViewport,
                                          plane.bounds.size, units, lift, &transform, &depth);
     // R98：去掉 R95 的“视野外自动重新锚回准星”——它会让没唱完的句子跟着视角刷新；
     // 现在转走就是暂时离开画面，下一句开始才会在新准星方向重新出现。
@@ -566,19 +544,11 @@ enum { CalenorWLSlotCount = 2 };
     CalenorWorldLyricsLine *current = model.currentLine;
     BOOL hadPrevious = outgoing != nil;
 
-    BOOL worldLocked = _follow <= 0.001f;
-    // R34 修复：旧实现稳态 skipGrab 复用 _lastCamera，玩家转视角/移动后歌词永远粘在屏幕上；
-    // 世界锁定路线也必须每帧读相机（空闲 30Hz/15Hz 足以跟手且比每帧全重投影便宜）。
+    // R109：始终世界锁定，投影只用防撕裂原始相机（不使用平滑/跟随相机）。
     BOOL skipGrab = NO;
     CalenorWLCamera camera = _lastCamera;
     uintptr_t world = _world, client = _client;
-    CalenorGameCameraStatus status;
-    if (worldLocked) {
-        // 世界锁定：投影用防撕裂校验后的原始相机，不走指数平滑，避免转视角时轻微摇摆。
-        status = CalenorGameCameraCopyRawCamera(&camera, &world, &client);
-    } else {
-        status = CalenorGameCameraCopyCamera(&camera, &world, &client);
-    }
+    CalenorGameCameraStatus status = CalenorGameCameraCopyRawCamera(&camera, &world, &client);
     if (status != CalenorGameCameraReady) {
         _renderDirty = YES;
         _cameraMissFrames++;
@@ -629,24 +599,6 @@ enum { CalenorWLSlotCount = 2 };
     _cameraChanged = cameraChanged;
     _lastCamera = camera;
     _hasCamera = YES;
-    if (_follow <= 0.001f) {
-        simd_float3 rawEye = camera.cameraToWorld.columns[3].xyz;
-        if (!_hasProjEye || !isfinite(rawEye.x) || !isfinite(rawEye.y) || !isfinite(rawEye.z)) {
-            _projEye = rawEye; _hasProjEye = YES;
-        } else {
-            simd_float3 d = rawEye - _projEye;
-            float dist2 = simd_dot(d, d);
-            if (dist2 > 16.0f) {
-                _projEye = rawEye; // 大跳（世界切换/传送）立即对齐，不拖尾
-            } else {
-                float tau = 0.060f; // 约 3-4 帧，压掉走路晃动又不明显滞后
-                float a = 1.0f - expf(-fmaxf(dt, 0.001f) / tau);
-                _projEye = _projEye + d * a;
-            }
-        }
-    } else {
-        _hasProjEye = NO;
-    }
     if (!CGSizeEqualToSize(viewport, _lastViewport)) {
         _lastViewport = viewport;
         _renderDirty = YES;

@@ -152,7 +152,7 @@ static UIImage *lyricSwatch(NSInteger palette) {
         float distance = (float)finiteClamp(cfg.worldLyricsBaseDist, 2, 20, 5);
         float blockHeight = (float)finiteClamp(cfg.worldLyricsBlockHeight, .35, 2.20, .60);
         float x = (float)finiteClamp(cfg.worldLyricsOffX, -6, 6, 0) * .30f;
-        float y = ((float)finiteClamp(cfg.worldLyricsOffY, -6, 6, .55) - .55f) * .23f - distance * .095f;
+        float y = (float)finiteClamp(cfg.worldLyricsOffY, -6, 6, 0.0f) * .23f - distance * .095f;
         CalenorWLCamera camera = CalenorWLMakeLocalCamera(0, 0, (float)(w / viewport.height));
         CalenorWLPlane sample = {0};
         CalenorWLPlacePlane(&sample, camera, (simd_float3){x, y, -distance}, -.16f, 1, 0);
@@ -598,11 +598,9 @@ typedef void (^CalenorLyricValueChange)(float value);
 
     UIStackView *motion = card();
     __weak CalenorLyricSettingsView *weakSelf = self;
-    [self addSlider:@"镜头跟随（0%=钉世界原位，默认）" keywords:@"3D 空间 跟随 松弛 惯性 固定 世界锚定" value:cfg.worldLyricsFollow min:0 max:1 step:.01 format:@"%.0f%%" factor:100 world:YES enabled:YES
-             change:^(float v) { cfg.worldLyricsFollow = v; } to:motion];
-    [self addToggle:@"随机刷新位置" keywords:@"3D 空间 随机 换边 散布 准星周围" on:cfg.worldLyricsRandomSpawn world:YES appearance:NO
+    [self addToggle:@"随机位置刷新" keywords:@"3D 空间 随机 换边 散布 准星周围 左上 左中 左下 右上 右中 右下" on:cfg.worldLyricsRandomSpawn world:YES appearance:NO
               change:^(float v) { cfg.worldLyricsRandomSpawn = v != 0; [weakSelf rebuildSections]; } to:motion];
-    [self addSlider:@"随机幅度" keywords:@"3D 空间 随机 槽位 环半径 散布 范围 换边 幅度" value:cfg.worldLyricsRandomRange min:0 max:1 step:.01 format:@"%.0f%%" factor:100 world:YES enabled:cfg.worldLyricsRandomSpawn
+    [self addSlider:@"随机范围" keywords:@"3D 空间 随机 槽位 环半径 散布 范围 换边 幅度" value:cfg.worldLyricsRandomRange min:0 max:1 step:.01 format:@"%.0f%%" factor:100 world:YES enabled:cfg.worldLyricsRandomSpawn
              change:^(float v) { cfg.worldLyricsRandomRange = v; } to:motion];
     [self addToggle:@"呼吸动效" keywords:@"3D 空间 浮动 缩放" on:cfg.worldLyricsBreathOn world:YES appearance:NO
               change:^(float v) { cfg.worldLyricsBreathOn = v != 0; } to:motion];

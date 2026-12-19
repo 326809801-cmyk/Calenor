@@ -286,7 +286,7 @@ static NSString *const kLegacyFBY        = @"FB_Y";
 - (CGFloat)worldLyricsFadeFar { return [self floatForKey:kCalenorWorldLyricsFadeFar default:14.0]; }
 - (CGFloat)worldLyricsOffX { return [self floatForKey:kCalenorWorldLyricsOffX default:0.0]; }
 - (void)setWorldLyricsOffX:(CGFloat)v { [self setFloat:v forKey:kCalenorWorldLyricsOffX]; }
-- (CGFloat)worldLyricsOffY { return [self floatForKey:kCalenorWorldLyricsOffY default:0.55]; }
+- (CGFloat)worldLyricsOffY { return [self floatForKey:kCalenorWorldLyricsOffY default:0.0]; } // R109：默认正对准星（旧版默认 0.55 会偏上）
 - (void)setWorldLyricsOffY:(CGFloat)v { [self setFloat:v forKey:kCalenorWorldLyricsOffY]; }
 - (CGFloat)worldLyricsBaseDist { return [self floatForKey:kCalenorWorldLyricsBaseDist default:5.0]; }
 - (void)setWorldLyricsBaseDist:(CGFloat)v { [self setFloat:v forKey:kCalenorWorldLyricsBaseDist]; }

@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-74-R108
+Version: 1.9.21-75-R109
 Architecture: iphoneos-arm64
-Description: Calenor R108 · 视觉美化内嵌资源注入器 + 控制台页缓存回退修复版
+Description: Calenor R109 · 3D歌词字体/世界锚定/随机位置（左上左中左下/右上右中右下）
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

@@ -87,14 +87,15 @@ BOOL CalenorWLPlacePlane(CalenorWLPlane *plane, CalenorWLCamera camera,
     return NO;
 }
 
-static const simd_float2 CalenorWLSlotBlockOffsets[7] = {
-    {-6.0f,  4.0f},  // 0 left-up
-    { 6.0f,  4.0f},  // 1 right-up
-    {-6.0f,  0.0f},  // 2 left-middle
-    { 6.0f,  0.0f},  // 3 right-middle
-    { 0.0f,  4.0f},  // 4 center-up
-    {-6.0f, -4.0f},  // 5 left-down
-    { 6.0f, -4.0f},  // 6 right-down
+// R109：随机位置六槽（单位=屏幕 NDC，x 右为正/y 上为正；乘 randomRange 后围绕准星缩放）。
+// 0-2 左侧（左上/左中/左下），3-5 右侧（右上/右中/右下）；关闭随机时回到准星正中。
+static const simd_float2 CalenorWLSlotNdcOffsets[6] = {
+    {-0.50f,  0.34f}, // 0 left-up
+    {-0.60f,  0.00f}, // 1 left-middle（最左）
+    {-0.50f, -0.34f}, // 2 left-down
+    { 0.50f,  0.34f}, // 3 right-up
+    { 0.60f,  0.00f}, // 4 right-middle（最右）
+    { 0.50f, -0.34f}, // 5 right-down
 };
 
 simd_float3 CalenorWLSidePlacement(CGSize canvas, float desiredUnits, float distance,
@@ -113,28 +114,18 @@ simd_float3 CalenorWLSidePlacement(CGSize canvas, float desiredUnits, float dist
         centerY = ly * fy / distance;
     } else {
         float range = isfinite(randomRange) ? fmaxf(0, fminf(1, randomRange)) : .5f;
-        NSInteger slotIndex = slot >= 0 && slot < 7 ? slot : 0;
-        simd_float2 block = CalenorWLSlotBlockOffsets[slotIndex];
-        const float heatNDC = 0.30f;
-        float minXBlock = heatNDC * distance * invFx;
-        float jitterX = 2.0f * ((float)(sample & 0xFFFF) / 65535.0f - .5f);
-        float jitterY = 2.0f * ((float)(sample >> 16) / 65535.0f - .5f);
-        float jitterXBlock = .30f * range * jitterX;
-        float jitterYBlock = .30f * range * jitterY;
-        float lx;
-        if (block.x == 0) {
-            lx = jitterXBlock;
-        } else {
-            float sign = block.x < 0 ? -1 : 1;
-            float absX = fabsf(block.x);
-            lx = sign * (minXBlock + range * (absX - minXBlock)) + jitterXBlock;
-        }
-        float randomY = fmaxf(-4.0f, fminf(4.0f, range * block.y + jitterYBlock));
-        float manualY = fmaxf(-6.0f, fminf(6.0f, offY));
-        lx = fmaxf(-6.0f, fminf(6.0f, lx + fmaxf(-6.0f, fminf(6.0f, offX))));
-        float ly = fmaxf(-8.0f, fminf(8.0f, randomY + manualY));
-        centerX = lx * fx / distance;
-        centerY = ly * fy / distance;
+        NSInteger slotIndex = slot >= 0 && slot < 6 ? slot : 0;
+        simd_float2 ndcBase = CalenorWLSlotNdcOffsets[slotIndex];
+        // 小抖动（±0.05 NDC，随 range 缩放）让同一侧位置不完全死板；sample 每句随机一次。
+        float jx = ((float)(sample & 0xFFFF) / 65535.0f - .5f) * 0.10f * range;
+        float jy = ((float)((sample >> 16) & 0xFFFF) / 65535.0f - .5f) * 0.10f * range;
+        float manualX = fmaxf(-6.0f, fminf(6.0f, offX)) * fx / distance;
+        float manualY = fmaxf(-6.0f, fminf(6.0f, offY)) * fy / distance;
+        centerX = ndcBase.x * range + jx + manualX;
+        centerY = ndcBase.y * range + jy + manualY;
+        // 夹在安全区里，避免文字中心被甩出屏幕；文字尺寸随后按剩余空间自动缩小。
+        centerX = fmaxf(-0.70f, fminf(0.70f, centerX));
+        centerY = fmaxf(-0.80f, fminf(0.80f, centerY));
     }
     // Reserve room for breath scaling and lift; keep a positive floor for offscreen slots.
     float width = fmaxf(.001f, 2 * (.95f - fabsf(centerX)) * distance * invFx / fmaxf(1, (float)canvas.width));
