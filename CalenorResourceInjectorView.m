@@ -476,8 +476,8 @@ static BOOL RIDirExists(NSString *path) {
     }
     *yPtr += listH + 12.0;
 
-    // 一键注入（全部资源包自动整合）+ 撤销/清理
-    UIView *actions = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:106];
+    // 一键注入（全部资源包自动整合）+ 撤销 / 全部还原 / 清理缓存
+    UIView *actions = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:150];
     __weak typeof(self) wself = self;
     UIButton *inject = [self riButton:@"开始注入" style:RIBtnStylePrimary frame:CGRectMake(14, 10, cw - 28, 42) handler:^{
         __strong typeof(wself) s = wself;
@@ -493,18 +493,28 @@ static BOOL RIDirExists(NSString *path) {
         if (!s) return;
         [s runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] undoLastResourceInjection]; }];
     }];
-    UIButton *clean = [self riButton:@"清理缓存" style:RIBtnStyleDanger frame:CGRectMake(14 + bw + gap, 60, bw, 34) handler:^{
+    UIButton *restoreAll = [self riButton:@"全部还原" style:RIBtnStyleSecondary frame:CGRectMake(14 + bw + gap, 60, bw, 34) handler:^{
         __strong typeof(wself) s = wself;
         if (!s) return;
-        [s confirmTitle:@"清理游戏缓存" message:@"会把匹配到的缓存文件移到备份目录（可回滚），确定继续？" actionTitle:@"清理" handler:^{
+        [s confirmTitle:@"全部还原" message:@"会把所有注入和清理缓存的备份恢复回原始状态（含以前旧备份），确定？" actionTitle:@"全部还原" handler:^{
+            __strong typeof(wself) s2 = wself;
+            if (!s2) return;
+            [s2 runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] restoreAllInjections]; }];
+        }];
+    }];
+    UIButton *clean = [self riButton:@"清理游戏缓存" style:RIBtnStyleSecondary frame:CGRectMake(14, 102, cw - 28, 34) handler:^{
+        __strong typeof(wself) s = wself;
+        if (!s) return;
+        [s confirmTitle:@"清理游戏缓存" message:@"会把匹配到的缓存文件移到备份目录（可用“全部还原”恢复），确定继续？" actionTitle:@"清理" handler:^{
             __strong typeof(wself) s2 = wself;
             if (!s2) return;
             [s2 runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] cleanGameCache]; }];
         }];
     }];
     [actions addSubview:undo];
+    [actions addSubview:restoreAll];
     [actions addSubview:clean];
-    *yPtr += 106.0 + 12.0;
+    *yPtr += 150.0 + 12.0;
 }
 
 - (void)buildResourceQueueTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr {

@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-83-R117
+Version: 1.9.21-84-R118
 Architecture: iphoneos-arm64
-Description: Calenor R117 · 音乐面板文字热修+资源注入器优先级列表/封面/一键注入/成功音效
+Description: Calenor R118 · 资源注入器JSON自动整合+全部还原/多层撤销修复+优先级列表封面+UI优化
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

@@ -21,6 +21,9 @@ static NSString * const kRIPluginPathsKey     = @"Plugin_QueuePaths";
 static NSString * const kRITargetOverrideKey  = @"CalenorResInjectTargetDir";
 static NSString * const kRILastBackupResKey   = @"CalenorResInjectLastBackup.resource";
 static NSString * const kRILastBackupPluginKey = @"CalenorResInjectLastBackup.plugin";
+static NSString * const kRIResBackupStackKey    = @"CalenorResInjectBackupStack.resource";
+static NSString * const kRIPluginBackupStackKey = @"CalenorResInjectBackupStack.plugin";
+static NSString * const kRICacheBackupStackKey  = @"CalenorResInjectBackupStack.cache";
 
 static NSString * const kRIDocsMCPacks     = @"MCPacks";
 static NSString * const kRIDocsMCPPlugins  = @"MCP_plugins";
@@ -384,7 +387,12 @@ static BOOL RICopyFileWithBackup(NSString *src, NSString *dst, NSString *backupF
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL existed = [fm fileExistsAtPath:dst];
     NSError *err = nil;
-    if (!RIBackupDestination(dst, backupFilesDir, rel, replaced, &err)) return NO;
+    if (existed && [replaced containsObject:rel]) {
+        // R118：同一轮多包覆盖同一文件时，只保留最早（原版）那次备份，后续直接覆盖，避免重复 replaced 导致撤销失败
+        [fm removeItemAtPath:dst error:nil];
+    } else {
+        if (!RIBackupDestination(dst, backupFilesDir, rel, replaced, &err)) return NO;
+    }
     NSString *parent = dst.stringByDeletingLastPathComponent;
     if (![fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:&err]) return NO;
     if (![fm copyItemAtPath:src toPath:dst error:&err]) return NO;
@@ -392,10 +400,136 @@ static BOOL RICopyFileWithBackup(NSString *src, NSString *dst, NSString *backupF
     return YES;
 }
 
+
+#pragma mark - R118 保守 JSON 深度合并（对象/数组按 key 合，标量冲突高优先级胜）
+
+static id _Nullable RIDeepMergeJSON(id base, id overlay, NSInteger *conflicts) {
+    if (!overlay || overlay == [NSNull null]) return base;
+    if (!base) return overlay;
+    if ([base isKindOfClass:[NSDictionary class]] && [overlay isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *out = [base mutableCopy];
+        for (id key in (NSDictionary *)overlay) {
+            id ov = ((NSDictionary *)overlay)[key];
+            id bv = out[key];
+            if (!bv) { out[key] = ov; continue; }
+            if ([bv isEqual:ov]) continue;
+            if (([bv isKindOfClass:[NSDictionary class]] && [ov isKindOfClass:[NSDictionary class]]) ||
+                ([bv isKindOfClass:[NSArray class]] && [ov isKindOfClass:[NSArray class]])) {
+                id merged = RIDeepMergeJSON(bv, ov, conflicts);
+                if (merged) out[key] = merged;
+            } else if ([bv isKindOfClass:[NSNumber class]] && [ov isKindOfClass:[NSNumber class]]) {
+                out[key] = ov; // 数字冲突高优先级覆盖（含 format_version 等）
+                (*conflicts)++;
+            } else {
+                (*conflicts)++; // 标量/类型冲突：高优先级覆盖
+                out[key] = ov;
+            }
+        }
+        return out;
+    }
+    if ([base isKindOfClass:[NSArray class]] && [overlay isKindOfClass:[NSArray class]]) {
+        NSArray *ba = base, *oa = overlay;
+        // 优先按 identifier/name/id/path/uuid 唯一键合并数组里的字典元素（如 render_controllers/UI 定义）
+        NSArray<NSString *> *candidateKeys = @[@"identifier", @"name", @"id", @"path", @"uuid"];
+        NSString *sharedKey = nil;
+        BOOL allDict = YES;
+        for (id x in ba) if (![x isKindOfClass:[NSDictionary class]]) { allDict = NO; break; }
+        if (allDict) for (id x in oa) if (![x isKindOfClass:[NSDictionary class]]) { allDict = NO; break; }
+        if (allDict) {
+            for (NSString *k in candidateKeys) {
+                BOOL ok = YES;
+                for (NSDictionary *d in ba) { id v = d[k]; if (![v isKindOfClass:[NSString class]] && ![v isKindOfClass:[NSNumber class]]) { ok = NO; break; } }
+                if (!ok) continue;
+                for (NSDictionary *d in oa) { id v = d[k]; if (![v isKindOfClass:[NSString class]] && ![v isKindOfClass:[NSNumber class]]) { ok = NO; break; } }
+                if (ok) { sharedKey = k; break; }
+            }
+        }
+        if (sharedKey) {
+            NSMutableArray *out = [ba mutableCopy];
+            NSMutableDictionary<NSString *, NSNumber *> *indexByKey = [NSMutableDictionary dictionary];
+            for (NSUInteger i = 0; i < out.count; i++) {
+                id v = ((NSDictionary *)out[i])[sharedKey];
+                if (v) indexByKey[[v description]] = @(i);
+            }
+            for (NSDictionary *od in oa) {
+                id v = od[sharedKey];
+                if (!v) { [out addObject:od]; continue; }
+                NSNumber *idx = indexByKey[[v description]];
+                if (idx) {
+                    id merged = RIDeepMergeJSON(out[idx.unsignedIntegerValue], od, conflicts);
+                    if (merged) out[idx.unsignedIntegerValue] = merged;
+                } else {
+                    indexByKey[[v description]] = @(out.count);
+                    [out addObject:od];
+                }
+            }
+            return out;
+        }
+        // 原始值数组（如 render_controllers 字符串列表）：并集去重，保留两边内容
+        BOOL allPrimitives = YES;
+        for (id x in ba) if ([x isKindOfClass:[NSDictionary class]] || [x isKindOfClass:[NSArray class]]) { allPrimitives = NO; break; }
+        if (allPrimitives) for (id x in oa) if ([x isKindOfClass:[NSDictionary class]] || [x isKindOfClass:[NSArray class]]) { allPrimitives = NO; break; }
+        if (allPrimitives) {
+            NSMutableArray *out = [ba mutableCopy];
+            for (id x in oa) if (![out containsObject:x]) [out addObject:x];
+            return out;
+        }
+        // 其它数组结构无法安全合并：整体按高优先级覆盖并记冲突
+        if (![ba isEqual:oa]) (*conflicts)++;
+        return oa;
+    }
+    if ([base isEqual:overlay]) return base;
+    (*conflicts)++;
+    return overlay; // 根类型不一致：高优先级覆盖
+}
+
+static BOOL RIMergeJSONFileWithBackup(NSString *src, NSString *dst, NSString *backupFilesDir, NSString *rel,
+                                      NSMutableArray<NSString *> *replaced, NSInteger *conflictsOut) {
+    if (![[src pathExtension].lowercaseString isEqualToString:@"json"]) return NO;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:dst]) return NO;
+    NSData *sd = [NSData dataWithContentsOfFile:src];
+    NSData *dd = [NSData dataWithContentsOfFile:dst];
+    if (!sd || !dd) return NO;
+    id so = [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil];
+    id dobj = [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil];
+    if (!so || !dobj) return NO;
+    // 仅处理根容器为 object/array 的合法 JSON；其它/损坏 JSON 走普通文件覆盖兜底
+    if (!([so isKindOfClass:[NSDictionary class]] || [so isKindOfClass:[NSArray class]])) return NO;
+    if (!([dobj isKindOfClass:[NSDictionary class]] || [dobj isKindOfClass:[NSArray class]])) return NO;
+    NSInteger conflicts = 0;
+    id merged = RIDeepMergeJSON(dobj, so, &conflicts);
+    if (!merged) return NO;
+    NSData *outData = [NSJSONSerialization dataWithJSONObject:merged options:0 error:nil];
+    if (!outData) return NO;
+    NSString *tmp = [dst stringByAppendingString:@".calenor_merge_tmp"];
+    if (![outData writeToFile:tmp options:NSDataWritingAtomic error:nil]) return NO;
+    NSError *err = nil;
+    BOOL alreadyBacked = [replaced containsObject:rel];
+    if (alreadyBacked) {
+        [fm removeItemAtPath:dst error:nil];
+    } else if (!RIBackupDestination(dst, backupFilesDir, rel, replaced, &err)) {
+        [fm removeItemAtPath:tmp error:nil];
+        return NO;
+    }
+    if (![fm moveItemAtPath:tmp toPath:dst error:&err]) {
+        // 写回失败：尽力恢复原文件，避免丢失原版
+        if (!alreadyBacked) {
+            NSString *bk = [backupFilesDir stringByAppendingPathComponent:rel];
+            if ([fm fileExistsAtPath:bk]) [fm moveItemAtPath:bk toPath:dst error:nil];
+        }
+        [fm removeItemAtPath:tmp error:nil];
+        return NO;
+    }
+    if (conflictsOut) *conflictsOut += conflicts;
+    return YES;
+}
+
 /// 递归合并 src 到 dst：目录只合并不整体替换，同名文件先备份再覆盖，绝不丢原版其余文件。
 static void RIMergeDirectory(NSString *srcDir, NSString *dstDir, NSString *backupFilesDir, NSString *relPrefix,
                              BOOL rootLevel, NSMutableArray<NSString *> *added, NSMutableArray<NSString *> *replaced,
-                             NSInteger *success, NSInteger *fail) {
+                             NSInteger *success, NSInteger *fail,
+                             NSInteger *jsonMerged, NSInteger *jsonConflicts) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:srcDir error:nil];
     if (!items) { (*fail)++; return; }
@@ -418,10 +552,16 @@ static void RIMergeDirectory(NSString *srcDir, NSString *dstDir, NSString *backu
                 NSError *err = nil;
                 if (!RIBackupDestination(dst, backupFilesDir, rel, replaced, &err)) { (*fail)++; continue; }
             }
-            RIMergeDirectory(src, dst, backupFilesDir, rel, NO, added, replaced, success, fail);
+            RIMergeDirectory(src, dst, backupFilesDir, rel, NO, added, replaced, success, fail, jsonMerged, jsonConflicts);
         } else {
-            if (RICopyFileWithBackup(src, dst, backupFilesDir, rel, added, replaced)) (*success)++;
-            else (*fail)++;
+            BOOL mergedJSON = NO;
+            if (jsonMerged && [[item pathExtension].lowercaseString isEqualToString:@"json"] && [fm fileExistsAtPath:dst]) {
+                mergedJSON = RIMergeJSONFileWithBackup(src, dst, backupFilesDir, rel, replaced, jsonConflicts);
+                if (mergedJSON) (*jsonMerged)++;
+            }
+            if (mergedJSON) { (*success)++; }
+            else if (RICopyFileWithBackup(src, dst, backupFilesDir, rel, added, replaced)) { (*success)++; }
+            else { (*fail)++; }
         }
     }
 }
@@ -830,9 +970,50 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     return dir;
 }
 
-- (NSDictionary<NSString *, id> *)riUndoBackupForKey:(NSString *)key label:(NSString *)label {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSString *backupDir = [ud stringForKey:key];
+- (NSArray<NSString *> *)riBackupStackForKey:(NSString *)key {
+    id v = [[NSUserDefaults standardUserDefaults] arrayForKey:key];
+    if (![v isKindOfClass:[NSArray class]]) return @[];
+    NSMutableArray *out = [NSMutableArray array];
+    for (id x in (NSArray *)v) if ([x isKindOfClass:[NSString class]] && [(NSString *)x length]) [out addObject:x];
+    return out;
+}
+
+- (void)riPushBackupDir:(NSString *)dir forStackKey:(NSString *)key {
+    if (!dir.length || !key.length) return;
+    NSMutableArray<NSString *> *stack = [[self riBackupStackForKey:key] mutableCopy];
+    [stack removeObject:dir];
+    [stack addObject:dir];
+    [[NSUserDefaults standardUserDefaults] setObject:stack forKey:key];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+}
+
+- (void)riPopBackupDir:(NSString *)dir forStackKey:(NSString *)key {
+    if (!dir.length || !key.length) return;
+    NSMutableArray<NSString *> *stack = [[self riBackupStackForKey:key] mutableCopy];
+    [stack removeObject:dir];
+    [[NSUserDefaults standardUserDefaults] setObject:stack forKey:key];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+}
+
+// 在 backupRoot 里找最新一个指定 kind 的备份（兼容 R115/R116 遗留备份、旧版本未写入栈的情况）
+- (nullable NSString *)riNewestBackupDirOfKind:(NSString *)kind {
+    NSString *root = [self backupRoot];
+    NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:root error:nil] ?: @[];
+    NSArray<NSString *> *sorted = [names sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *name in [sorted reverseObjectEnumerator]) {
+        NSString *dir = [root stringByAppendingPathComponent:name];
+        if (!RIIsDirectory(dir)) continue;
+        NSData *md = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"meta.json"]];
+        id obj = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        NSString *k = ((NSDictionary *)obj)[@"kind"];
+        if (kind.length == 0 || [k isEqualToString:kind]) return dir;
+    }
+    return nil;
+}
+
+// 对单个有 meta.json 的备份执行恢复（用 move 把备份文件还原；成功返回 ok=YES 时删除该备份目录）
+- (NSDictionary<NSString *, id> *)riUndoBackupDir:(NSString *)backupDir label:(NSString *)label {
     if (!backupDir.length || !RIIsDirectory(backupDir)) {
         return RIMakeResult(NO, 0, 0, [NSString stringWithFormat:@"没有可撤销的%@注入记录", label], nil);
     }
@@ -849,9 +1030,12 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *filesDir = [backupDir stringByAppendingPathComponent:@"files"];
     NSInteger okCount = 0, failCount = 0;
+    NSMutableSet<NSString *> *seenAdded = [NSMutableSet set];
     for (id v in added) {
         if (![v isKindOfClass:[NSString class]]) continue;
         NSString *rel = (NSString *)v;
+        if ([seenAdded containsObject:rel]) continue; // R118：旧备份可能有重复条目，去重避免误报失败
+        [seenAdded addObject:rel];
         NSString *dst = [target stringByAppendingPathComponent:rel];
         if (!RIPathInside(dst, target)) continue;
         if ([fm fileExistsAtPath:dst]) {
@@ -859,12 +1043,20 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
             if ([fm removeItemAtPath:dst error:&err]) okCount++; else failCount++;
         }
     }
+    NSMutableSet<NSString *> *seenReplaced = [NSMutableSet set];
     for (id v in replaced) {
         if (![v isKindOfClass:[NSString class]]) continue;
         NSString *rel = (NSString *)v;
+        if ([seenReplaced containsObject:rel]) continue;
+        [seenReplaced addObject:rel];
         NSString *bk = [filesDir stringByAppendingPathComponent:rel];
         NSString *dst = [target stringByAppendingPathComponent:rel];
-        if (!RIPathInside(dst, target) || ![fm fileExistsAtPath:bk]) continue;
+        if (!RIPathInside(dst, target)) continue;
+        if (![fm fileExistsAtPath:bk]) {
+            // 备份文件不在（可能是同一文件多次覆盖或已被人工移动）：记失败，不静默当成功
+            failCount++;
+            continue;
+        }
         NSError *err = nil;
         if ([fm fileExistsAtPath:dst]) [fm removeItemAtPath:dst error:nil];
         if (![fm fileExistsAtPath:dst.stringByDeletingLastPathComponent])
@@ -873,20 +1065,114 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     }
     if (failCount == 0) {
         [fm removeItemAtPath:backupDir error:nil];
-        [ud removeObjectForKey:key];
-        [ud synchronize];
     }
     NSString *msg = [NSString stringWithFormat:@"撤销完成：恢复/移除 %ld 项，失败 %ld 项", (long)okCount, (long)failCount];
     NSLog(@"[Calenor][ResInject] %@ (%@)", msg, backupDir);
     return RIMakeResult(failCount == 0, okCount, failCount, msg, backupDir);
 }
 
+- (NSDictionary<NSString *, id> *)riUndoBackupForKey:(NSString *)key stackKey:(NSString *)stackKey kind:(NSString *)kind label:(NSString *)label {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *backupDir = nil;
+    NSArray<NSString *> *stack = [self riBackupStackForKey:stackKey];
+    if (stack.count > 0 && RIIsDirectory(stack.lastObject)) backupDir = stack.lastObject;
+    if (!backupDir.length) {
+        NSString *legacy = [ud stringForKey:key];
+        if (legacy.length && RIIsDirectory(legacy)) backupDir = legacy;
+    }
+    if (!backupDir.length) backupDir = [self riNewestBackupDirOfKind:kind];
+    if (!backupDir.length) return RIMakeResult(NO, 0, 0, [NSString stringWithFormat:@"没有可撤销的%@注入记录", label], nil);
+    NSDictionary *res = [self riUndoBackupDir:backupDir label:label];
+    if ([res[@"ok"] boolValue]) {
+        [self riPopBackupDir:backupDir forStackKey:stackKey];
+        NSString *legacy = [ud stringForKey:key];
+        if (legacy.length && [legacy isEqualToString:backupDir]) {
+            [ud removeObjectForKey:key]; [ud synchronize];
+        }
+    }
+    return res;
+}
+
 - (NSDictionary<NSString *, id> *)undoLastResourceInjection {
-    return [self riUndoBackupForKey:kRILastBackupResKey label:@"资源包"];
+    return [self riUndoBackupForKey:kRILastBackupResKey stackKey:kRIResBackupStackKey kind:@"resource" label:@"资源包"];
 }
 
 - (NSDictionary<NSString *, id> *)undoLastPluginInjection {
-    return [self riUndoBackupForKey:kRILastBackupPluginKey label:@"MCP 插件"];
+    return [self riUndoBackupForKey:kRILastBackupPluginKey stackKey:kRIPluginBackupStackKey kind:@"plugin" label:@"MCP 插件"];
+}
+
+// R118：一键还原全部历史备份（资源注入 / 插件注入 / 清理缓存备份，含旧版本遗留目录）。
+- (NSDictionary<NSString *, id> *)restoreAllInjections {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *root = [self backupRoot];
+    NSMutableOrderedSet<NSString *> *dirs = [NSMutableOrderedSet orderedSet];
+    for (NSString *k in @[kRIResBackupStackKey, kRIPluginBackupStackKey, kRICacheBackupStackKey]) {
+        for (NSString *d in [self riBackupStackForKey:k]) if (RIIsDirectory(d)) [dirs addObject:d];
+    }
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    for (NSString *k in @[kRILastBackupResKey, kRILastBackupPluginKey]) {
+        NSString *d = [ud stringForKey:k];
+        if (d.length && RIIsDirectory(d)) [dirs addObject:d];
+    }
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:root error:nil] ?: @[];
+    NSArray<NSString *> *sorted = [names sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        return [b compare:a]; // 时间戳目录名倒序：新→旧
+    }];
+    for (NSString *n in sorted) {
+        NSString *d = [root stringByAppendingPathComponent:n];
+        if (RIIsDirectory(d)) [dirs addObject:d];
+    }
+    NSArray<NSString *> *ordered = dirs.array;
+    // 按目录名倒序处理（新的先还原；无时间戳名的按当前顺序兜底）
+    ordered = [ordered sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        return [b.lastPathComponent compare:a.lastPathComponent];
+    }];
+    NSInteger restored = 0, removed = 0, failed = 0;
+    NSMutableArray<NSString *> *failNotes = [NSMutableArray array];
+    for (NSString *dir in ordered) {
+        if (!RIIsDirectory(dir)) continue;
+        NSString *metaPath = [dir stringByAppendingPathComponent:@"meta.json"];
+        if ([fm fileExistsAtPath:metaPath]) {
+            NSData *md = [NSData dataWithContentsOfFile:metaPath];
+            id obj = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSString *label = [((NSDictionary *)obj)[@"kind"] isEqualToString:@"plugin"] ? @"MCP 插件" : @"资源包";
+                NSDictionary *r = [self riUndoBackupDir:dir label:label];
+                restored += [r[@"success"] integerValue];
+                failed += [r[@"fail"] integerValue];
+                if ([r[@"ok"] boolValue]) removed++; else [failNotes addObject:dir.lastPathComponent];
+                continue;
+            }
+            // meta 损坏：保留目录，计失败
+            failed++; [failNotes addObject:dir.lastPathComponent];
+            continue;
+        }
+        // 无 meta：清理缓存时移走的原版/缓存文件，按相对 gameDataRoot 路径放回缺失位置
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:dir];
+        NSString *relPath;
+        BOOL anyLeft = NO;
+        while ((relPath = [en nextObject])) {
+            NSString *src = [dir stringByAppendingPathComponent:relPath];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:src isDirectory:&isDir] || isDir) continue;
+            NSString *dst = [[self gameDataRoot] stringByAppendingPathComponent:relPath];
+            if ([fm fileExistsAtPath:dst]) { anyLeft = YES; continue; } // 已存在不覆盖
+            NSString *parent = dst.stringByDeletingLastPathComponent;
+            if (![fm fileExistsAtPath:parent]) [fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:nil];
+            NSError *err = nil;
+            if ([fm moveItemAtPath:src toPath:dst error:&err]) restored++; else { failed++; anyLeft = YES; }
+        }
+        if (!anyLeft) { [fm removeItemAtPath:dir error:nil]; removed++; }
+    }
+    for (NSString *k in @[kRIResBackupStackKey, kRIPluginBackupStackKey, kRICacheBackupStackKey]) {
+        [ud removeObjectForKey:k];
+    }
+    for (NSString *k in @[kRILastBackupResKey, kRILastBackupPluginKey]) [ud removeObjectForKey:k];
+    [ud synchronize];
+    NSString *msg = [NSString stringWithFormat:@"全部还原完成：恢复/移除 %ld 项，清理 %ld 个备份目录，失败 %ld 项", (long)restored, (long)removed, (long)failed];
+    if (failNotes.count) msg = [msg stringByAppendingFormat:@"（未完成：%@）", [failNotes componentsJoinedByString:@", "]];
+    NSLog(@"[Calenor][ResInject] %@", msg);
+    return RIMakeResult(failed == 0, restored + removed, failed, msg, nil);
 }
 
 #pragma mark 资源包注入
@@ -950,6 +1236,7 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     NSMutableArray<NSString *> *added = [NSMutableArray array];
     NSMutableArray<NSString *> *replaced = [NSMutableArray array];
     NSInteger success = 0;
+    NSInteger jsonMerged = 0, jsonConflicts = 0; // R118：保守 JSON 深度合并计数
     NSMutableArray<NSString *> *orderLog = [NSMutableArray array];
     for (NSDictionary *item in resolved) {
         NSString *src = item[@"src"];
@@ -957,7 +1244,7 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
         NSString *tempDir = item[@"tempDir"];
         [orderLog addObject:[NSString stringWithFormat:@"%@(%ld)", src.lastPathComponent, (long)[item[@"score"] integerValue]]];
         NSInteger beforeOK = success, beforeFail = fail;
-        RIMergeDirectory(packRoot, target, filesDir, @"", YES, added, replaced, &success, &fail);
+        RIMergeDirectory(packRoot, target, filesDir, @"", YES, added, replaced, &success, &fail, &jsonMerged, &jsonConflicts);
         if (success == beforeOK && fail > beforeFail) {
             NSLog(@"[Calenor][ResInject] 注入失败: %@", src.lastPathComponent);
         } else {
@@ -970,16 +1257,20 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
         RIWriteMeta(backupDir, @"resource", target, added, replaced);
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         [ud setObject:backupDir forKey:kRILastBackupResKey];
+        [self riPushBackupDir:backupDir forStackKey:kRIResBackupStackKey];
         [ud synchronize];
-        msg = [NSString stringWithFormat:@"注入完成：写入 %ld 个文件，失败 %ld 个（优先级：%@）",
-               (long)success, (long)fail, [orderLog componentsJoinedByString:@" → "]];
+        NSString *jsonNote = jsonMerged > 0 ? [NSString stringWithFormat:@"；JSON合并 %ld 个（冲突 %ld 项按优先级取高）", (long)jsonMerged, (long)jsonConflicts] : @"";
+        msg = [NSString stringWithFormat:@"注入完成：写入 %ld 个文件，失败 %ld 个%@（优先级：%@）",
+               (long)success, (long)fail, jsonNote, [orderLog componentsJoinedByString:@" → "]];
     } else {
         [fm removeItemAtPath:backupDir error:nil];
         backupDir = nil;
         msg = fail > 0 ? @"注入失败：没有写入任何文件（请检查材质包格式）" : @"注入完成：没有可写入的文件";
     }
     NSLog(@"[Calenor][ResInject] %@ → %@ added=%ld replaced=%ld order=%@", msg, target.lastPathComponent, (long)added.count, (long)replaced.count, orderLog);
-    return RIMakeResult(success > 0 && fail == 0, success, fail, msg, backupDir);
+    NSMutableDictionary *res = [RIMakeResult(success > 0 && fail == 0, success, fail, msg, backupDir) mutableCopy];
+    res[@"jsonMerged"] = @(jsonMerged); res[@"jsonConflicts"] = @(jsonConflicts);
+    return res;
 }
 
 - (NSDictionary<NSString *, id> *)riCleanFilesMatchingPatterns:(NSArray<NSString *> *)patterns {
@@ -1024,6 +1315,8 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     if (okCount == 0) {
         [fm removeItemAtPath:backupDir error:nil];
         backupDir = nil;
+    } else {
+        [self riPushBackupDir:backupDir forStackKey:kRICacheBackupStackKey];
     }
     NSString *msg = [NSString stringWithFormat:@"缓存清理完成：移走 %ld 个文件（已备份），失败 %ld 个", (long)okCount, (long)failCount];
     return RIMakeResult(failCount == 0, okCount, failCount, msg, backupDir);
@@ -1074,13 +1367,14 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     for (NSString *src in paths) {
         if (![src isKindOfClass:[NSString class]] || !src.length) { fail++; continue; }
         if (!RIPathInside(src, docs) || !RIIsDirectory(src)) { fail++; continue; }
-        RIMergeDirectory(src, targetDir, filesDir, @"", NO, added, replaced, &success, &fail);
+        RIMergeDirectory(src, targetDir, filesDir, @"", NO, added, replaced, &success, &fail, NULL, NULL);
     }
     NSString *msg;
     if (success > 0) {
         RIWriteMeta(backupDir, @"plugin", targetDir, added, replaced);
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         [ud setObject:backupDir forKey:kRILastBackupPluginKey];
+        [self riPushBackupDir:backupDir forStackKey:kRIPluginBackupStackKey];
         [ud synchronize];
         msg = [NSString stringWithFormat:@"MCP 注入完成：写入 %ld 项，失败 %ld 项", (long)success, (long)fail];
     } else {
