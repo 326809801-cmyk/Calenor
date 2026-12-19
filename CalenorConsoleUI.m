@@ -145,8 +145,13 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     CALENOR_MIX_SIG((NSInteger)llround(t.glassStrength * 100.0));
     CALENOR_MIX_SIG((NSInteger)t.accentIndex);
     CALENOR_MIX_SIG([cfg boolForKey:@"panel_bg_on" default:NO] ? 1 : 0);
-    CALENOR_MIX_SIG(cfg.perfMode ? 1 : 0);
+    // R114：性能模式只影响运行态，不再触发整页外观重建（开关由 refreshCachedPageControls 原地刷新）
     CALENOR_MIX_SIG([cfg boolForKey:@"ui_transition_on" default:YES] ? 1 : 0);
+    CALENOR_MIX_SIG([cfg integerForKey:@"outline_color_index" default:0]);
+    CALENOR_MIX_SIG([cfg boolForKey:@"outline_enabled" default:YES] ? 1 : 0);
+    CALENOR_MIX_SIG([cfg boolForKey:@"outline_mode_3d" default:NO] ? 1 : 0);
+    NSString *snowHex = [cfg objectForKey:@"fx_snow_color" default:@"FFFFFF"];
+    CALENOR_MIX_SIG([snowHex isKindOfClass:[NSString class]] ? (NSUInteger)snowHex.hash : 0);
     #undef CALENOR_MIX_SIG
     return h;
 }
@@ -2039,7 +2044,7 @@ static BOOL s_hudEditActive = NO;
     [[CalenorVisualFXCenter shared] setGamePriority:sw.isOn]; // 全屏+面板飘雪零合成 / 关闭按配置恢复
     [[CalenorLyricMode shared] setGamePriority:sw.isOn]; // r21：歌词按性能模式释放/恢复
     [self refreshMusicWorkbenchR10]; // R10：性能模式立即停音乐动画链，关闭后恢复用户原选择
-    [self rebuildCurrentPageAnimated:NO]; // 更新“音乐动画”开关有效态/禁用态
+    [self syncFromConfig]; // R114：配置变化统一走原地刷新，禁止整页重建
     [CalenorToastView showToast:sw.isOn ? @"性能模式已开启：特效与动画减载" : @"性能模式已关闭" isError:NO];
 }
 
@@ -2263,7 +2268,7 @@ static BOOL s_hudEditActive = NO;
     [[CalenorVinylPlayerPopup shared] reloadGlassAppearance];
     [self refreshMusicWorkbenchR10];
     [self refreshWrapScrim]; // -35 B11：玻璃开关立即重算内容遮罩
-    [self rebuildCurrentPageAnimated:NO];
+    [self syncFromConfig]; // R114：玻璃开关统一走 syncFromConfig（外观签名变化才重建）
 }
 
 - (void)liquidGlassToggled:(UISwitch *)sw {
@@ -2277,7 +2282,7 @@ static BOOL s_hudEditActive = NO;
     [[CalenorVinylPlayerPopup shared] reloadGlassAppearance];
     [self refreshMusicWorkbenchR10];
     [self refreshWrapScrim];
-    [self rebuildCurrentPageAnimated:NO];
+    [self syncFromConfig]; // R114：液态玻璃开关统一走 syncFromConfig
 }
 - (void)transitionToggled:(UISwitch *)sw {
     [[CalenorConfig shared] setBool:sw.isOn forKey:@"ui_transition_on"];
@@ -2329,7 +2334,7 @@ static BOOL s_hudEditActive = NO;
     NSInteger i = dot.tag - 0x6600;
     if (i < 0 || i >= (NSInteger)snowHexes.count) return;
     [[CalenorVisualFXCenter shared] setSnowColorHex:snowHexes[(NSUInteger)i]];
-    [self rebuildCurrentPageAnimated:NO]; // 刷新选中描边
+    [self syncFromConfig]; // R114：雪色变化属外观签名，统一走 syncFromConfig
 }
 - (void)fxSnowDirChanged:(UISegmentedControl *)seg {
     [[CalenorConfig shared] setBool:(seg.selectedSegmentIndex == 1) forKey:@"fx_snow_dirup"];
@@ -2362,7 +2367,7 @@ static BOOL s_hudEditActive = NO;
     NSInteger i = dot.tag - 0x6700;
     [CalenorTheme shared].accentIndex = i;
     [self buildNavItems];                 // 导航选中态重着色
-    [self rebuildCurrentPageAnimated:NO]; // 当前页开关/滑杆/按钮重着色
+    [self syncFromConfig]; // R114：强调色变化统一走 syncFromConfig（外观签名变化才重建）
 }
 
 #pragma mark - 方块选中轮廓（运行时纹理拦截；固定配置键，捕获/重传链在 CalenorSelectionOutline）
@@ -2380,7 +2385,7 @@ static NSArray<NSString *> *CalenorOutlineUiPresetHexes(void) {
     [cfg setBool:sw.isOn forKey:@"outline_enabled"];
     [cfg saveNow];
     [self outlineNotifyCore];
-    [self rebuildCurrentPageAnimated:NO]; // 关闭后由核心模块恢复原始像素
+    [self syncFromConfig]; // R114：轮廓开关变化统一走 syncFromConfig
 }
 
 - (void)outline3DToggled:(UISwitch *)sw {
@@ -2400,7 +2405,7 @@ static NSArray<NSString *> *CalenorOutlineUiPresetHexes(void) {
     [cfg setObject:hexes[(NSUInteger)i] forKey:@"outline_color_hex"];
     [cfg saveNow];
     [self outlineNotifyCore];
-    [self rebuildCurrentPageAnimated:NO];
+    [self syncFromConfig]; // R114：轮廓颜色变化统一走 syncFromConfig（外观签名变化才重建）
 }
 
 - (void)outlineBorderChanged:(UISlider *)sl {

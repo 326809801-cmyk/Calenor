@@ -21,6 +21,7 @@
 #import <string.h>
 #import <stdio.h>
 #import <math.h>
+#import <os/signpost.h>
 
 @interface CalenorPerfLog ()
 - (void)enqueueLine:(NSString *)line;
@@ -721,8 +722,15 @@ void CalenorPerfGlassSurface(int material, int kind, double areaPt2, int layers)
     else if (kind == CalenorGlassBlurFallback) gGlassBlurCount++;
     else gGlassOffCount++;
 }
+static os_log_t CalenorPerfSignpostLog(void) {
+    static os_log_t log; static dispatch_once_t once;
+    dispatch_once(&once, ^{ log = os_log_create("calenor.perf", "page"); });
+    return log;
+}
 void CalenorPerfAreaRecord(int area, const char *label, double ms) {
     if (gDiagAllOff) return;
+    os_signpost_event_emit(CalenorPerfSignpostLog(), OS_SIGNPOST_ID_EXCLUSIVE, "area",
+                           "area=%{public}d label=%{public}s ms=%.2f", area, label ? label : "?", ms);
     if (!gPanelRecordOn && !gCalenorPerfLogOn) return;
     if (ms < 0 || !isfinite(ms)) ms = 0;
     if (area < 0 || area >= CalenorPerfAreaCount) area = CalenorPerfAreaCount - 1;

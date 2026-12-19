@@ -1852,10 +1852,12 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
             CGFloat lh = sp.logical.size.height;
             CGFloat ascR = (lf.ascender > 0 && lf.pointSize > 0) ? lf.ascender / lf.pointSize : 0.8;
             CGFloat descR = (lf.descender < 0 && lf.pointSize > 0) ? -lf.descender / lf.pointSize : 0.2;
+            // R114（作战方案 F-2/B1）：不再调用 sizeToFit 让主线程重复 CoreGraphics 排版；
+            // 宽度直接用后台预排版/裁剪得到的 logical.size.width，height 用字体 ascent+descent。
+            CGFloat lw = MAX(1.0, sp.logical.size.width);
             CGRect lr = DgB(sp.logical.origin.x, sp.logical.origin.y - lh * ascR,
-                            sp.logical.size.width, lh * (ascR + descR));
+                            lw, lh * (ascR + descR));
             lb.frame = [self viewRectFromLogical:lr];
-            [lb sizeToFit];
             hashes[i] = @(h);
         } else {
             if (fabs(lb.alpha - alphaTarget) > 0.002f) lb.alpha = alphaTarget;

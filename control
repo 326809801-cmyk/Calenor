@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-79-R113
+Version: 1.9.21-80-R114
 Architecture: iphoneos-arm64
-Description: Calenor R113 · 歌曲详情旧格式兼容(封面/歌手/时长恢复)+2D可见棱轮廓+资源注入器玻璃分段
+Description: Calenor R114 · 封面/歌手/时长修复+2D可见棱轮廓+注入器玻璃分段+控制台统一syncFromConfig+去sizeToFit+性能signpost
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
