@@ -203,6 +203,7 @@ static BOOL RIDirExists(NSString *path) {
 
 - (void)reloadData {
     CalenorResourceInjector *e = [CalenorResourceInjector shared];
+    [e syncResourceQueueWithScannedPacks]; // R117：MCPacks 里所有资源包自动进入优先级列表
     _packs = [e scanResourcePacks];
     _plugins = [e scanPluginNames];
     _skins = [e scanSkins];
@@ -349,7 +350,7 @@ static BOOL RIDirExists(NSString *path) {
     CalenorResourceInjector *e = [CalenorResourceInjector shared];
     NSString *target = [e detectedResourcePackDir];
 
-    // 目标目录卡（R110：去掉长路径小字，只保留包名/状态 + 切换）
+    // 目标材质包
     UIView *status = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:56];
     UILabel *t = [self riLabel:@"目标材质包" size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
     t.frame = CGRectMake(14, 8, cw - 28, 20);
@@ -374,61 +375,125 @@ static BOOL RIDirExists(NSString *path) {
     }
     *yPtr += 56.0 + 12.0;
 
-    // 资源包列表卡
-    NSInteger rows = (NSInteger)_packs.count;
-    CGFloat listH = rows > 0 ? (12.0 + rows * 52.0) : 64.0;
+    // 优先级标题（越靠上优先级越高）
+    {
+        UILabel *h = [self riLabel:@"注入优先级" size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
+        h.frame = CGRectMake(16, *yPtr, 120, 20);
+        [_contentView addSubview:h];
+        UILabel *hint = [self riLabel:@"越靠上优先级越高" size:12 weight:UIFontWeightRegular color:CalenorTheme.tertiaryLabelColor];
+        hint.textAlignment = NSTextAlignmentRight;
+        hint.frame = CGRectMake(14.0 + cw - 176.0, *yPtr, 176, 20);
+        [_contentView addSubview:hint];
+        *yPtr += 28.0;
+    }
+
+    // 资源包优先级列表（自动包含 MCPacks 全部包；显示封面 + 名称 + 上下调整）
+    NSInteger rows = (NSInteger)_rPaths.count;
+    CGFloat rowH = 68.0;
+    CGFloat listH = rows > 0 ? (10.0 + rows * rowH) : 70.0;
     UIView *list = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:listH];
     if (rows == 0) {
-        UILabel *empty = [self riLabel:@"Documents/MCPacks 里没有资源包（支持文件夹 / .zip / .mcpack）" size:12.5 weight:UIFontWeightRegular color:CalenorTheme.secondaryLabelColor];
+        UILabel *empty = [self riLabel:@"Documents/MCPacks 里还没有资源包" size:13 weight:UIFontWeightMedium color:CalenorTheme.secondaryLabelColor];
         empty.textAlignment = NSTextAlignmentCenter;
         empty.frame = CGRectMake(10, 0, cw - 20, listH);
         [list addSubview:empty];
     } else {
-        for (NSInteger i = 0; i < rows; i++) {
-            NSDictionary *p = _packs[(NSUInteger)i];
-            NSString *name = p[@"name"];
-            BOOL queued = [_rNames containsObject:name];
-            UIView *trailing = nil;
-            if (queued) {
-                trailing = [self riTrailingAddedLabelWithWidth:68];
+        for (NSInteger j = 0; j < rows; j++) {
+            // 队列数组 0=最低 → 末位=最高；UI 顶部=最高
+            NSInteger qi = rows - 1 - j;
+            NSString *path = qi < (NSInteger)_rPaths.count ? _rPaths[(NSUInteger)qi] : @"";
+            NSString *name = qi < (NSInteger)_rNames.count ? _rNames[(NSUInteger)qi] : path.lastPathComponent;
+            NSDictionary *packInfo = nil;
+            for (NSDictionary *p in _packs) if ([p[@"path"] isEqual:path]) { packInfo = p; break; }
+            NSString *iconPath = [packInfo[@"iconPath"] isKindOfClass:[NSString class]] ? packInfo[@"iconPath"] : [e coverIconPathForPackPath:path];
+            UIImage *icon = iconPath.length ? [UIImage imageWithContentsOfFile:iconPath] : nil;
+
+            CGFloat y = 5.0 + j * rowH;
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(14, y + 11, 44, 44)];
+            iv.contentMode = icon ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
+            iv.clipsToBounds = YES;
+            iv.layer.cornerRadius = 11.0;
+            if ([iv.layer respondsToSelector:@selector(setCornerCurve:)]) iv.layer.cornerCurve = kCACornerCurveContinuous;
+            if (icon) {
+                iv.image = icon;
             } else {
-                __weak typeof(self) wself = self;
-                trailing = [self riButton:@"+ 加入" style:RIBtnStylePrimary frame:CGRectMake(0, 0, 68, 32) handler:^{
-                    __strong typeof(wself) s = wself;
-                    if (!s) return;
-                    BOOL added = [[CalenorResourceInjector shared] addResourcePackToQueue:name path:p[@"path"]];
-                    [s reloadAll];
-                    [CalenorToastView showToast:added ? @"已加入注入队列" : @"已在队列中" isError:NO];
-                }];
+                iv.image = [UIImage systemImageNamed:@"shippingbox.fill"];
+                iv.tintColor = [[CalenorTheme shared] accentColor];
+                iv.backgroundColor = [[CalenorTheme shared] accentSoftColor];
             }
-            NSDictionary *p2 = p;
-            NSString *sub = [p2[@"isArchive"] boolValue] ? @"压缩包（.zip/.mcpack）" : @"文件夹";
-            UIImage *icon = nil;
-            NSString *iconPath = [p2[@"iconPath"] isKindOfClass:[NSString class]] ? p2[@"iconPath"] : nil;
-            if (iconPath.length) icon = [UIImage imageWithContentsOfFile:iconPath];
-            [self riAddRowWithIcon:icon symbol:@"shippingbox.fill" name:name sub:sub toCard:list
-                                 y:6.0 + i * 52.0 width:cw trailingView:trailing];
-            if (i < rows - 1) [self riAddSeparatorTo:list x:60 y:6.0 + (i + 1) * 52.0 - 0.5 width:cw - 74.0];
+            [list addSubview:iv];
+
+            CGFloat btnArea = 84.0;
+            UILabel *nameL = [self riLabel:name size:14.5 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
+            nameL.lineBreakMode = NSLineBreakByTruncatingMiddle;
+            nameL.frame = CGRectMake(70.0, y + 10.0, MAX(60.0, cw - 70.0 - btnArea - 8.0), 24.0);
+            [list addSubview:nameL];
+
+            NSString *priText = [NSString stringWithFormat:@"优先级 %ld", (long)(j + 1)];
+            if (j == 0) priText = [priText stringByAppendingString:@" · 最高"];
+            else if (j == rows - 1) priText = [priText stringByAppendingString:@" · 最低"];
+            UILabel *priL = [self riLabel:priText size:12.5 weight:UIFontWeightMedium color:CalenorTheme.secondaryLabelColor];
+            priL.frame = CGRectMake(70.0, y + 36.0, MAX(60.0, cw - 70.0 - btnArea - 8.0), 18.0);
+            [list addSubview:priL];
+
+            __weak typeof(self) wself = self;
+            UIButton *up = [UIButton buttonWithType:UIButtonTypeSystem];
+            up.frame = CGRectMake(cw - 78.0, y + 17.0, 32.0, 34.0);
+            [up setImage:[UIImage systemImageNamed:@"chevron.up"] forState:UIControlStateNormal];
+            up.tintColor = j == 0 ? CalenorTheme.tertiaryLabelColor : [[CalenorTheme shared] accentColor];
+            up.backgroundColor = j == 0 ? UIColor.clearColor : [[CalenorTheme shared] accentSoftColor];
+            up.layer.cornerRadius = 9.0;
+            up.enabled = (j != 0);
+            up.accessibilityLabel = @"提高优先级";
+            [up addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+                __strong typeof(wself) s = wself;
+                if (!s) return;
+                [CalenorUISfx play:CalenorSfxClick];
+                [[CalenorResourceInjector shared] moveResourceQueueItemFromIndex:qi toIndex:qi + 1];
+                [s reloadAll];
+            }] forControlEvents:UIControlEventTouchUpInside];
+            [list addSubview:up];
+
+            UIButton *down = [UIButton buttonWithType:UIButtonTypeSystem];
+            down.frame = CGRectMake(cw - 42.0, y + 17.0, 32.0, 34.0);
+            [down setImage:[UIImage systemImageNamed:@"chevron.down"] forState:UIControlStateNormal];
+            down.tintColor = (j == rows - 1) ? CalenorTheme.tertiaryLabelColor : [[CalenorTheme shared] accentColor];
+            down.backgroundColor = (j == rows - 1) ? UIColor.clearColor : [[CalenorTheme shared] accentSoftColor];
+            down.layer.cornerRadius = 9.0;
+            down.enabled = (j != rows - 1);
+            down.accessibilityLabel = @"降低优先级";
+            [down addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+                __strong typeof(wself) s = wself;
+                if (!s) return;
+                [CalenorUISfx play:CalenorSfxClick];
+                [[CalenorResourceInjector shared] moveResourceQueueItemFromIndex:qi toIndex:qi - 1];
+                [s reloadAll];
+            }] forControlEvents:UIControlEventTouchUpInside];
+            [list addSubview:down];
+
+            if (j < rows - 1) [self riAddSeparatorTo:list x:70.0 y:5.0 + (j + 1) * rowH - 0.5 width:cw - 84.0];
         }
     }
     *yPtr += listH + 12.0;
 
-    // 操作卡
-    UIView *actions = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:54];
-    CGFloat gap = 8.0;
-    CGFloat bw = (cw - 28.0 - gap * 2.0) / 3.0;
+    // 一键注入（全部资源包自动整合）+ 撤销/清理
+    UIView *actions = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:106];
     __weak typeof(self) wself = self;
-    UIButton *inject = [self riButton:@"开始注入" style:RIBtnStylePrimary frame:CGRectMake(14, 9, bw, 36) handler:^{
+    UIButton *inject = [self riButton:@"开始注入" style:RIBtnStylePrimary frame:CGRectMake(14, 10, cw - 28, 42) handler:^{
         __strong typeof(wself) s = wself;
         if (!s) return;
         [s runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] injectResourceQueue]; }];
     }];
-    UIButton *undo = [self riButton:@"撤销上次" style:RIBtnStyleSecondary frame:CGRectMake(14 + bw + gap, 9, bw, 36) handler:^{
+    inject.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+    [actions addSubview:inject];
+    CGFloat gap = 8.0;
+    CGFloat bw = (cw - 28.0 - gap) / 2.0;
+    UIButton *undo = [self riButton:@"撤销上次" style:RIBtnStyleSecondary frame:CGRectMake(14, 60, bw, 34) handler:^{
         __strong typeof(wself) s = wself;
         if (!s) return;
         [s runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] undoLastResourceInjection]; }];
     }];
-    UIButton *clean = [self riButton:@"清理缓存" style:RIBtnStyleDanger frame:CGRectMake(14 + (bw + gap) * 2.0, 9, bw, 36) handler:^{
+    UIButton *clean = [self riButton:@"清理缓存" style:RIBtnStyleDanger frame:CGRectMake(14 + bw + gap, 60, bw, 34) handler:^{
         __strong typeof(wself) s = wself;
         if (!s) return;
         [s confirmTitle:@"清理游戏缓存" message:@"会把匹配到的缓存文件移到备份目录（可回滚），确定继续？" actionTitle:@"清理" handler:^{
@@ -437,10 +502,9 @@ static BOOL RIDirExists(NSString *path) {
             [s2 runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] cleanGameCache]; }];
         }];
     }];
-    [actions addSubview:inject];
     [actions addSubview:undo];
     [actions addSubview:clean];
-    *yPtr += 54.0 + 12.0;
+    *yPtr += 106.0 + 12.0;
 }
 
 - (void)buildResourceQueueTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr {
@@ -715,6 +779,13 @@ static BOOL RIDirExists(NSString *path) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO];
             if (msg.length) [CalenorToastView showToast:msg isError:!ok];
+            if (ok) {
+                [CalenorUISfx play:CalenorSfxSuccess]; // R117：注入成功提示音
+                UINotificationFeedbackGenerator *fb = [[UINotificationFeedbackGenerator alloc] init];
+                [fb notificationOccurred:UINotificationFeedbackTypeSuccess];
+            } else {
+                [CalenorUISfx play:CalenorSfxOff];
+            }
             [self reloadAll];
         });
     });

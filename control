@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-82-R116
+Version: 1.9.21-83-R117
 Architecture: iphoneos-arm64
-Description: Calenor R116 · 修复音乐面板文字全部消失(恢复sizeToFit) + R115全部内容
+Description: Calenor R117 · 音乐面板文字热修+资源注入器优先级列表/封面/一键注入/成功音效
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

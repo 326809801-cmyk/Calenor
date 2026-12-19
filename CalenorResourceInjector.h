@@ -45,6 +45,12 @@ FOUNDATION_EXPORT NSString * const CalenorResourceInjectorQueueDidChangeNotifica
 - (BOOL)addResourcePackToQueue:(NSString *)name path:(NSString *)path;
 - (void)removeResourcePackFromQueueAtIndex:(NSUInteger)index;
 - (void)clearResourceQueue;
+/// R117：自动把 MCPacks 里所有资源包纳入优先队列；首次按自动评分从低到高排序（数组末位最高优先级）。
+- (void)syncResourceQueueWithScannedPacks;
+/// R117：手动调整优先级（队列数组 0=最低，末位=最高）。
+- (void)moveResourceQueueItemFromIndex:(NSInteger)from toIndex:(NSInteger)to;
+/// R117：获取资源包封面图标路径（文件夹取 pack_icon，压缩包自动提取并缓存）。
+- (nullable NSString *)coverIconPathForPackPath:(NSString *)path;
 
 - (NSArray<NSString *> *)pluginQueueNames;
 - (NSArray<NSString *> *)pluginQueuePaths;

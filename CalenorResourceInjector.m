@@ -233,6 +233,78 @@ static BOOL RILooksLikePackRoot(NSString *dir) {
 }
 
 /// 压缩包解包后可能多包一层同名目录；自动下钻找到真正的包根。
+
+// R117：只从 zip 里提取 pack_icon.png/jpg（不整包解压），用于注入器列表显示材质包封面。
+static NSString *RIExtractZipIconCached(NSString *zipPath) {
+    if (!RIIsArchivePath(zipPath)) return nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *caches = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"CalenorRIIcons"];
+    if (![fm createDirectoryAtPath:caches withIntermediateDirectories:YES attributes:nil error:nil]) return nil;
+    NSDictionary *attrs = [fm attributesOfItemAtPath:zipPath error:nil];
+    unsigned long long fsize = [attrs fileSize];
+    NSString *key = [NSString stringWithFormat:@"%lu-%llu", (unsigned long)zipPath.hash, fsize];
+    for (NSString *ext in @[@"png", @"jpg"]) {
+        NSString *cand = [caches stringByAppendingPathComponent:[key stringByAppendingPathExtension:ext]];
+        if ([fm fileExistsAtPath:cand]) return cand;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:zipPath options:NSDataReadingMappedIfSafe error:nil];
+    if (!data || data.length < 22) return nil;
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    NSUInteger len = data.length;
+    NSUInteger searchStart = (len > 65557) ? (len - 65557) : 0;
+    NSInteger eocd = -1;
+    for (NSUInteger i = len - 22; ; i--) {
+        if (RIReadU32(bytes + i) == 0x06054b50u) { eocd = (NSInteger)i; break; }
+        if (i == searchStart) break;
+    }
+    if (eocd < 0) return nil;
+    const uint8_t *e = bytes + eocd;
+    uint16_t entries = RIReadU16(e + 10);
+    uint32_t cdSize = RIReadU32(e + 12);
+    uint32_t cdOff = RIReadU32(e + 16);
+    if (entries == 0 || cdOff > len || cdSize > len - cdOff) return nil;
+    NSUInteger pos = cdOff, cdEnd = (NSUInteger)cdOff + cdSize;
+    for (uint16_t i = 0; i < entries; i++) {
+        if (pos + 46 > cdEnd || RIReadU32(bytes + pos) != 0x02014b50u) break;
+        const uint8_t *c = bytes + pos;
+        uint16_t method = RIReadU16(c + 10);
+        uint32_t csize = RIReadU32(c + 20), usize = RIReadU32(c + 24);
+        uint16_t nlen = RIReadU16(c + 28), elen = RIReadU16(c + 30), clen = RIReadU16(c + 32);
+        uint32_t localOff = RIReadU32(c + 42);
+        if (pos + 46 + nlen + elen + clen > cdEnd) break;
+        NSString *rawName = [[NSString alloc] initWithBytes:c + 46 length:nlen encoding:NSUTF8StringEncoding];
+        if (!rawName) rawName = [[NSString alloc] initWithBytes:c + 46 length:nlen encoding:NSISOLatin1StringEncoding];
+        pos += 46 + nlen + elen + clen;
+        NSString *base = rawName.lastPathComponent.lowercaseString;
+        if (!([base isEqualToString:@"pack_icon.png"] || [base isEqualToString:@"pack_icon.jpg"])) continue;
+        if (usize == 0 || usize > 16ULL * 1024ULL * 1024ULL) continue;
+        if (localOff + 30 > len || RIReadU32(bytes + localOff) != 0x04034b50u) continue;
+        uint16_t lnlen = RIReadU16(bytes + localOff + 26), lelen = RIReadU16(bytes + localOff + 28);
+        uint64_t dataOff = (uint64_t)localOff + 30 + lnlen + lelen;
+        if (dataOff > len || (uint64_t)csize > len - dataOff) continue;
+        const uint8_t *src = bytes + dataOff;
+        NSData *outData = nil;
+        if (method == 0) {
+            if (usize != csize) continue;
+            outData = [NSData dataWithBytes:src length:csize];
+        } else if (method == 8) {
+            NSMutableData *out = [NSMutableData dataWithLength:usize];
+            z_stream zs; memset(&zs, 0, sizeof(zs));
+            zs.next_in = (Bytef *)src; zs.avail_in = (uInt)csize;
+            zs.next_out = (Bytef *)out.mutableBytes; zs.avail_out = (uInt)usize;
+            if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) continue;
+            int zr = inflate(&zs, Z_FINISH); uLong produced = zs.total_out; inflateEnd(&zs);
+            if (zr != Z_STREAM_END || produced == 0) continue;
+            out.length = (NSUInteger)produced; outData = out;
+        } else continue;
+        NSString *ext = [base.pathExtension isEqualToString:@"jpg"] ? @"jpg" : @"png";
+        NSString *outPath = [caches stringByAppendingPathComponent:[key stringByAppendingPathExtension:ext]];
+        if ([outData writeToFile:outPath options:NSDataWritingAtomic error:nil]) return outPath;
+        return nil;
+    }
+    return nil;
+}
+
 static NSString *RIFindPackRootDepth(NSString *dir, int depth) {
     if (!RIIsDirectory(dir)) return nil;
     if (RILooksLikePackRoot(dir)) return dir;
@@ -540,10 +612,16 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
             if (![fm fileExistsAtPath:iconPath]) iconPath = [full stringByAppendingPathComponent:@"pack_icon.jpg"];
             NSMutableDictionary *d = [NSMutableDictionary dictionary];
             d[@"name"] = item; d[@"path"] = full; d[@"isArchive"] = @NO;
+            d[@"score"] = @(RIPackPriorityScore(full, item));
             if ([fm fileExistsAtPath:iconPath]) d[@"iconPath"] = iconPath;
             [out addObject:d];
         } else if (RIIsArchivePath(item)) {
-            [out addObject:@{@"name": item, @"path": full, @"isArchive": @YES}];
+            NSMutableDictionary *d = [NSMutableDictionary dictionary];
+            d[@"name"] = item; d[@"path"] = full; d[@"isArchive"] = @YES;
+            d[@"score"] = @(RIPackPriorityScore(full, item));
+            NSString *ic = RIExtractZipIconCached(full);
+            if (ic.length) d[@"iconPath"] = ic;
+            [out addObject:d];
         }
     }
     [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
@@ -663,6 +741,60 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     [self riSaveQueueNames:@[] paths:@[] namesKey:kRIQueueNamesKey pathsKey:kRIQueuePathsKey];
 }
 
+// R117：自动把所有扫描到的资源包纳入优先队列；首次按自动评分从低到高排（末位最高优先级），保留用户手动顺序并追加新包。
+- (void)syncResourceQueueWithScannedPacks {
+    NSArray<NSDictionary<NSString *, id> *> *packs = [self scanResourcePacks];
+    NSMutableDictionary<NSString *, NSDictionary<NSString *, id> *> *byPath = [NSMutableDictionary dictionary];
+    for (NSDictionary *p in packs) if ([p[@"path"] isKindOfClass:[NSString class]]) byPath[p[@"path"]] = p;
+    NSArray<NSString *> *oldPaths = [self resourceQueuePaths];
+    NSArray<NSString *> *oldNames = [self resourceQueueNames];
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSUInteger i = 0; i < oldPaths.count; i++) {
+        NSString *p = oldPaths[i];
+        if (!byPath[p]) continue; // 已不存在的包剔除
+        NSString *n = i < oldNames.count ? oldNames[i] : (byPath[p][@"name"] ?: p.lastPathComponent);
+        [paths addObject:p]; [names addObject:n];
+    }
+    NSMutableArray<NSDictionary<NSString *, id> *> *missing = [NSMutableArray array];
+    for (NSDictionary *p in packs) if (![paths containsObject:p[@"path"]]) [missing addObject:p];
+    // 首次/新增包按自动评分升序（低→高，末位覆盖前面）排；以后新包也按评分排并追加到末尾附近
+    [missing sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSInteger sa = [a[@"score"] integerValue], sb = [b[@"score"] integerValue];
+        if (sa != sb) return sa < sb ? NSOrderedAscending : NSOrderedDescending;
+        return [(NSString *)a[@"name"] localizedStandardCompare:(NSString *)b[@"name"]];
+    }];
+    for (NSDictionary *p in missing) { [paths addObject:p[@"path"]]; [names addObject:p[@"name"]]; }
+    if (![paths isEqualToArray:oldPaths] || ![names isEqualToArray:oldNames]) {
+        [self riSaveQueueNames:names paths:paths namesKey:kRIQueueNamesKey pathsKey:kRIQueuePathsKey];
+    }
+}
+
+- (void)moveResourceQueueItemFromIndex:(NSInteger)from toIndex:(NSInteger)to {
+    NSMutableArray<NSString *> *names = [[self resourceQueueNames] mutableCopy];
+    NSMutableArray<NSString *> *paths = [[self resourceQueuePaths] mutableCopy];
+    NSInteger n = (NSInteger)paths.count;
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+    if (from >= (NSInteger)names.count) return;
+    NSString *pn = names[(NSUInteger)from], *pp = paths[(NSUInteger)from];
+    [names removeObjectAtIndex:(NSUInteger)from]; [paths removeObjectAtIndex:(NSUInteger)from];
+    [names insertObject:pn atIndex:(NSUInteger)to]; [paths insertObject:pp atIndex:(NSUInteger)to];
+    [self riSaveQueueNames:names paths:paths namesKey:kRIQueueNamesKey pathsKey:kRIQueuePathsKey];
+}
+
+- (nullable NSString *)coverIconPathForPackPath:(NSString *)path {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return nil;
+    BOOL isDir = NO;
+    if ([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir] && isDir) {
+        for (NSString *n in @[@"pack_icon.png", @"pack_icon.jpg"]) {
+            NSString *ic = [path stringByAppendingPathComponent:n];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:ic]) return ic;
+        }
+        return nil;
+    }
+    return RIExtractZipIconCached(path);
+}
+
 - (NSArray<NSString *> *)pluginQueueNames { return [self riQueueNamesForKey:kRIPluginNamesKey]; }
 - (NSArray<NSString *> *)pluginQueuePaths { return [self riQueuePathsForKey:kRIPluginPathsKey]; }
 
@@ -760,8 +892,9 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
 #pragma mark 资源包注入
 
 - (NSDictionary<NSString *, id> *)injectResourceQueue {
+    [self syncResourceQueueWithScannedPacks];
     NSArray<NSString *> *paths = [self resourceQueuePaths];
-    if (paths.count == 0) return RIMakeResult(NO, 0, 0, @"注入队列为空", nil);
+    if (paths.count == 0) return RIMakeResult(NO, 0, 0, @"没有可注入的资源包", nil);
     NSString *target = [self detectedResourcePackDir];
     if (!target.length) {
         return RIMakeResult(NO, 0, 0, @"未找到游戏材质包目录（resource_packs 下没有带清单的包目录）", nil);
@@ -806,13 +939,11 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
         NSString *msg = fail > 0 ? @"注入失败：没有可用的材质包（请检查格式）" : @"注入完成：没有可写入的文件";
         return RIMakeResult(NO, 0, fail, msg, nil);
     }
-    // R110 自动优先级：分数升序合并（低→高），同分按队列顺序（后加入的覆盖先加入的）；高优先级最后覆盖。
+    // R117：严格按队列顺序合并（数组 0=最低 → 末位=最高；UI 拖/上下调整后的手动顺序优先）。
+    // 自动优先级在 syncResourceQueueWithScannedPacks 首次入队时已按评分排好；这里不再重排覆盖用户手动顺序。
     [resolved sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        NSInteger sa = [a[@"score"] integerValue], sb = [b[@"score"] integerValue];
-        if (sa != sb) return sa < sb ? NSOrderedAscending : NSOrderedDescending;
         NSInteger oa = [a[@"order"] integerValue], ob = [b[@"order"] integerValue];
-        if (oa != ob) return oa < ob ? NSOrderedAscending : NSOrderedDescending;
-        return NSOrderedSame;
+        return oa < ob ? NSOrderedAscending : (oa > ob ? NSOrderedDescending : NSOrderedSame);
     }];
     NSString *backupDir = [self riNewBackupDir];
     NSString *filesDir = [backupDir stringByAppendingPathComponent:@"files"];
