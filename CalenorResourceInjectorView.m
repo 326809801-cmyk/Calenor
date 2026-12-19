@@ -128,9 +128,17 @@ static BOOL RIDirExists(NSString *path) {
 
     _tabs = [[UISegmentedControl alloc] initWithItems:@[@"资源包", @"插件", @"皮肤"]];
     _tabs.selectedSegmentIndex = 0;
-    _tabs.selectedSegmentTintColor = [CalenorTheme shared].accentColor;
-    _tabs.backgroundColor = [CalenorTheme.cardFillColor colorWithAlphaComponent:0.55];
+    // R112：三段顶栏同步液态玻璃（复用设置卡同款 UIGlassEffect 玻璃底层；去掉系统灰底）
+    _tabs.backgroundColor = UIColor.clearColor;
+    [_tabs setBackgroundImage:[UIImage new] forState:UIControlStateNormal barMetrics:UIBarMetricsDefault];
+    [_tabs setBackgroundImage:[UIImage new] forState:UIControlStateSelected barMetrics:UIBarMetricsDefault];
+    [_tabs setBackgroundImage:[UIImage new] forState:UIControlStateHighlighted barMetrics:UIBarMetricsDefault];
+    _tabs.selectedSegmentTintColor = [[CalenorTheme shared].accentColor colorWithAlphaComponent:0.78];
     _tabs.tintColor = CalenorTheme.secondaryLabelColor;
+    _tabs.layer.cornerRadius = 10.0;
+    if ([_tabs.layer respondsToSelector:@selector(setCornerCurve:)]) _tabs.layer.cornerCurve = kCACornerCurveContinuous;
+    _tabs.layer.masksToBounds = YES;
+    [CalenorTheme applySettingsBlockStyle:_tabs];
     UIFont *tabFont = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
     [_tabs setTitleTextAttributes:@{NSForegroundColorAttributeName: CalenorTheme.secondaryLabelColor,
                                     NSFontAttributeName: tabFont}
