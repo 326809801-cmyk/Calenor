@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-81-R115
+Version: 1.9.21-82-R116
 Architecture: iphoneos-arm64
-Description: Calenor R115 · 连点器恢复+CPS最低0+封面/歌手/时长+可见棱轮廓+注入器玻璃分段+面板打点
+Description: Calenor R116 · 修复音乐面板文字全部消失(恢复sizeToFit) + R115全部内容
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
