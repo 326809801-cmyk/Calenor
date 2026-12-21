@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-103-R137
+Version: 1.9.21-104-R138
 Architecture: iphoneos-arm64
-Description: Calenor R137 · 注入合并逻辑收紧：字体/UI/文本/粒子/光影JSON整文件覆盖；仅实体/模型/动画/渲染控制器/方块贴图注册表深度合并；含R136启动修复
+Description: Calenor R138 · 注入冲突检测合并：粒子/实体/模型/动画/渲染控制器/贴图注册表冲突才合并；字体/UI/文本/光影整文件覆盖
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

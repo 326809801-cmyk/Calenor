@@ -441,12 +441,12 @@ static BOOL RIMergeableJSONPath(NSString *rel) {
     NSString *l = rel.lowercaseString;
     if (![l hasSuffix:@".json"]) return NO;
     // 明确禁止合并的目录：字体、界面、语言文本、粒子、光影/材质
-    NSArray<NSString *> *deny = @[@"font/", @"fonts/", @"ui/", @"texts/", @"languages/", @"particles/",
+    NSArray<NSString *> *deny = @[@"font/", @"fonts/", @"ui/", @"texts/", @"languages/",
                                   @"shaders/", @"materials/", @"lighting/", @"atmospherics/", @"fogs/"];
     for (NSString *p in deny) if ([l hasPrefix:p]) return NO;
-    // 允许合并：实体/模型/动画/渲染控制器/附着物 + 方块与贴图注册表
+    // 允许合并：实体/模型/动画/渲染控制器/附着物/粒子（平砍粒子等经常冲突）+ 方块与贴图注册表
     NSArray<NSString *> *allow = @[@"entity/", @"attachables/", @"render_controllers/", @"animation_controllers/",
-                                   @"animations/", @"models/"];
+                                   @"animations/", @"models/", @"particles/"];
     for (NSString *p in allow) if ([l hasPrefix:p]) return YES;
     NSString *last = l.lastPathComponent;
     if ([last isEqualToString:@"blocks.json"] || [last isEqualToString:@"terrain_texture.json"] ||
@@ -695,6 +695,27 @@ static BOOL RIPlan121(NSString *src, NSString *prefix, NSMutableDictionary *plan
     return YES;
 }
 // JSON parse failure means opaque file priority. IO or serialization failure aborts instead.
+// 检测两个 JSON 是否有真正的内容冲突（同 key 标量不同 / 同 identifier 元素不同 / 数组覆盖）
+static BOOL RIJSONHasConflict(id base, id overlay) {
+    if (!base || !overlay) return NO;
+    if ([base isKindOfClass:NSDictionary.class] && [overlay isKindOfClass:NSDictionary.class]) {
+        for (id k in (NSDictionary *)overlay) {
+            id bv = ((NSDictionary *)base)[k], ov = ((NSDictionary *)overlay)[k];
+            if (!bv) continue;
+            if (RIJSONHasConflict(bv, ov)) return YES;
+            if (![bv isKindOfClass:NSDictionary.class] && ![bv isKindOfClass:NSArray.class] &&
+                ![ov isKindOfClass:NSDictionary.class] && ![ov isKindOfClass:NSArray.class] && ![bv isEqual:ov]) return YES;
+        }
+        return NO;
+    }
+    if ([base isKindOfClass:NSArray.class] && [overlay isKindOfClass:NSArray.class]) {
+        if ([base isEqual:overlay]) return NO;
+        return YES;
+    }
+    if (![base isEqual:overlay]) return YES;
+    return NO;
+}
+
 static BOOL RICompose121(NSString *dst, NSString *rel, NSArray *sources, NSString *out, BOOL merge, NSInteger *merges, NSInteger *conflicts, NSInteger *overwrites) {
     NSFileManager *fm=NSFileManager.defaultManager;
     NSString *input=[fm fileExistsAtPath:dst]?dst:nil;
@@ -709,8 +730,13 @@ static BOOL RICompose121(NSString *dst, NSString *rel, NSArray *sources, NSStrin
             id base=object?:[NSJSONSerialization JSONObjectWithData:bd options:0 error:nil];
             id top=[NSJSONSerialization JSONObjectWithData:sd options:0 error:nil];
             if (base && top) {
-                object=RIDeepMergeJSON(base,top,conflicts); if(!object)return NO;
-                (*merges)++; continue;
+                // R138：只有合并白名单 + 检测到实际冲突/重叠才深度合并；否则按高优先级整体覆盖。
+                BOOL conflict = RIJSONHasConflict(base, top);
+                if (conflict || [top isKindOfClass:NSDictionary.class]) {
+                    object=RIDeepMergeJSON(base,top,conflicts); if(!object)return NO;
+                    (*merges)++; continue;
+                }
+                object=nil; input=src; (*overwrites)++; continue;
             }
         }
         object=nil; input=src; (*overwrites)++;
