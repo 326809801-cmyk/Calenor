@@ -298,7 +298,7 @@ static NSString *const kLegacyFBY        = @"FB_Y";
 - (void)setWorldLyricsRandomSpawn:(BOOL)v { [self setBool:v forKey:kCalenorWorldLyricsRandomSpawn]; }
 - (CGFloat)worldLyricsRandomRange { return [self floatForKey:kCalenorWorldLyricsRandomRange default:0.78]; }
 - (void)setWorldLyricsRandomRange:(CGFloat)v { [self setFloat:v forKey:kCalenorWorldLyricsRandomRange]; }
-- (BOOL)worldLyricsBreathOn { return [self boolForKey:kCalenorWorldLyricsBreathOn default:NO]; }
+- (BOOL)worldLyricsBreathOn { return [self boolForKey:kCalenorWorldLyricsBreathOn default:YES]; }
 - (void)setWorldLyricsBreathOn:(BOOL)v { [self setBool:v forKey:kCalenorWorldLyricsBreathOn]; }
 - (void)setWorldLyricsFadeFar:(CGFloat)v { [self setFloat:v forKey:kCalenorWorldLyricsFadeFar]; }
 

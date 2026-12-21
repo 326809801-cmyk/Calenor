@@ -172,8 +172,9 @@ enum { CalenorWLSlotCount = 2 };
         ? clampSetting(cfg.worldLyricsBreath, 0, 12, 3.6f) : 0;
     if (_link) _link.preferredFramesPerSecond = _performanceMode ? 30 : 60;
     BOOL glow = cfg.worldLyricsGlow && !_performanceMode;
-    if (_palette != cfg.worldLyricsColor || _glow != glow || !_tint) {
-        _palette = cfg.worldLyricsColor;
+    NSInteger desiredPalette = 0; // R127：用户要求 3D 歌词固定白色
+    if (_palette != desiredPalette || _glow != glow || !_tint) {
+        _palette = desiredPalette;
         _glow = glow;
         _tint = CalenorWLTextColor(_palette);
         [self invalidateText];
@@ -510,7 +511,7 @@ enum { CalenorWLSlotCount = 2 };
         _sizeDirty[slot] = NO;
     }
     _settling[slot] = CalenorWLPlacePlane(&_placement[slot], camera, _offset[slot], _tilt, _follow, dt);
-    float units = _baseUnits[slot] * (1 + 0.018f * breath);
+    float units = _baseUnits[slot] * (1 + 0.020f * breath); // R127：呼吸更柔顺一点点
     CATransform3D transform;
     float depth = 0;
     // R109：固定世界锁定，投影直接用防撕裂原始相机（无眼位低通/无跟随），
