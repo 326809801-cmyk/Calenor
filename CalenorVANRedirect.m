@@ -195,7 +195,6 @@ static int CLNPatchSlots(uintptr_t start, uintptr_t end, uintptr_t oldAddr, uint
                                       VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
         if (kr != KERN_SUCCESS) continue;
         *p = newAddr;
-        __builtin___clear_cache((char *)p, (char *)p + sizeof(uintptr_t));
         patched++;
         vm_protect(mach_task_self(), (vm_address_t)page, (vm_size_t)pageSize, FALSE, VM_PROT_READ);
     }
