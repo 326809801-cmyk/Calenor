@@ -18,6 +18,10 @@ FOUNDATION_EXPORT NSString * const CalenorResourceInjectorQueueDidChangeNotifica
 /// 运行时扫描 Library/games/com.netease/resource_packs 下带 pack_manifest.json 的目录；
 /// 优先 FirstPatch/texture 基础包，其次版本号更高/更新时间更近的。找不到返回 nil。
 - (nullable NSString *)detectedResourcePackDir;
+/// R139：VAN 切换器复用压缩包解包/资源包根探测。
+- (nullable NSString *)extractVANArchiveAtPath:(NSString *)zipPath error:(NSError **)error;
+- (nullable NSString *)findVANPackRootInDirectory:(NSString *)dir;
+- (BOOL)looksLikeVANPackRoot:(NSString *)dir;
 - (NSArray<NSString *> *)resourcePackCandidates;
 /// 用户手动切换目标目录（传 nil 恢复自动探测）；会持久化到 NSUserDefaults。
 - (void)setPreferredResourcePackDir:(nullable NSString *)dir;

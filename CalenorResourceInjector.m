@@ -850,6 +850,19 @@ static BOOL RICompose121(NSString *dst, NSString *rel, NSArray *sources, NSStrin
     return candidates;
 }
 
+- (nullable NSString *)extractVANArchiveAtPath:(NSString *)zipPath error:(NSError **)error {
+    NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"CalenorVAN-%@", NSUUID.UUID.UUIDString]];
+    if (!RIExtractZip(zipPath, tmp, error)) return nil;
+    return tmp;
+}
+- (nullable NSString *)findVANPackRootInDirectory:(NSString *)dir {
+    return RIFindPackRoot(dir);
+}
+- (BOOL)looksLikeVANPackRoot:(NSString *)dir {
+    if (!dir.length || !RIIsDirectory(dir)) return NO;
+    return RILooksLikePackRoot(dir);
+}
+
 - (nullable NSString *)detectedResourcePackDir {
     return [self resourcePackCandidates].firstObject;
 }

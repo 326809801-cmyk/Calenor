@@ -9,6 +9,7 @@
 #import "CLNResources.h"
 #import "CLNGlassBridge.h"
 #import "CLNLog.h"
+#import "CalenorClientVAN.h"
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -175,6 +176,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     CAGradientLayer *_skinRimGradient;
     CAShapeLayer *_skinRimShape;
     CLNGlassView *_mediaSettingsButton;   // R57：启动游戏右侧「启动画面/声音」设置按钮（液态玻璃）
+    CLNGlassView *_clientVANButton;
+    UIImageView *_clientVANIcon;
     UIImageView *_mediaGearIcon;
     UIView *_mediaPanel;                  // R57：设置浮层
     UILabel *_mediaStatusLabel;
@@ -351,6 +354,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         [self computeFramesForSize:size];
         [self refreshBackdropsAsync];
         [self applyFrames];
+        [self layoutClientVANButton];
     });
 }
 
@@ -531,6 +535,20 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _mediaGearIcon.userInteractionEnabled = NO;
     [_mediaSettingsButton addSubview:_mediaGearIcon];
     [self.view addSubview:_mediaSettingsButton];
+    // R139：启动页客户端 VAN 切换入口（液态玻璃）
+    _clientVANButton = [[CLNGlassView alloc] initWithFrame:CGRectZero];
+    _clientVANButton.tintAlpha = 0.0;
+    _clientVANButton.hidden = YES;
+    _clientVANButton.alpha = 0.0;
+    _clientVANButton.userInteractionEnabled = YES;
+    [_clientVANButton addTarget:self action:@selector(clientVANTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIImage *vanImg = [UIImage systemImageNamed:@"shippingbox.fill"] ?: [UIImage systemImageNamed:@"square.stack.3d.up.fill"];
+    _clientVANIcon = [[UIImageView alloc] initWithImage:vanImg];
+    _clientVANIcon.tintColor = [UIColor colorWithRed:0.95 green:0.96 blue:1.0 alpha:0.96];
+    _clientVANIcon.contentMode = UIViewContentModeScaleAspectFit;
+    _clientVANIcon.userInteractionEnabled = NO;
+    [_clientVANButton addSubview:_clientVANIcon];
+    [self.view addSubview:_clientVANButton];
 
     // R88：点击启动游戏后铺开的那层“毛玻璃”改成真正通透的液态玻璃：
     // iOS 26 用 Clear 档原生玻璃（只折射/提亮，不把背景糊没）；低版本退回极薄模糊 + 低透明度。
@@ -912,6 +930,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
             _revealFrostView.transform = CGAffineTransformIdentity;
             _buttonSkin.hidden = YES;
             _mediaSettingsButton.hidden = YES;
+            _clientVANButton.hidden = YES;
             _barHaloView.hidden = NO;
             _barHaloView.alpha = 1.0;
             _barHaloView.frame = CGRectInset(frames.bar, -2.0, -2.0);
@@ -963,6 +982,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
                 _mediaGearIcon.frame = CGRectInset(_mediaSettingsButton.bounds, gi, gi);
             }
             _mediaSettingsButton.userInteractionEnabled = YES;
+            _clientVANButton.hidden = NO;
+            _clientVANButton.alpha = 1.0;
+            [self layoutClientVANButton];
             // 进入视频页即开交互：不依赖 morph 动画 completion（根因 C）
             _capsule.userInteractionEnabled = YES;
             break;
@@ -1183,6 +1205,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
                 _mediaGearIcon.frame = CGRectInset(_mediaSettingsButton.bounds, gi, gi);
             }
     _mediaSettingsButton.userInteractionEnabled = YES;
+    _clientVANButton.hidden = NO;
+    _clientVANButton.alpha = 1.0;
+    [self layoutClientVANButton];
     [self startCustomAudioIfNeeded];
     [self refreshDiag];
     [self startDropProbe];
@@ -1701,6 +1726,21 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _customAudioPlayer = nil;
 }
 
+- (void)layoutClientVANButton {
+    if (!_clientVANButton) return;
+    CGRect f = _mediaSettingsButton.frame;
+    if (f.size.height <= 0) return;
+    _clientVANButton.frame = CGRectMake(CGRectGetMaxX(f) + 14.0, f.origin.y, f.size.height, f.size.height);
+    _clientVANButton.cornerRadius = _frames.mediaSettingsRadius;
+    CGFloat gi = _clientVANButton.bounds.size.height * 0.27;
+    _clientVANIcon.frame = CGRectInset(_clientVANButton.bounds, gi, gi);
+}
+- (void)clientVANTapped {
+    CalenorClientVANViewController *vc = [CalenorClientVANViewController new];
+    vc.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    vc.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    [self presentViewController:vc animated:YES completion:nil];
+}
 - (void)mediaSettingsTapped {
     if (_phase != CLNPhaseVideo || _mediaPanel) return;
     [self showMediaPanel];
@@ -2289,6 +2329,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _buttonSkin.hidden = YES;
     _mediaSettingsButton.hidden = YES;
     _mediaSettingsButton.userInteractionEnabled = NO;
+    _clientVANButton.hidden = YES;
+    _clientVANButton.userInteractionEnabled = NO;
     _titleLabel.alpha = 0;
     _welcomeLabel.alpha = 0;
     _haloLayer.opacity = 0;

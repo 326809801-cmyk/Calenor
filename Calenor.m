@@ -7,6 +7,7 @@
 #import "CalenorCPSHUD.h"
 #import "CalenorTheme.h"          // v1.7.0：液态玻璃收尾层
 #import "CalenorPlaybackStore.h"  // v1.7.0：悬浮球播放时显示音乐封面
+#import "CalenorClientVAN.h"
 #import "CalenorConfig.h"
 #import "CalenorUISfx.h"
 #import "CalenorWorldLyrics.h"
@@ -527,6 +528,11 @@ __attribute__((constructor)) static void init() {
         }
     }
 
+    // R139：最早期应用待切换客户端 VAN（在游戏读取资源包之前）
+    {
+        NSDictionary *vr = [[CalenorClientVANManager shared] applyPendingIfNeeded];
+        NSLog(@"[CalenorVAN] startup apply: %@", vr[@"message"] ?: @"");
+    }
     [yxConfig saveNow]; // 首次启动生成 config.plist，便于用户查找与紧急禁用恢复
 
     // r21：3D 世界歌词不再在 constructor 直接装配。歌词模式（关/2D/2.5D/3D）
