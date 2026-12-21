@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-97-R131
+Version: 1.9.21-98-R132
 Architecture: iphoneos-arm64
-Description: Calenor R131 · 性能模式纯游戏优先（关玻璃/停模糊聚焦/停特效/隐藏灵动岛）+ R130启动防卡死/歌词/去注释小字
+Description: Calenor R132 · 3D歌词恢复交接包原始拖尾状态（白色8道/星屑）+仅换位概率65%/冷却0.35s触发+去视角假拖尾+呼吸默认开
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

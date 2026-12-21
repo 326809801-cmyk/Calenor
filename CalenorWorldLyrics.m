@@ -94,6 +94,8 @@ enum { CalenorWLSlotCount = 2 };
     BOOL _hasLastCurrentPoint, _followTrailActive;
     float _trailHue, _trailIntensity, _trailAlpha, _trailLength;
     int _trailStars;
+    double _lastTrailEmit; // R132：拖尾概率/冷却，防止每次换句都必出
+    BOOL _lastTrailSpawned;
     NSUInteger _burstGeneration[2];
 }
 
@@ -185,8 +187,8 @@ enum { CalenorWLSlotCount = 2 };
     _manager.exitDuration = clampSetting(cfg.worldLyricsExit, 0.05f, 1.5f, 0.30f);
     _reduceMotion = UIAccessibilityIsReduceMotionEnabled();
     _fxGlowOn = [cfg boolForKey:@"wl_fx_glow" default:YES] && !_performanceMode;
-    _fxBounceOn = NO; // R128：刷新弹跳移除
-    _fxBurstOn = NO; // R128：旧刷新微粒移除，星屑由拖尾星屑承担
+    _fxBounceOn = NO; // R132：刷新弹跳移除
+    _fxBurstOn = NO; // R132：旧刷新微粒移除，星屑由拖尾星屑承担
     BOOL oldTrailEnabled=_trailEnabled; float oldHue=_trailHue, oldPower=_trailIntensity, oldAlpha=_trailAlpha, oldLength=_trailLength; int oldStars=_trailStars;
     _trailEnabled=[cfg boolForKey:@"wl_trail121" default:YES] && !_reduceMotion;
     _trailHue=clampSetting([cfg floatForKey:@"wl_trailHue" default:.56],0,1,.56);
@@ -205,7 +207,7 @@ enum { CalenorWLSlotCount = 2 };
         ? clampSetting(cfg.worldLyricsBreath, 0, 12, 3.6f) : 0;
     if (_link) _link.preferredFramesPerSecond = _performanceMode ? 30 : 60;
     BOOL glow = cfg.worldLyricsGlow && !_performanceMode;
-    // R128：用户要求 3D 歌词固定白色
+    // R132：歌词固定白色（沿用用户要求）
     NSInteger desiredPalette = 0;
     if (_palette != desiredPalette || _glow != glow || !_tint) {
         _palette = desiredPalette;
@@ -442,9 +444,15 @@ enum { CalenorWLSlotCount = 2 };
     if (reset || current != old) {
         _wantTrail=NO; _trailSynthetic=NO; _aurora.hidden=YES;
         _auroraFollow.hidden=YES; _followTrailActive=NO; _hasLastCurrentPoint=NO;
+        _lastTrailSpawned = NO;
         if(_trailEnabled && old && oldTrailValid && _randomSpawn) {
-            // R128：只有开启随机位置刷新、歌词位置真的换槽时才从旧位置拉拖尾；关闭随机时固定原位不生成。
-            _trailOrigin=oldTrailPlane; _wantTrail=YES;
+            // R132：只有换句且开启随机位置（歌词真的换位）才判定；概率约 65%，并限制最短间隔 0.35s，不是每次必出。
+            double nowT = CACurrentMediaTime();
+            BOOL cooldownOK = (nowT - _lastTrailEmit) >= 0.35;
+            BOOL rollOK = (arc4random_uniform(100) < 65);
+            if (cooldownOK && rollOK) {
+                _trailOrigin=oldTrailPlane; _wantTrail=YES; _lastTrailEmit=nowT; _lastTrailSpawned=YES;
+            }
         }
         if(_manager.model.previousLine && !_placement[_manager.model.previousLine.slot].placed) [_manager.model clearPrevious];
         _placement[current.slot].placed = NO;
@@ -657,7 +665,7 @@ enum { CalenorWLSlotCount = 2 };
             } else _aurora.hidden=YES;
             _wantTrail=NO; _trailSynthetic=NO;
         }
-        // R128：彻底移除“屏幕位置变化就跟随拖尾”——视角转动/前进时屏幕点本就会变，绝不能当歌词位置变化。
+        // R132：只保留歌词换位时触发的原始交接包拖尾，彻底去掉视角/前进的屏幕跟随误触发。
         _auroraFollow.hidden = YES;
         _followTrailActive = NO;
         _hasLastCurrentPoint = NO;
