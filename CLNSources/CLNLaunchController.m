@@ -774,7 +774,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         expand.fromValue = (__bridge id)fromPath;
         expand.toValue = (__bridge id)toPath;
         expand.duration = 0.95;
-        expand.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInOut];
+        expand.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         expand.fillMode = kCAFillModeBackwards;
         [_revealFrostMask addAnimation:expand forKey:@"revealFrostExpand"];
         CGPathRelease(fromPath);
