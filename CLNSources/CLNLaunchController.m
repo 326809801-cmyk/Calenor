@@ -546,6 +546,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _revealFrostView.userInteractionEnabled = NO;
     _revealFrostView.hidden = YES;
     _revealFrostView.alpha = 0.0;
+    _revealFrostView.overrideUserInterfaceStyle = UIUserInterfaceStyleLight; // R124：统一浅色通透
     _revealFrostTint = [[UIView alloc] initWithFrame:_revealFrostView.contentView.bounds];
     _revealFrostTint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _revealFrostTint.userInteractionEnabled = NO;
@@ -899,6 +900,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
             _wordmarkBig.transform = CGAffineTransformIdentity;
             _wordmarkBig.frame = frames.wordmarkBig;
             _wordmarkSmall.alpha = 0;
+            [_capsule setBackdropSuppressed:NO]; // R124：加载页恢复玻璃本体
+            _capsule.alpha = 1.0;
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.bar;
             _capsule.cornerRadius = frames.barRadius;
@@ -938,6 +941,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
             _revealFrostView.hidden = YES;
             _revealFrostView.alpha = 0.0;
             _revealFrostView.transform = CGAffineTransformIdentity;
+            [_capsule setBackdropSuppressed:NO]; // R124：视频页恢复胶囊玻璃
+            _capsule.alpha = 1.0;
             _capsule.transform = CGAffineTransformIdentity;
             _capsule.frame = frames.capsule;
             _capsule.cornerRadius = frames.capsuleRadius;
@@ -1325,6 +1330,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         _titleLabel.autoresizingMask = UIViewAutoresizingNone;
     }
     __weak typeof(self) weakSelf = self;
+    [_capsule setBackdropSuppressed:NO]; // R124：视频页按钮恢复玻璃
+    _capsule.alpha = 1.0;
     // 细条收拢变胶囊：bounds / center / cornerRadius 一次连续插值，easeOut 无回弹；藏掉边缘细节层。
     [_capsule beginMorph];
     _capsule.tintAlpha = 0.0;
@@ -2332,6 +2339,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [_capsule adoptFullBounds:full keepingVisual:visual visualRadius:visualRadius];
     _capsule.glassStrength = 1;
     _capsule.tintAlpha = 0.0; // R88：全屏铺开不再压黑/压灰，背景全程透出来
+    [_capsule setBackdropSuppressed:YES]; // R124：全屏只由 _revealFrostView 一层浅透毛玻璃负责，禁止胶囊玻璃+revealFrost 双层叠加（最厚的那一块根因）
     // R71：同步铺开可见毛玻璃层（从按钮位置放大 + 淡入），加两道错开的液态玻璃波前环增强仪式感
     _revealFrostView.hidden = NO;
     _revealFrostView.alpha = 0.0;
@@ -2347,8 +2355,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         self->_capsule.transform = CGAffineTransformIdentity;
         self->_capsule.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         self->_capsule.cornerRadius = 32;
-        // R88：系统 Clear 玻璃可到 0.86 仍保持背景清楚；低版本薄模糊只到 0.30，绝不糊住画面。
-        self->_revealFrostView.alpha = 0.55; // 铺开时保证可见毛玻璃（固定 UIBlurEffect，避免动态材质漏画）
+        // R124：统一单层浅透毛玻璃（不再 0.55 厚叠）；高透但不消失。
+        self->_revealFrostView.alpha = 0.38;
         self->_revealFrostView.transform = CGAffineTransformIdentity;
         self->_revealFrostView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感
@@ -2645,6 +2653,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     CGFloat barScale = MIN(bar.size.height / MAX(CGRectGetHeight(_capsule.bounds), 1.0),
                            bar.size.width / MAX(CGRectGetWidth(_capsule.bounds), 1.0));
     CGPoint barCenter = CGPointMake(CGRectGetMidX(bar), CGRectGetMidY(bar));
+    [_capsule setBackdropSuppressed:NO]; // R124：退场细线恢复胶囊玻璃
+    _capsule.alpha = 0.0;
     [_capsule beginMorph];
     _capsule.glassStrength = 0.5;
     _capsule.tintAlpha = 0;
@@ -2654,6 +2664,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
                         options:UIViewAnimationOptionAllowUserInteraction animations:^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
+        self->_capsule.alpha = 1.0;
         self->_capsule.transform = CGAffineTransformMakeScale(barScale, barScale);
         self->_capsule.center = barCenter;
         // 细线的视觉圆角是高度的一半，除以 scale 补回来

@@ -23,6 +23,7 @@
     BOOL _usesSystemGlass;
     BOOL _morphing;
     BOOL _expanded;
+    BOOL _backdropSuppressed;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -33,7 +34,7 @@
 
         UIVisualEffect *systemGlass = CLNSystemGlassEnabled ? CLNMakeSystemGlassEffectInteractive(YES, YES) : nil;
         _usesSystemGlass = systemGlass != nil;
-        UIVisualEffect *effect = systemGlass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+        UIVisualEffect *effect = systemGlass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight]; // R124：低版本兜底也统一浅透，禁止深色厚糊
 
         _shadowLayer = [CALayer layer];
         _shadowLayer.backgroundColor = UIColor.clearColor.CGColor;
@@ -62,9 +63,9 @@
         _fallbackVeil.startPoint = CGPointMake(0.5, 0.0);
         _fallbackVeil.endPoint = CGPointMake(0.5, 1.0);
         _fallbackVeil.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.40].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:0.20].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor
+            (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor
         ];
         _fallbackVeil.hidden = YES;
         [_contentView.layer addSublayer:_fallbackVeil];
@@ -118,7 +119,27 @@
     return self;
 }
 
+- (void)setBackdropSuppressed:(BOOL)suppressed {
+    _backdropSuppressed = suppressed;
+    [self applyGlassPalette];
+    [self setNeedsLayout];
+}
+
 - (void)applyGlassPalette {
+    if (_backdropSuppressed) {
+        _effectView.hidden = YES;
+        _fallbackVeil.hidden = YES;
+        _tintView.hidden = YES;
+        _sheenLayer.hidden = YES;
+        _glintLayer.hidden = YES;
+        _rimGradientLayer.hidden = YES;
+        return;
+    }
+    _effectView.hidden = NO;
+    _tintView.hidden = NO;
+    _sheenLayer.hidden = NO;
+    _glintLayer.hidden = NO;
+    _rimGradientLayer.hidden = NO;
     if (_expanded) {
         if (_usesSystemGlass) {
             // iOS 26 系统玻璃自己铺满全屏；不盖厚白纱，保持清透
@@ -222,6 +243,7 @@
         _shadowLayer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:radius].CGPath;
     }
 
+    if (_backdropSuppressed) { _rimGradientLayer.opacity = 0; _rimShapeLayer.path = nil; return; }
     BOOL showEdges = !_expanded && !_morphing && bounds.size.height >= 6 && bounds.size.width >= 6;
     _rimGradientLayer.opacity = showEdges ? 1 : 0;
     if (!showEdges) {

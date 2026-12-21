@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-89-R123
+Version: 1.9.21-90-R124
 Architecture: iphoneos-arm64
-Description: Calenor R123 · 私人漫游选中液态玻璃高亮 + 收藏歌单行/播放全部文案与胶囊修正 + 手机控制台左导航收窄/右侧恢复原版 + R122进度条/播放日志/Hotfix1-4
+Description: Calenor R124 · 启动铺开毛玻璃统一单层高透 + 字标低白底真通透 + 连点器分区固定显示 + R123全部
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

@@ -869,7 +869,7 @@ static char kCalenorAssistSectionKwKey;
     for (NSMutableArray *g in groups) {
         UIView *title = g.firstObject;
         NSString *kw = objc_getAssociatedObject(title, &kCalenorAssistSectionKwKey) ?: @"";
-        BOOL match = (f.length == 0) || [self assistKeyword:kw contains:f];
+        BOOL match = (f.length == 0) || [self assistKeyword:kw contains:f] || [kw rangeOfString:@"连点器"].location != NSNotFound; // R124：连点器分区永不被搜索过滤藏掉
         for (UIView *v in g) v.hidden = !match;
         if (!match) continue;
         CGRect tf = title.frame;

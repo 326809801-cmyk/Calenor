@@ -28,6 +28,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (CGAffineTransform)adoptFullBounds:(CGRect)fullBounds
                        keepingVisual:(CGSize)visualSize
                        visualRadius:(CGFloat)visualRadius;
+/// R124：全屏铺开时只保留一层可见毛玻璃；隐藏本视图的玻璃底/高光，退场细线前再恢复。
+- (void)setBackdropSuppressed:(BOOL)suppressed;
 
 @end
 
