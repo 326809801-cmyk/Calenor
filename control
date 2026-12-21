@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-94-R128
+Version: 1.9.21-95-R129
 Architecture: iphoneos-arm64
-Description: Calenor R128 · 3D歌词GPT思路回退+去掉视角拖动假拖尾+白色多条拖尾/星屑+呼吸默认开+启动毛玻璃0.44磨砂+字标玻璃占比提升
+Description: Calenor R129 · 3D歌词回退GPT无拖尾静止版/白色多条刷新拖尾/星屑/呼吸；全局去注释小字；注入成功失败音效+失败原因；启动毛玻璃0.44/字标玻璃占比提升
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

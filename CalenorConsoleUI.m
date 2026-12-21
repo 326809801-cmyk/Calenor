@@ -917,6 +917,7 @@ static char kCalenorAssistSectionKwKey;
 }
 
 - (UISwitch *)switchRowIn:(UIView *)card y:(CGFloat)y title:(NSString *)title subtitle:(NSString *)sub on:(BOOL)on action:(SEL)action {
+    sub = nil; // R129：全插件去除注释小字——开关副文案一律不绘制
     CGFloat w = card.bounds.size.width;
     UISwitch *sw = [[UISwitch alloc] init];
     [sw sizeToFit];

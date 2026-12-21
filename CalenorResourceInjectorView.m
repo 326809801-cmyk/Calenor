@@ -950,13 +950,19 @@ static BOOL RIDirExists(NSString *path) {
         BOOL ok = [res[@"ok"] boolValue];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO];
-            if (msg.length) [CalenorToastView showToast:msg isError:!ok];
+            NSString *showMsg = msg;
+            if (!ok) {
+                if (!showMsg.length) showMsg = @"注入失败：未知原因";
+                else if ([showMsg rangeOfString:@"失败"].location == NSNotFound) showMsg = [@"注入失败：" stringByAppendingString:showMsg];
+            }
+            if (showMsg.length) [CalenorToastView showToast:showMsg isError:!ok];
+            UINotificationFeedbackGenerator *fb = [[UINotificationFeedbackGenerator alloc] init];
             if (ok) {
-                [CalenorUISfx play:CalenorSfxSuccess]; // R117：注入成功提示音
-                UINotificationFeedbackGenerator *fb = [[UINotificationFeedbackGenerator alloc] init];
+                [CalenorUISfx play:CalenorSfxSuccess]; // R117/R129：成功提示音
                 [fb notificationOccurred:UINotificationFeedbackTypeSuccess];
             } else {
-                [CalenorUISfx play:CalenorSfxOff];
+                [CalenorUISfx play:CalenorSfxOff]; // R129：失败也有明确提示音
+                [fb notificationOccurred:UINotificationFeedbackTypeError];
             }
             [self reloadAll];
         });

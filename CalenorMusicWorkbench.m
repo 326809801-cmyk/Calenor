@@ -5112,11 +5112,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     t.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
     t.textColor = CalenorTheme.labelColor;
     [sv addSubview:t];
-    UILabel *s = [[UILabel alloc] initWithFrame:CGRectMake(20, y + 21, sv.bounds.size.width - 110, 14)];
-    s.text = subtitle;
-    s.font = [UIFont systemFontOfSize:10.5];
-    s.textColor = CalenorTheme.tertiaryLabelColor;
-    [sv addSubview:s];
+    (void)subtitle; // R129：设置行注释小字全部删除
     return t;
 }
 
