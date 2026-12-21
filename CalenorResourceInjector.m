@@ -1605,6 +1605,16 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     NSDictionary *result=fail?RIMakeResult(NO,0,fail,@"有资源包无法读取，未写入",nil):
         [self riCommit121:[resolved valueForKey:@"packRoot"] target:target removing:@[] vanilla:NO];
     for(NSDictionary *entry in resolved){ NSString *tmp=entry[@"tempDir"]; if(tmp.length)[fm removeItemAtPath:tmp error:nil]; }
+    if ([result[@"ok"] boolValue]) {
+        // R133：注入后自动清一次贴图/材质缓存，避免大退重进后图集缓存与基础包不一致出现黑紫块（已备份，可还原）
+        NSDictionary *cacheRes = [self cleanGameCache];
+        if ([cacheRes[@"ok"] boolValue]) {
+            NSMutableDictionary *m = [result mutableCopy];
+            NSString *base = [result[@"message"] isKindOfClass:[NSString class]] ? result[@"message"] : @"注入完成";
+            m[@"message"] = [base stringByAppendingString:@"；已自动清理贴图缓存（备份可还原）"];
+            result = m;
+        }
+    }
     return result;
 }
 

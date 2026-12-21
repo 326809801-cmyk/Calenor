@@ -283,6 +283,11 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 - (void)startStage1Assembly {
     CGRect big = _frames.wordmarkBig;
     if (big.size.width <= 0 || big.size.height <= 0) { return; }
+    // R133：字标上推前强制同步布局/字形蒙版，避免左侧半个字标等系统玻璃/蒙版异步补图
+    _wordmarkBig.hidden = NO;
+    [_wordmarkBig setNeedsLayout];
+    [_wordmarkBig layoutIfNeeded];
+    [_wordmarkBig.layer displayIfNeeded];
     NSTimeInterval t0 = _cfg.clnBarAppearDelay;
     NSTimeInterval growDur = MAX(_cfg.clnWordmarkGrowDuration, 0.05);
     NSTimeInterval now = CACurrentMediaTime();
@@ -2456,6 +2461,10 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:_frames.wordmarkBigFontSize]];
     _wordmarkBig.frame = _frames.wordmarkBig;
     _wordmarkBig.center = CGPointMake(CGRectGetMidX(self.view.bounds), _wordmarkBig.center.y);
+    _wordmarkBig.hidden = NO;
+    [_wordmarkBig setNeedsLayout];
+    [_wordmarkBig layoutIfNeeded];
+    [_wordmarkBig.layer displayIfNeeded];
     NSInteger token = _teardownToken;
     __weak typeof(self) weakSelf = self;
     [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{

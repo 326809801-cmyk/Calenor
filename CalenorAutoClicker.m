@@ -23,7 +23,7 @@
 #define kCalenorClickerBarLevel    ((UIWindowLevel)(UIWindowLevelStatusBar + 90.0)) // 编辑条在按钮之上
 #define kCalenorClickerMaxButtons  10
 #define kCalenorClickerMinSize     44.0
-#define kCalenorClickerMaxSize     220.0
+#define kCalenorClickerMaxSize     400.0
 static volatile BOOL sCalenorHidPass = NO; // 合成触摸投递期间，画布 hitTest 放行
 static volatile uint64_t sCalenorGateGen = 0; // [修复-r3] 穿透门代次：每次合成点击提交前 +1，用于守卫延迟关闭
 // [修复-r4] 会话期间：除活动按钮外，画布不再截获任何新触摸——
@@ -404,7 +404,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
     _sizeSlider = [[UISlider alloc] initWithFrame:CGRectMake(16.0, 96.0, b.size.width - 104.0, 30.0)];
     _sizeSlider.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleRightMargin;
     _sizeSlider.minimumValue = 44.0;
-    _sizeSlider.maximumValue = 220.0;
+    _sizeSlider.maximumValue = 400.0;
     [_sizeSlider addTarget:self action:@selector(sizeChanged:) forControlEvents:UIControlEventValueChanged];
     [panel addSubview:_sizeSlider];
 

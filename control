@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-98-R132
+Version: 1.9.21-99-R133
 Architecture: iphoneos-arm64
-Description: Calenor R132 · 3D歌词恢复交接包原始拖尾状态（白色8道/星屑）+仅换位概率65%/冷却0.35s触发+去视角假拖尾+呼吸默认开
+Description: Calenor R133 · R132歌词交接包拖尾概率+注入后自动清贴图缓存防黑块+字标启动前强制同步布局+连点按钮最大400pt
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
