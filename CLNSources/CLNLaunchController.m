@@ -1350,17 +1350,17 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     for (UIView *v in _clientRows) { [v removeFromSuperview]; }
     _clientRows = [NSMutableArray array];
     CalenorClientVANManager *m = [CalenorClientVANManager shared];
-    NSString *active = m.activeID ?: @"";
+    NSString *active = m.activeID ?: kCLNVANOriginalID;
     NSString *pending = m.pendingID ?: @"";
-    if (_selectedClientID.length == 0) {
-        _selectedClientID = pending.length ? pending : (active.length ? active : kCLNVANOriginalID);
+    NSArray<NSDictionary *> *rows = [m clientRows];
+    BOOL selectionValid = NO;
+    if (_selectedClientID.length) {
+        for (NSDictionary *r in rows) {
+            if ([r[@"id"] isKindOfClass:NSString.class] && [r[@"id"] isEqualToString:_selectedClientID]) { selectionValid = YES; break; }
+        }
     }
-    NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
-    [rows addObject:@{ @"id": kCLNVANOriginalID, @"name": @"原版基础包" }];
-    for (NSDictionary *p in [m packs]) {
-        NSString *pid = [p[@"id"] isKindOfClass:NSString.class] ? p[@"id"] : @"";
-        NSString *pname = [p[@"name"] isKindOfClass:NSString.class] && [p[@"name"] length] ? p[@"name"] : pid;
-        if (pid.length) [rows addObject:@{ @"id": pid, @"name": pname }];
+    if (!selectionValid) {
+        _selectedClientID = pending.length ? pending : active;
     }
     CGFloat listW = _clientScrollView.bounds.size.width;
     CGFloat rowH = 52.0, rowGap = 8.0, y = 0.0;
@@ -1415,7 +1415,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     if (!rid.length) return;
     CalenorClientVANManager *m = [CalenorClientVANManager shared];
     _selectedClientID = rid;
-    if ([rid isEqualToString:(m.activeID ?: @"")]) {
+    if ([rid isEqualToString:m.activeID]) {
         [m selectPendingPackID:nil];
     } else {
         [m selectPendingPackID:rid];
@@ -1434,8 +1434,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     [self showToastText:msg error:!ok];
     if (ok && [rid isEqualToString:_selectedClientID]) {
         CalenorClientVANManager *m = [CalenorClientVANManager shared];
-        NSString *active = m.activeID ?: @"";
-        _selectedClientID = active.length ? active : kCLNVANOriginalID;
+        _selectedClientID = m.activeID ?: kCLNVANOriginalID;
         [m selectPendingPackID:nil];
     }
     [self reloadClientList];
@@ -1465,6 +1464,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
             NSString *msg = [res[@"message"] isKindOfClass:NSString.class] ? res[@"message"] : @"";
             if (ok) {
                 [CalenorUISfx play:CalenorSfxSuccess];
+                self2->_selectedClientID = nil;
                 [self2 closeMediaPanel];
                 [self2 showToastText:@"客户端已切换" error:NO];
             } else {

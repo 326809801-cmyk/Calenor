@@ -12,11 +12,66 @@
 static NSString * const kVANActiveKey = @"calenor_van_active";
 static NSString * const kVANPendingKey = @"calenor_van_pending";
 static NSString * const kVANBasePathKey = @"calenor_van_base_path";
+static NSString * const kVANSelfTestKey = @"calenor_van_selftest";
 static NSString * const kVANOriginalID = @"__original__";
+static NSString * const kVANDefaultName = @"默认客户端";
 
 static BOOL CLNDirExists(NSString *p) {
     BOOL isDir = NO;
-    return p.length && [[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&isDir] && isDir;
+    return p.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&isDir] && isDir;
+}
+
+static BOOL CLNDirNonEmpty(NSString *p) {
+    if (!CLNDirExists(p)) return NO;
+    NSArray *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:p error:nil];
+    return items.count > 0;
+}
+
+static NSDictionary *CLNReadJSONDict(NSString *p) {
+    if (!p.length) return nil;
+    NSData *d = [NSData dataWithContentsOfFile:p];
+    if (!d) return nil;
+    id o = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+    return [o isKindOfClass:NSDictionary.class] ? (NSDictionary *)o : nil;
+}
+
+static BOOL CLNWriteJSONDict(NSDictionary *d, NSString *p) {
+    if (!d || !p.length) return NO;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingPrettyPrinted error:nil];
+    if (!data) return NO;
+    [[NSFileManager defaultManager] createDirectoryAtPath:[p stringByDeletingLastPathComponent]
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    return [data writeToFile:p options:NSDataWritingAtomic error:nil];
+}
+
+/// 读取资源包根目录的 manifest header.name：nil=没有 manifest；@""=有 manifest 但没写名字
+static NSString *CLNManifestName(NSString *dir) {
+    if (!CLNDirExists(dir)) return nil;
+    for (NSString *mf in @[@"manifest.json", @"pack_manifest.json"]) {
+        NSDictionary *d = CLNReadJSONDict([dir stringByAppendingPathComponent:mf]);
+        if (!d) continue;
+        NSDictionary *header = [d[@"header"] isKindOfClass:NSDictionary.class] ? d[@"header"] : nil;
+        NSString *nm = [header[@"name"] isKindOfClass:NSString.class] ? header[@"name"] : nil;
+        if (!nm.length) nm = [d[@"name"] isKindOfClass:NSString.class] ? d[@"name"] : nil;
+        return nm.length ? nm : @"";
+    }
+    return nil;
+}
+
+static NSDictionary<NSString *, NSString *> *CLNSnapshotTree(NSString *root) {
+    NSMutableDictionary<NSString *, NSString *> *out = [NSMutableDictionary dictionary];
+    if (!CLNDirExists(root)) return out;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
+    NSString *rel;
+    while ((rel = [en nextObject])) {
+        NSString *full = [root stringByAppendingPathComponent:rel];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) continue;
+        NSString *content = [NSString stringWithContentsOfFile:full encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        out[rel] = content;
+    }
+    return out;
 }
 
 @implementation CalenorClientVANManager
@@ -27,9 +82,12 @@ static BOOL CLNDirExists(NSString *p) {
     dispatch_once(&once, ^{ inst = [CalenorClientVANManager new]; });
     return inst;
 }
+
+- (NSString *)documentsDir {
+    return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
+}
 - (NSString *)rootDir {
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
-    NSString *d = [docs stringByAppendingPathComponent:@"CalenorVANs"];
+    NSString *d = [[self documentsDir] stringByAppendingPathComponent:@"CalenorVANs"];
     [[NSFileManager defaultManager] createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
     return d;
 }
@@ -38,159 +96,557 @@ static BOOL CLNDirExists(NSString *p) {
     [[NSFileManager defaultManager] createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
     return d;
 }
+- (NSString *)metaDir {
+    NSString *d = [[self rootDir] stringByAppendingPathComponent:@"meta"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
+    return d;
+}
+- (NSString *)trashDir {
+    NSString *d = [[self rootDir] stringByAppendingPathComponent:@"_trash"];
+    return d;
+}
 - (NSString *)originalDir { return [[self rootDir] stringByAppendingPathComponent:@"original_base"]; }
-- (NSString *)activeID { return [[NSUserDefaults standardUserDefaults] stringForKey:kVANActiveKey] ?: @""; }
-- (NSString *)pendingID { return [[NSUserDefaults standardUserDefaults] stringForKey:kVANPendingKey] ?: @""; }
+- (NSString *)journalPath { return [[self rootDir] stringByAppendingPathComponent:@"switch_journal.json"]; }
+
+#pragma mark - 状态
+
+- (NSString *)activeID {
+    NSString *raw = [[NSUserDefaults standardUserDefaults] stringForKey:kVANActiveKey] ?: @"";
+    return raw.length ? raw : kVANOriginalID;
+}
+- (NSString *)pendingID {
+    return [[NSUserDefaults standardUserDefaults] stringForKey:kVANPendingKey] ?: @"";
+}
+- (BOOL)isUsingDefaultClient {
+    return [[self activeID] isEqualToString:kVANOriginalID];
+}
+
+- (void)selectPendingPackID:(nullable NSString *)packID {
+    @synchronized(self) {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        NSString *active = [self activeID];
+        if (!packID.length || [packID isEqualToString:active]) {
+            [ud removeObjectForKey:kVANPendingKey];
+        } else {
+            [ud setObject:packID forKey:kVANPendingKey];
+        }
+        [ud synchronize];
+    }
+}
+
+#pragma mark - 默认客户端（base）定位
+
 - (nullable NSString *)basePackPath {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *saved = [ud stringForKey:kVANBasePathKey];
-    if (saved.length && CLNDirExists(saved)) return saved;
-    NSArray<NSString *> *cands = [[CalenorResourceInjector shared] resourcePackCandidates];
-    NSString *det = nil;
-    // R141：优先明确含 vanilla_netease 的基础包，避免误换 FirstPatch/其它候选。
-    for (NSString *c in cands) {
-        NSString *ln = c.lastPathComponent.lowercaseString;
-        if ([ln containsString:@"vanilla_netease"] || [ln isEqualToString:@"vanilla_netease"]) { det = c; break; }
+    if (saved.length && CLNDirExists(saved) && CLNDirNonEmpty(saved)) {
+        return saved;
     }
-    if (!det.length) for (NSString *c in cands) {
-        if ([c.lastPathComponent.lowercaseString containsString:@"vanilla"]) { det = c; break; }
+    NSString *root = [NSHomeDirectory() stringByAppendingPathComponent:@"/Library/games/com.netease/resource_packs"];
+    if (!CLNDirExists(root)) {
+        NSLog(@"[CalenorVAN] basePackPath: resource_packs 根目录不存在: %@", root);
+        return nil;
     }
-    if (!det.length) det = [[CalenorResourceInjector shared] detectedResourcePackDir];
-    if (det.length) { [ud setObject:det forKey:kVANBasePathKey]; [ud synchronize]; return det; }
-    return saved.length ? saved : nil;
-}
-- (NSArray<NSDictionary<NSString *, id> *> *)packs {
-    NSString *dir = [self packsDir];
-    NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil] ?: @[];
-    NSMutableArray *out = [NSMutableArray array];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:root error:nil] ?: @[];
+    NSString *best = nil;
+    NSInteger bestScore = -1;
     for (NSString *n in names) {
         if ([n hasPrefix:@"."]) continue;
-        NSString *p = [dir stringByAppendingPathComponent:n];
-        if (!CLNDirExists(p)) continue;
-        NSData *d = [NSData dataWithContentsOfFile:[p stringByAppendingPathComponent:@"meta.json"]];
-        id obj = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-        NSMutableDictionary *m = [obj isKindOfClass:NSDictionary.class] ? [obj mutableCopy] : [NSMutableDictionary dictionary];
-        m[@"id"] = n;
-        if (!m[@"name"]) m[@"name"] = n;
-        [out addObject:m];
+        NSString *ln = n.lowercaseString;
+        if (![ln containsString:@"vanilla_netease"]) continue;
+        if ([ln containsString:@"original"] || [ln containsString:@"backup"]) continue;
+        NSString *full = [root stringByAppendingPathComponent:n];
+        if (!CLNDirExists(full)) continue;
+        NSInteger score = 0;
+        if ([ln isEqualToString:@"vanilla_netease"]) score += 100;
+        if (CLNManifestName(full) != nil) score += 50;
+        if (CLNDirNonEmpty(full)) score += 10;
+        if (score > bestScore) { bestScore = score; best = full; }
     }
-    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        return [(NSString *)a[@"name"] localizedStandardCompare:(NSString *)b[@"name"]];
-    }];
-    return out;
-}
-- (void)selectPendingPackID:(nullable NSString *)packID {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    if (packID.length) [ud setObject:packID forKey:kVANPendingKey]; else [ud removeObjectForKey:kVANPendingKey];
-    [ud synchronize];
-}
-- (NSDictionary<NSString *, id> *)restoreOriginal {
-    [self selectPendingPackID:kVANOriginalID];
-    return @{@"ok": @YES, @"message": @"已选择原版基础包，完全退出游戏重开后生效"};
-}
-- (NSDictionary<NSString *, id> *)deletePackID:(NSString *)packID {
-    if (!packID.length || [packID isEqualToString:kVANOriginalID]) return @{@"ok": @NO, @"message": @"不能删除原版记录"};
-    if ([packID isEqualToString:[self activeID]]) return @{@"ok": @NO, @"message": @"当前正在使用的客户端不能删除，请先切换"};
-    if ([packID isEqualToString:[self pendingID]]) [self selectPendingPackID:nil];
-    NSString *p = [[self packsDir] stringByAppendingPathComponent:packID];
-    NSError *err = nil;
-    if (!CLNDirExists(p) || ![[NSFileManager defaultManager] removeItemAtPath:p error:&err])
-        return @{@"ok": @NO, @"message": [NSString stringWithFormat:@"删除失败：%@", err.localizedDescription ?: @"目录不存在"]};
-    return @{@"ok": @YES, @"message": @"客户端已删除"};
-}
-- (NSDictionary<NSString *, id> *)importArchiveAtURL:(NSURL *)url {
-    @synchronized(self) {
-    if (!url) return @{@"ok": @NO, @"message": @"没有选择文件"};
-    NSString *name = url.lastPathComponent ?: @"";
-    if (![[name.pathExtension lowercaseString] isEqualToString:@"van"])
-        return @{@"ok": @NO, @"message": @"只支持 .van 客户端包"};
-    BOOL scoped = [url startAccessingSecurityScopedResource];
-    NSString *tmpZip = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"calenor_import_%@.van", NSUUID.UUID.UUIDString]];
-    NSError *err = nil;
-    BOOL copied = [[NSFileManager defaultManager] copyItemAtPath:url.path toPath:tmpZip error:&err];
-    if (scoped) [url stopAccessingSecurityScopedResource];
-    if (!copied) return @{@"ok": @NO, @"message": [NSString stringWithFormat:@"读取失败：%@", err.localizedDescription ?: @"无法复制"]};
-    NSString *tmpDir = [[CalenorResourceInjector shared] extractVANArchiveAtPath:tmpZip error:&err];
-    [[NSFileManager defaultManager] removeItemAtPath:tmpZip error:nil];
-    if (!tmpDir.length) return @{@"ok": @NO, @"message": [NSString stringWithFormat:@"解包失败：%@", err.localizedDescription ?: @"不是有效 .van"]};
-    NSString *root = [[CalenorResourceInjector shared] findVANPackRootInDirectory:tmpDir];
-    if (!root.length || ![[CalenorResourceInjector shared] looksLikeVANPackRoot:root]) {
-        [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
-        return @{@"ok": @NO, @"message": @"不是有效客户端 VAN：缺少 manifest.json / pack_manifest.json"};
-    }
-    NSString *packID = [NSUUID.UUID.UUIDString lowercaseString];
-    NSString *dest = [[self packsDir] stringByAppendingPathComponent:packID];
-    if (![[NSFileManager defaultManager] moveItemAtPath:root toPath:dest error:&err]) {
-        [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
-        return @{@"ok": @NO, @"message": [NSString stringWithFormat:@"保存失败：%@", err.localizedDescription ?: @"空间不足？"]};
-    }
-    [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
-    NSString *displayName = [name stringByDeletingPathExtension];
-    NSDictionary *manifest = nil;
-    for (NSString *mf in @[@"manifest.json", @"pack_manifest.json"]) {
-        NSData *md = [NSData dataWithContentsOfFile:[dest stringByAppendingPathComponent:mf]];
-        id obj = md ? [NSJSONSerialization JSONObjectWithData:md options:0 error:nil] : nil;
-        if ([obj isKindOfClass:NSDictionary.class]) {
-            manifest = obj; break;
+    if (!best.length) {
+        // 深度 2 兜底搜索（只认名字含 vanilla_netease 的目录）
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
+        NSString *rel;
+        NSInteger guard = 0;
+        while ((rel = [en nextObject]) && guard++ < 2000) {
+            if ([rel hasPrefix:@"."]) continue;
+            NSString *ln = rel.lastPathComponent.lowercaseString;
+            if (![ln containsString:@"vanilla_netease"]) continue;
+            if ([[rel componentsSeparatedByString:@"/"] count] > 2) { [en skipDescendants]; continue; }
+            NSString *full = [root stringByAppendingPathComponent:rel];
+            if (!CLNDirExists(full)) continue;
+            if (CLNManifestName(full) != nil || CLNDirNonEmpty(full)) { best = full; break; }
         }
     }
-    NSDictionary *header = [manifest[@"header"] isKindOfClass:NSDictionary.class] ? manifest[@"header"] : nil;
-    NSString *mn = [header[@"name"] isKindOfClass:NSString.class] ? header[@"name"] : nil;
-    if (mn.length) displayName = mn;
-    NSDictionary *meta = @{@"name": displayName ?: packID, @"version": [header[@"version"] isKindOfClass:NSString.class] ? header[@"version"] : @"",
-                           @"size": @(0), @"created": @([[NSDate date] timeIntervalSince1970])};
-    NSData *mdata = [NSJSONSerialization dataWithJSONObject:meta options:NSJSONWritingPrettyPrinted error:nil];
-    if (mdata) [mdata writeToFile:[dest stringByAppendingPathComponent:@"meta.json"] options:NSDataWritingAtomic error:nil];
-    return @{@"ok": @YES, @"message": [NSString stringWithFormat:@"已导入客户端：%@", displayName ?: packID], @"id": packID};
+    if (best.length) {
+        [ud setObject:best forKey:kVANBasePathKey];
+        [ud synchronize];
+        NSLog(@"[CalenorVAN] basePackPath 探测到: %@", best);
+        return best;
+    }
+    NSLog(@"[CalenorVAN] basePackPath: 未找到名字含 vanilla_netease 的目录（root=%@ 候选=%@）", root, names);
+    return nil;
+}
+
+#pragma mark - 元数据 / 列表
+
+- (NSString *)metaPathForID:(NSString *)packID {
+    return [[self metaDir] stringByAppendingPathComponent:[packID stringByAppendingPathExtension:@"json"]];
+}
+
+- (void)writeMeta:(NSDictionary *)meta forPackID:(NSString *)packID {
+    NSMutableDictionary *m = [meta mutableCopy] ?: [NSMutableDictionary dictionary];
+    m[@"id"] = packID;
+    CLNWriteJSONDict(m, [self metaPathForID:packID]);
+}
+
+- (nullable NSString *)displayNameForPackID:(NSString *)packID {
+    if (!packID.length) return nil;
+    if ([packID isEqualToString:kVANOriginalID]) return kVANDefaultName;
+    NSDictionary *meta = CLNReadJSONDict([self metaPathForID:packID]);
+    if (!meta) {
+        // 兼容旧版：meta.json 曾写在 packs/<id>/meta.json（首次启动迁移到 meta/）
+        NSString *legacy = [[[self packsDir] stringByAppendingPathComponent:packID] stringByAppendingPathComponent:@"meta.json"];
+        meta = CLNReadJSONDict(legacy);
+        if (meta) [self writeMeta:meta forPackID:packID];
+    }
+    if (!meta && [packID isEqualToString:[self activeID]]) {
+        // 兼容 R144：当前生效包的 meta.json 跟着包内容一起被移进了 base
+        NSString *base = [self basePackPath];
+        if (base.length) {
+            NSDictionary *bm = CLNReadJSONDict([base stringByAppendingPathComponent:@"meta.json"]);
+            if (bm) { meta = bm; [self writeMeta:bm forPackID:packID]; }
+        }
+    }
+    NSString *nm = [meta[@"name"] isKindOfClass:NSString.class] ? meta[@"name"] : nil;
+    return nm.length ? nm : packID;
+}
+
+- (NSArray<NSDictionary<NSString *, id> *> *)packs {
+    @synchronized(self) {
+        NSMutableDictionary<NSString *, NSDictionary *> *byID = [NSMutableDictionary dictionary];
+        NSString *packsDir = [self packsDir];
+        NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:packsDir error:nil] ?: @[];
+        for (NSString *n in names) {
+            if ([n hasPrefix:@"."] || [n hasPrefix:@"old_"]) continue;
+            NSString *p = [packsDir stringByAppendingPathComponent:n];
+            if (!CLNDirExists(p)) continue;
+            NSString *disp = [self displayNameForPackID:n] ?: n;
+            byID[n] = @{ @"id": n, @"name": disp };
+        }
+        NSString *active = [self activeID];
+        if (![active isEqualToString:kVANOriginalID] && !byID[active]) {
+            // 当前生效包已移入 base，但列表里必须仍然可见
+            NSString *disp = [self displayNameForPackID:active] ?: active;
+            byID[active] = @{ @"id": active, @"name": disp };
+        }
+        return [byID.allValues sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [(NSString *)a[@"name"] localizedStandardCompare:(NSString *)b[@"name"]];
+        }];
     }
 }
+
+- (NSArray<NSDictionary<NSString *, id> *> *)clientRows {
+    NSMutableArray<NSDictionary<NSString *, id> *> *rows = [NSMutableArray array];
+    [rows addObject:@{ @"id": kVANOriginalID, @"name": kVANDefaultName }];
+    [rows addObjectsFromArray:[self packs]];
+    return rows;
+}
+
+#pragma mark - 切换核心（纯路径：真实切换与自检共用）
+
+- (NSDictionary<NSString *, id> *)clnSwitchPending:(NSString *)pending
+                                       activeBefore:(NSString *)activeBefore
+                                               base:(NSString *)base
+                                               orig:(NSString *)orig
+                                              packs:(NSString *)packs
+                                              trash:(NSString *)trash
+                                            journal:(NSString *)journalPath {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (!pending.length) return @{ @"ok": @YES, @"message": @"无待切换", @"active": activeBefore };
+    if ([pending isEqualToString:activeBefore]) return @{ @"ok": @YES, @"message": @"已是当前客户端", @"active": activeBefore };
+    if ([pending rangeOfString:@"/"].location != NSNotFound || [pending isEqualToString:@"."] || [pending isEqualToString:@".."])
+        return @{ @"ok": @NO, @"message": @"客户端标识无效，保持当前资源", @"active": activeBefore };
+
+    BOOL toOriginal = [pending isEqualToString:kVANOriginalID];
+    if (!base.length) return @{ @"ok": @NO, @"message": @"未找到默认客户端资源目录，保持当前资源", @"active": activeBefore };
+    if (!CLNDirExists(base)) {
+        // base 缺失先尝试恢复，绝不把游戏留在空 base
+        if (CLNDirExists(orig)) [fm moveItemAtPath:orig toPath:base error:nil];
+        if (!CLNDirExists(base)) {
+            NSString *packDir = [packs stringByAppendingPathComponent:activeBefore];
+            if (![activeBefore isEqualToString:kVANOriginalID] && CLNDirExists(packDir)) {
+                [fm moveItemAtPath:packDir toPath:base error:nil];
+            }
+        }
+        if (!CLNDirExists(base)) return @{ @"ok": @NO, @"message": @"默认客户端资源目录不存在，已停止切换", @"active": activeBefore };
+    }
+
+    NSString *src = toOriginal ? orig : [packs stringByAppendingPathComponent:pending];
+    if (toOriginal) {
+        if (!CLNDirExists(orig)) {
+            // 还没切过 / 已经恢复过：base 就是默认客户端 → 幂等成功
+            return @{ @"ok": @YES, @"message": @"客户端已切换（当前为默认客户端）", @"active": kVANOriginalID, @"verified": @YES, @"manifest": CLNManifestName(base) ?: @"" };
+        }
+        if (!CLNDirNonEmpty(orig)) return @{ @"ok": @NO, @"message": @"默认客户端备份不完整，保持当前资源", @"active": activeBefore };
+    } else {
+        if (!CLNDirExists(src)) return @{ @"ok": @NO, @"message": @"目标客户端文件不存在，保持当前资源", @"active": activeBefore };
+        if (CLNManifestName(src) == nil) return @{ @"ok": @NO, @"message": @"客户端包结构不完整（缺少 manifest），保持当前资源", @"active": activeBefore };
+    }
+    NSString *expectedName = CLNManifestName(toOriginal ? orig : src);
+
+    // 规划移动步骤
+    NSMutableArray<NSDictionary *> *steps = [NSMutableArray array];
+    NSString *trashStamp = [NSString stringWithFormat:@"old_%@", NSUUID.UUID.UUIDString];
+    if (toOriginal) {
+        // 当前生效的是导入包：base 归位到 packs/<active>，默认备份移回 base
+        NSString *dest = [packs stringByAppendingPathComponent:activeBefore];
+        if ([activeBefore isEqualToString:kVANOriginalID] || CLNDirExists(dest)) {
+            dest = [trash stringByAppendingPathComponent:trashStamp];
+        }
+        if (CLNDirExists(dest)) dest = [trash stringByAppendingPathComponent:[NSString stringWithFormat:@"old_%@", NSUUID.UUID.UUIDString]];
+        [steps addObject:@{ @"from": base, @"to": dest }];
+        [steps addObject:@{ @"from": orig, @"to": base }];
+    } else {
+        if (!CLNDirExists(orig)) {
+            // 首次切换 / 从默认出发：当前 base 备份为 original_base
+            [steps addObject:@{ @"from": base, @"to": orig }];
+        } else {
+            NSString *dest = [packs stringByAppendingPathComponent:activeBefore];
+            if ([activeBefore isEqualToString:kVANOriginalID] || CLNDirExists(dest)) {
+                dest = [trash stringByAppendingPathComponent:trashStamp];
+            }
+            [steps addObject:@{ @"from": base, @"to": dest }];
+        }
+        [steps addObject:@{ @"from": src, @"to": base }];
+    }
+
+    [fm createDirectoryAtPath:packs withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:trash withIntermediateDirectories:YES attributes:nil error:nil];
+    [fm createDirectoryAtPath:[orig stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSDictionary *journal = @{
+        @"v": @1,
+        @"time": @([[NSDate date] timeIntervalSince1970]),
+        @"pending": pending,
+        @"activeBefore": activeBefore,
+        @"base": base,
+        @"orig": orig,
+        @"steps": steps
+    };
+    CLNWriteJSONDict(journal, journalPath);
+
+    // 执行移动
+    NSMutableArray<NSDictionary *> *done = [NSMutableArray array];
+    NSError *err = nil;
+    BOOL failed = NO;
+    for (NSDictionary *st in steps) {
+        NSString *from = st[@"from"];
+        NSString *to = st[@"to"];
+        [fm createDirectoryAtPath:[to stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!CLNDirExists(from)) {
+            failed = YES;
+            err = [NSError errorWithDomain:@"CalenorVAN" code:10 userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"源目录不存在（%@）", from.lastPathComponent] }];
+            break;
+        }
+        if (CLNDirExists(to)) {
+            failed = YES;
+            err = [NSError errorWithDomain:@"CalenorVAN" code:11 userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"目标目录已存在（%@）", to.lastPathComponent] }];
+            break;
+        }
+        if (![fm moveItemAtPath:from toPath:to error:&err]) { failed = YES; break; }
+        [done addObject:st];
+    }
+
+    // 校验：base 必须存在、非空，且（切到导入包时）manifest 名称与切换前源目录一致
+    BOOL verified = NO;
+    NSString *actualName = nil;
+    if (!failed) {
+        if (CLNDirExists(base) && CLNDirNonEmpty(base)) {
+            actualName = CLNManifestName(base);
+            if (toOriginal) {
+                verified = YES;
+            } else if (actualName != nil && (expectedName.length == 0 || [actualName isEqualToString:expectedName])) {
+                verified = YES;
+            }
+        }
+        if (!verified) {
+            failed = YES;
+            err = [NSError errorWithDomain:@"CalenorVAN" code:12 userInfo:@{ NSLocalizedDescriptionKey: @"切换后校验未通过" }];
+        }
+    }
+
+    if (failed) {
+        NSInteger rollbackFail = 0;
+        for (NSInteger i = (NSInteger)done.count - 1; i >= 0; i--) {
+            NSString *from = done[(NSUInteger)i][@"from"];
+            NSString *to = done[(NSUInteger)i][@"to"];
+            if (CLNDirExists(to) && !CLNDirExists(from)) {
+                [fm createDirectoryAtPath:[from stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+                if (![fm moveItemAtPath:to toPath:from error:nil]) rollbackFail++;
+            }
+        }
+        if (!CLNDirExists(base) && CLNDirExists(orig)) [fm moveItemAtPath:orig toPath:base error:nil];
+        [fm removeItemAtPath:journalPath error:nil];
+        NSString *why = err.localizedDescription ?: @"未知错误";
+        NSString *msg = [NSString stringWithFormat:@"切换失败：%@", why];
+        if (rollbackFail > 0) msg = [msg stringByAppendingString:@"（部分目录回滚失败，已保留备份）"];
+        NSLog(@"[CalenorVAN] switch %@ → %@ FAILED: %@ (rollbackFail=%ld)", activeBefore, pending, why, (long)rollbackFail);
+        return @{ @"ok": @NO, @"message": msg, @"active": activeBefore };
+    }
+
+    [fm removeItemAtPath:journalPath error:nil];
+    NSString *okMsg = toOriginal ? @"客户端已切换（当前为默认客户端）" : @"客户端已切换";
+    NSLog(@"[CalenorVAN] switch %@ → %@ OK base=%@ manifest=%@", activeBefore, pending, base, actualName ?: @"-");
+    return @{ @"ok": @YES, @"message": okMsg, @"active": pending, @"verified": @YES, @"manifest": actualName ?: @"", @"base": base };
+}
+
+- (NSDictionary<NSString *, id> *)clnRecoverWithBase:(NSString *)base
+                                                orig:(NSString *)orig
+                                               packs:(NSString *)packs
+                                             journal:(NSString *)journalPath {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL recovered = NO;
+    NSDictionary *j = CLNReadJSONDict(journalPath);
+    if (j) {
+        NSArray *steps = [j[@"steps"] isKindOfClass:NSArray.class] ? j[@"steps"] : @[];
+        NSInteger rolled = 0, failed = 0;
+        for (NSInteger i = (NSInteger)steps.count - 1; i >= 0; i--) {
+            id si = steps[(NSUInteger)i];
+            if (![si isKindOfClass:NSDictionary.class]) continue;
+            NSDictionary *st = (NSDictionary *)si;
+            NSString *from = [st[@"from"] isKindOfClass:NSString.class] ? st[@"from"] : nil;
+            NSString *to = [st[@"to"] isKindOfClass:NSString.class] ? st[@"to"] : nil;
+            if (!from.length || !to.length) continue;
+            if (CLNDirExists(to) && !CLNDirExists(from)) {
+                [fm createDirectoryAtPath:[from stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+                if ([fm moveItemAtPath:to toPath:from error:nil]) rolled++; else failed++;
+            }
+        }
+        [fm removeItemAtPath:journalPath error:nil];
+        recovered = YES;
+        NSLog(@"[CalenorVAN] recover: rolled=%ld failed=%ld", (long)rolled, (long)failed);
+    }
+    BOOL repaired = NO;
+    if (base.length && !CLNDirExists(base)) {
+        if (CLNDirExists(orig) && CLNDirNonEmpty(orig)) {
+            if ([fm moveItemAtPath:orig toPath:base error:nil]) repaired = YES;
+        } else {
+            NSString *active = [self activeID];
+            NSString *packDir = [packs stringByAppendingPathComponent:active];
+            if (![active isEqualToString:kVANOriginalID] && CLNDirExists(packDir)) {
+                if ([fm moveItemAtPath:packDir toPath:base error:nil]) repaired = YES;
+            }
+        }
+        if (repaired) {
+            NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+            [ud setObject:kVANOriginalID forKey:kVANActiveKey];
+            [ud removeObjectForKey:kVANPendingKey];
+            [ud synchronize];
+            NSLog(@"[CalenorVAN] recover: base 缺失，已把默认客户端目录移回 base");
+        }
+    }
+    return @{ @"ok": @(base.length && CLNDirExists(base)),
+              @"recovered": @(recovered),
+              @"repaired": @(repaired),
+              @"message": recovered ? @"已恢复上次中断的切换" : (repaired ? @"已恢复默认客户端目录" : @"无需恢复") };
+}
+
+- (NSDictionary<NSString *, id> *)recoverInterruptedSwitch {
+    @synchronized(self) {
+        NSString *base = [self basePackPath] ?: @"";
+        NSDictionary *res = [self clnRecoverWithBase:base orig:[self originalDir] packs:[self packsDir] journal:[self journalPath]];
+        if (![res[@"ok"] boolValue] && !base.length) {
+            // 找不到 base 时也记录一笔
+            NSMutableDictionary *m = [res mutableCopy];
+            m[@"message"] = @"未找到默认客户端目录，无法恢复";
+            return m;
+        }
+        return res;
+    }
+}
+
 - (NSDictionary<NSString *, id> *)applyPendingIfNeeded {
     @synchronized(self) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSString *pending = [self pendingID];
-    if (!pending.length) return @{@"ok": @YES, @"message": @"无待切换"};
-    if ([pending isEqualToString:[self activeID]]) {
-        [self selectPendingPackID:nil];
-        return @{@"ok": @YES, @"message": @"已是当前客户端"};
-    }
-    NSString *base = [self basePackPath];
-    if (!base.length) return @{@"ok": @NO, @"message": @"未找到基础资源包目录"};
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *orig = [self originalDir];
-    NSString *packs = [self packsDir];
-    NSString *src = [pending isEqualToString:kVANOriginalID] ? orig : [packs stringByAppendingPathComponent:pending];
-    if (!CLNDirExists(src)) {
-        [self selectPendingPackID:nil];
-        return @{@"ok": @NO, @"message": @"目标客户端文件不存在，保持当前资源"};
-    }
-    // 首次切换先保护原版基础包；之后当前基础包归位到它对应的 packs/<activeID>。
-    if (!CLNDirExists(orig)) {
-        if (!CLNDirExists(base) || ![fm moveItemAtPath:base toPath:orig error:nil])
-            return @{@"ok": @NO, @"message": @"备份原版基础包失败"};
-    } else if (CLNDirExists(base)) {
+        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+        NSString *pending = [self pendingID];
         NSString *active = [self activeID];
-        if (active.length && ![active isEqualToString:kVANOriginalID]) {
-            NSString *dest = [packs stringByAppendingPathComponent:active];
-            if (![fm fileExistsAtPath:dest]) [fm moveItemAtPath:base toPath:dest error:nil];
-            else [fm moveItemAtPath:base toPath:[packs stringByAppendingPathComponent:[NSString stringWithFormat:@"old_%@", NSUUID.UUID.UUIDString]] error:nil];
-        } else {
-            [fm moveItemAtPath:base toPath:[packs stringByAppendingPathComponent:[NSString stringWithFormat:@"old_%@", NSUUID.UUID.UUIDString]] error:nil];
+        if (!pending.length) return @{ @"ok": @YES, @"message": @"无待切换", @"active": active };
+        if ([pending isEqualToString:active]) {
+            [ud removeObjectForKey:kVANPendingKey];
+            [ud synchronize];
+            return @{ @"ok": @YES, @"message": @"已是当前客户端", @"active": active };
         }
-    }
-    NSError *err = nil;
-    if (![fm moveItemAtPath:src toPath:base error:&err]) {
-        // 尽力恢复原版，避免基础包空缺
-        if (!CLNDirExists(base) && CLNDirExists(orig)) [fm moveItemAtPath:orig toPath:base error:nil];
-        return @{@"ok": @NO, @"message": [NSString stringWithFormat:@"切换失败：%@", err.localizedDescription ?: @"写入失败"]};
-    }
-    [ud setObject:pending forKey:kVANActiveKey];
-    [self selectPendingPackID:nil];
-    NSDictionary *cacheRes = [[CalenorResourceInjector shared] cleanGameCache];
-    NSLog(@"[CalenorVAN] switched to %@, cache=%d", pending, [cacheRes[@"ok"] boolValue]);
-    return @{@"ok": @YES, @"message": @"客户端资源已切换"};
+        NSString *base = [self basePackPath];
+        if (!base.length) {
+            return @{ @"ok": @NO, @"message": @"未找到默认客户端资源目录（vanilla_netease），保持当前资源", @"active": active };
+        }
+        NSDictionary *res = [self clnSwitchPending:pending activeBefore:active base:base
+                                             orig:[self originalDir] packs:[self packsDir]
+                                            trash:[self trashDir] journal:[self journalPath]];
+        if ([res[@"ok"] boolValue]) {
+            [ud setObject:(res[@"active"] ?: pending) forKey:kVANActiveKey];
+            [ud removeObjectForKey:kVANPendingKey];
+            [ud synchronize];
+            NSDictionary *cacheRes = [[CalenorResourceInjector shared] cleanGameCache];
+            NSLog(@"[CalenorVAN] apply OK active=%@ manifest=%@ cache=%d", [self activeID], res[@"manifest"] ?: @"-", [cacheRes[@"ok"] boolValue]);
+        } else {
+            NSString *msg = [res[@"message"] isKindOfClass:NSString.class] ? res[@"message"] : @"";
+            if ([msg containsString:@"目标客户端文件不存在"]) [ud removeObjectForKey:kVANPendingKey];
+            [ud synchronize];
+            NSLog(@"[CalenorVAN] apply FAILED: %@", msg);
+        }
+        return res;
     }
 }
+
+#pragma mark - 导入 / 删除 / 恢复默认
+
+- (NSDictionary<NSString *, id> *)restoreOriginal {
+    [self selectPendingPackID:kVANOriginalID];
+    return @{ @"ok": @YES, @"message": @"已选择默认客户端" };
+}
+
+- (NSDictionary<NSString *, id> *)importArchiveAtURL:(NSURL *)url {
+    @synchronized(self) {
+        if (!url) return @{ @"ok": @NO, @"message": @"没有选择文件" };
+        NSString *name = url.lastPathComponent ?: @"";
+        if (![[name.pathExtension lowercaseString] isEqualToString:@"van"])
+            return @{ @"ok": @NO, @"message": @"只支持 .van 客户端包" };
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        NSString *tmpZip = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"calenor_import_%@.van", NSUUID.UUID.UUIDString]];
+        NSError *err = nil;
+        BOOL copied = [[NSFileManager defaultManager] copyItemAtPath:url.path toPath:tmpZip error:&err];
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        if (!copied) return @{ @"ok": @NO, @"message": [NSString stringWithFormat:@"读取失败：%@", err.localizedDescription ?: @"无法复制"] };
+        NSString *tmpDir = [[CalenorResourceInjector shared] extractVANArchiveAtPath:tmpZip error:&err];
+        [[NSFileManager defaultManager] removeItemAtPath:tmpZip error:nil];
+        if (!tmpDir.length) return @{ @"ok": @NO, @"message": [NSString stringWithFormat:@"解包失败：%@", err.localizedDescription ?: @"不是有效 .van"] };
+        NSString *root = [[CalenorResourceInjector shared] findVANPackRootInDirectory:tmpDir];
+        if (!root.length || ![[CalenorResourceInjector shared] looksLikeVANPackRoot:root]) {
+            [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
+            return @{ @"ok": @NO, @"message": @"不是有效客户端 VAN：缺少 manifest.json / pack_manifest.json" };
+        }
+        NSString *packID = [NSUUID.UUID.UUIDString lowercaseString];
+        NSString *dest = [[self packsDir] stringByAppendingPathComponent:packID];
+        if (![[NSFileManager defaultManager] moveItemAtPath:root toPath:dest error:&err]) {
+            [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
+            return @{ @"ok": @NO, @"message": [NSString stringWithFormat:@"保存失败：%@", err.localizedDescription ?: @"空间不足？"] };
+        }
+        [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
+        NSString *displayName = [name stringByDeletingPathExtension];
+        NSString *mn = CLNManifestName(dest);
+        if (mn.length) displayName = mn;
+        NSString *version = @"";
+        for (NSString *mf in @[@"manifest.json", @"pack_manifest.json"]) {
+            NSDictionary *md = CLNReadJSONDict([dest stringByAppendingPathComponent:mf]);
+            NSDictionary *header = [md[@"header"] isKindOfClass:NSDictionary.class] ? md[@"header"] : nil;
+            NSString *v = [header[@"version"] isKindOfClass:NSString.class] ? header[@"version"] : nil;
+            if (v.length) version = v;
+            if (md) break;
+        }
+        NSDictionary *meta = @{ @"name": displayName.length ? displayName : packID, @"version": version ?: @"",
+                                @"source": name ?: @"", @"created": @([[NSDate date] timeIntervalSince1970]) };
+        [self writeMeta:meta forPackID:packID];
+        NSLog(@"[CalenorVAN] import ok id=%@ name=%@", packID, meta[@"name"]);
+        return @{ @"ok": @YES, @"message": [NSString stringWithFormat:@"已导入客户端：%@", meta[@"name"]], @"id": packID };
+    }
+}
+
+- (NSDictionary<NSString *, id> *)deletePackID:(NSString *)packID {
+    @synchronized(self) {
+        if (!packID.length || [packID isEqualToString:kVANOriginalID]) return @{ @"ok": @NO, @"message": @"默认客户端不能删除" };
+        if ([packID rangeOfString:@"/"].location != NSNotFound) return @{ @"ok": @NO, @"message": @"客户端标识无效" };
+        if ([packID isEqualToString:[self activeID]]) return @{ @"ok": @NO, @"message": @"当前正在使用的客户端不能删除，请先切换到默认客户端" };
+        if ([packID isEqualToString:[self pendingID]]) [self selectPendingPackID:nil];
+        NSString *p = [[self packsDir] stringByAppendingPathComponent:packID];
+        NSString *mp = [self metaPathForID:packID];
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSError *err = nil;
+        BOOL had = CLNDirExists(p);
+        if (had && ![fm removeItemAtPath:p error:&err]) {
+            return @{ @"ok": @NO, @"message": [NSString stringWithFormat:@"删除失败：%@", err.localizedDescription ?: @"目录无法删除"] };
+        }
+        [fm removeItemAtPath:mp error:nil];
+        return @{ @"ok": @YES, @"message": @"客户端已删除" };
+    }
+}
+
+#pragma mark - 自检
+
+- (NSDictionary<NSString *, id> *)runSwitchSelfTest {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = [[self rootDir] stringByAppendingPathComponent:@"_selftest"];
+    [fm removeItemAtPath:root error:nil];
+    NSString *base = [root stringByAppendingPathComponent:@"base"];
+    NSString *orig = [root stringByAppendingPathComponent:@"orig"];
+    NSString *packs = [root stringByAppendingPathComponent:@"packs"];
+    NSString *trash = [root stringByAppendingPathComponent:@"trash"];
+    NSString *journal = [root stringByAppendingPathComponent:@"journal.json"];
+    NSMutableArray<NSString *> *log = [NSMutableArray array];
+    __block BOOL allOK = YES;
+    void (^record)(BOOL, NSString *label) = ^(BOOL cond, NSString *label) {
+        if (!cond) allOK = NO;
+        [log addObject:[NSString stringWithFormat:@"%@:%@", label, cond ? @"OK" : @"FAIL"]];
+    };
+
+    // 构造假目录：base=默认客户端(ORIG)，packs/A、packs/B
+    CLNWriteJSONDict(@{ @"header": @{ @"name": @"ORIG" } }, [base stringByAppendingPathComponent:@"manifest.json"]);
+    [@"orig" writeToFile:[base stringByAppendingPathComponent:@"only_orig.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSArray<NSArray<NSString *> *> *fixtures = @[@[@"A", @"客户端A"], @[@"B", @"客户端B"]];
+    for (NSArray<NSString *> *fx in fixtures) {
+        NSString *dir = [packs stringByAppendingPathComponent:fx[0]];
+        CLNWriteJSONDict(@{ @"header": @{ @"name": fx[1] } }, [dir stringByAppendingPathComponent:@"manifest.json"]);
+        [fx[0] writeToFile:[dir stringByAppendingPathComponent:[fx[0] stringByAppendingString:@".txt"]] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    NSDictionary *snapORIG = CLNSnapshotTree(base);
+    NSDictionary *snapA = CLNSnapshotTree([packs stringByAppendingPathComponent:@"A"]);
+    NSDictionary *snapB = CLNSnapshotTree([packs stringByAppendingPathComponent:@"B"]);
+
+    // 1) 默认 → A
+    NSDictionary *r1 = [self clnSwitchPending:@"A" activeBefore:kVANOriginalID base:base orig:orig packs:packs trash:trash journal:journal];
+    record([r1[@"ok"] boolValue] && [CLNManifestName(base) isEqualToString:@"客户端A"] && CLNDirExists(orig) && !CLNDirExists([packs stringByAppendingPathComponent:@"A"]) && [CLNSnapshotTree(orig) isEqualToDictionary:snapORIG], @"默认→A");
+
+    // 2) A → B
+    NSDictionary *r2 = [self clnSwitchPending:@"B" activeBefore:@"A" base:base orig:orig packs:packs trash:trash journal:journal];
+    record([r2[@"ok"] boolValue] && [CLNManifestName(base) isEqualToString:@"客户端B"] && [CLNSnapshotTree([packs stringByAppendingPathComponent:@"A"]) isEqualToDictionary:snapA] && [CLNSnapshotTree(orig) isEqualToDictionary:snapORIG], @"A→B");
+
+    // 3) B → 默认（切回来）
+    NSDictionary *r3 = [self clnSwitchPending:kVANOriginalID activeBefore:@"B" base:base orig:orig packs:packs trash:trash journal:journal];
+    record([r3[@"ok"] boolValue] && [CLNSnapshotTree(base) isEqualToDictionary:snapORIG] && [CLNSnapshotTree([packs stringByAppendingPathComponent:@"B"]) isEqualToDictionary:snapB] && !CLNDirExists(orig), @"B→默认");
+
+    // 4) 默认 → A（再次切走）
+    NSDictionary *r4 = [self clnSwitchPending:@"A" activeBefore:kVANOriginalID base:base orig:orig packs:packs trash:trash journal:journal];
+    record([r4[@"ok"] boolValue] && [CLNManifestName(base) isEqualToString:@"客户端A"] && [CLNSnapshotTree(orig) isEqualToDictionary:snapORIG], @"默认→A(二次)");
+
+    // 5) 目标不存在：失败但 base 不动
+    NSDictionary *r5 = [self clnSwitchPending:@"MISSING" activeBefore:@"A" base:base orig:orig packs:packs trash:trash journal:journal];
+    record(![r5[@"ok"] boolValue] && [CLNSnapshotTree(base) isEqualToDictionary:snapA] && !CLNReadJSONDict(journal), @"缺失目标失败不动");
+
+    // 6) 中途被杀恢复：手工制造“第一步已做、第二步未做”的现场 + journal
+    NSString *packsA = [packs stringByAppendingPathComponent:@"A"];
+    [fm moveItemAtPath:base toPath:packsA error:nil]; // base → packs/A 完成
+    CLNWriteJSONDict(@{ @"v": @1, @"pending": @"B", @"activeBefore": @"A", @"base": base, @"orig": orig,
+                        @"steps": @[ @{ @"from": base, @"to": packsA }, @{ @"from": [packs stringByAppendingPathComponent:@"B"], @"to": base } ] }, journal);
+    NSDictionary *r6 = [self clnRecoverWithBase:base orig:orig packs:packs journal:journal];
+    record([r6[@"ok"] boolValue] && [CLNSnapshotTree(base) isEqualToDictionary:snapA] && [CLNSnapshotTree([packs stringByAppendingPathComponent:@"B"]) isEqualToDictionary:snapB] && !CLNReadJSONDict(journal), @"中断恢复回滚");
+
+    // 7) 默认再次切回（A → 默认）验证仍然可逆
+    NSDictionary *r7 = [self clnSwitchPending:kVANOriginalID activeBefore:@"A" base:base orig:orig packs:packs trash:trash journal:journal];
+    record([r7[@"ok"] boolValue] && [CLNSnapshotTree(base) isEqualToDictionary:snapORIG] && [CLNSnapshotTree([packs stringByAppendingPathComponent:@"A"]) isEqualToDictionary:snapA], @"A→默认(二次)");
+
+    [fm removeItemAtPath:root error:nil];
+    NSDictionary *result = @{ @"ok": @(allOK), @"detail": [log componentsJoinedByString:@"; "], @"time": @([[NSDate date] timeIntervalSince1970]) };
+    [[NSUserDefaults standardUserDefaults] setObject:result forKey:kVANSelfTestKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    NSLog(@"[CalenorVAN] selftest %@: %@", allOK ? @"PASS" : @"FAIL", result[@"detail"]);
+    return result;
+}
+
 @end
+
+#pragma mark - 旧独立页（保留给外部调用，启动页已合并到启动视频设置页）
 
 @interface CalenorClientVANViewController () {
     UIScrollView *_scroll;
@@ -255,11 +711,9 @@ static BOOL CLNDirExists(NSString *p) {
     for (UIView *v in _stack.arrangedSubviews.copy) { [_stack removeArrangedSubview:v]; [v removeFromSuperview]; }
     CalenorClientVANManager *m = [CalenorClientVANManager shared];
     NSString *active = m.activeID, *pending = m.pendingID;
-    NSArray *packs = [m packs];
-    _status.text = pending.length ? (([pending isEqualToString:kVANOriginalID] ? @"正在切换：原版基础包" : @"正在切换客户端…")) : (active.length ? (([active isEqualToString:kVANOriginalID] ? @"当前：原版基础包" : @"当前：已切换")) : @"当前：原版基础包");
-    NSMutableArray *rows = [NSMutableArray array];
-    [rows addObject:@{@"id": kVANOriginalID, @"name": @"原版基础包"}];
-    [rows addObjectsFromArray:packs];
+    NSArray *rows = [m clientRows];
+    _status.text = pending.length ? @"正在切换…" : @"";
+    _status.text = [_status.text stringByAppendingString:[NSString stringWithFormat:@"当前：%@", [m displayNameForPackID:active] ?: @"默认客户端"]];
     for (NSDictionary *r in rows) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
         b.frame = CGRectMake(0, 0, 1, 54);
@@ -285,13 +739,7 @@ static BOOL CLNDirExists(NSString *p) {
     NSString *rid = objc_getAssociatedObject(b, "vanid");
     if (!rid.length) return;
     CalenorClientVANManager *m = [CalenorClientVANManager shared];
-    if ([rid isEqualToString:m.activeID]) {
-        [m selectPendingPackID:nil];
-        [CalenorUISfx play:CalenorSfxClick];
-        [self reload];
-        return;
-    }
-    [m selectPendingPackID:rid];
+    [m selectPendingPackID:[rid isEqualToString:m.activeID] ? nil : rid];
     [CalenorUISfx play:CalenorSfxClick];
     [self reload];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -300,7 +748,7 @@ static BOOL CLNDirExists(NSString *p) {
             BOOL ok = [res[@"ok"] boolValue];
             NSString *msg = [res[@"message"] isKindOfClass:NSString.class] ? res[@"message"] : @"";
             [CalenorUISfx play:ok ? CalenorSfxSuccess : CalenorSfxOff];
-            if (msg.length) [CalenorToastView showToast:ok ? @"客户端已切换，可直接启动游戏" : msg isError:!ok];
+            if (msg.length) [CalenorToastView showToast:msg isError:!ok];
             [self reload];
         });
     });
@@ -311,6 +759,7 @@ static BOOL CLNDirExists(NSString *p) {
     [self presentViewController:p animated:YES completion:nil];
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)controller;
     NSURL *u = urls.firstObject;
     if (!u) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -323,5 +772,5 @@ static BOOL CLNDirExists(NSString *p) {
         });
     });
 }
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller { (void)controller; }
 @end

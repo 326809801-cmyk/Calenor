@@ -528,11 +528,24 @@ __attribute__((constructor)) static void init() {
         }
     }
 
+    // R146：先恢复上次中断的客户端切换（journal 回滚/补齐），再应用待切换项（在游戏读取资源包之前）
+    {
+        NSDictionary *rec = [[CalenorClientVANManager shared] recoverInterruptedSwitch];
+        NSLog(@"[CalenorVAN] startup recover: %@ (recovered=%d repaired=%d)",
+              rec[@"message"] ?: @"", [rec[@"recovered"] boolValue], [rec[@"repaired"] boolValue]);
+    }
     // R139：最早期应用待切换客户端 VAN（在游戏读取资源包之前）
     {
         NSDictionary *vr = [[CalenorClientVANManager shared] applyPendingIfNeeded];
         NSLog(@"[CalenorVAN] startup apply: %@", vr[@"message"] ?: @"");
     }
+    // R146：启动 3 秒后后台跑一次客户端切换自检（只动 _selftest 假目录，不碰真实资源）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSDictionary *st = [[CalenorClientVANManager shared] runSwitchSelfTest];
+            NSLog(@"[CalenorVAN] selftest result ok=%d detail=%@", [st[@"ok"] boolValue], st[@"detail"] ?: @"");
+        });
+    });
     [yxConfig saveNow]; // 首次启动生成 config.plist，便于用户查找与紧急禁用恢复
 
     // r21：3D 世界歌词不再在 constructor 直接装配。歌词模式（关/2D/2.5D/3D）
