@@ -58,6 +58,16 @@ static void CLNShowReadyHint(void);
 }
 
 - (void)show {
+    // R134：启动卡死自愈——上一次启动页没走完（被强杀/卡住），本次直接跳过启动页，让游戏正常进。
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if ([ud boolForKey:@"calenor_launch_pending"]) {
+        [ud setBool:NO forKey:@"calenor_launch_pending"];
+        [ud setBool:NO forKey:@"calenor_launch_active"];
+        [ud synchronize];
+        CLNLog(@"检测到上次启动未完成：自动跳过启动页（安全恢复）");
+        self.suspended = YES;
+        return;
+    }
     // 已拆窗后拒绝重建：避免场景切换/外部再次调用把无人销毁的新窗口挂回栈上。
     if (self.suspended) {
         CLNLog(@"show 拒绝：suspended=YES（已拆窗，不再重建）");
@@ -65,6 +75,9 @@ static void CLNShowReadyHint(void);
     }
     if (self.window || self.isDismissing) { return; }
     self.sceneAttempts = 0;
+    [ud setBool:YES forKey:@"calenor_launch_pending"];
+    [ud setBool:YES forKey:@"calenor_launch_active"];
+    [ud synchronize];
     CLNLog(@"show 开始，场景数 %lu，系统 %@", (unsigned long)UIApplication.sharedApplication.connectedScenes.count,
            UIDevice.currentDevice.systemVersion);
 
@@ -321,6 +334,8 @@ static void CLNShowReadyHint(void);
 
     // R64：无论从哪个出口拆窗，都清启动中标记、恢复灵动岛，并把 key 还给游戏主窗，避免触控失灵/悬浮窗消失。
     [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"calenor_launch_active"];
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"calenor_launch_pending"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
     [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
     if (self.window == window) { self.window = nil; }
     self.controller = nil;

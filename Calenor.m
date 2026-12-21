@@ -515,8 +515,17 @@ __attribute__((constructor)) static void init() {
         NSLog(@"[CalenorBoot] plugin_disabled=YES：constructor 短路，不显示悬浮窗/不装 hook/不起刷新。恢复：上面 path 的 plist 改 plugin_disabled=0 后重启 App。");
         return; // 安全模式短路
     }
-    // v1.1.3-clean：原启动时创建 MCPacks/MCP_plugins/Skin_packs/Calenor_Music 目录与材质路径诊断日志，
-    // 均只服务已删除的资源包/mcp/皮肤注入器，一并移除；插件自身配置目录由 CalenorConfig 创建，不依赖上述代码。
+    // R134：恢复启动时创建资源注入目录——旧版删掉后，新容器/重签/覆盖安装后 MCPacks 等不会自动出现。
+    {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (docs.length) {
+            for (NSString *sub in @[@"MCPacks", @"MCP_plugins", @"Skin_packs", @"Calenor_Music"]) {
+                NSString *dir = [docs stringByAppendingPathComponent:sub];
+                if (![fm fileExistsAtPath:dir]) [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            }
+        }
+    }
 
     [yxConfig saveNow]; // 首次启动生成 config.plist，便于用户查找与紧急禁用恢复
 
