@@ -150,8 +150,8 @@ static BOOL RIExtractZip(NSString *zipPath, NSString *destDir, NSError **error) 
     NSUInteger pos = cdOff;
     NSUInteger cdEnd = (NSUInteger)cdOff + cdSize;
     uint64_t totalOut = 0;
-    const uint64_t kMaxTotal = 768ULL * 1024ULL * 1024ULL;
-    const uint64_t kMaxEntry = 256ULL * 1024ULL * 1024ULL;
+    const uint64_t kMaxTotal = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+    const uint64_t kMaxEntry = 3ULL * 1024ULL * 1024ULL * 1024ULL;
     NSUInteger extracted = 0;
     for (uint16_t i = 0; i < entries; i++) @autoreleasepool {
         if (pos + 46 > cdEnd || RIReadU32(bytes + pos) != 0x02014b50u) return NO;
@@ -185,36 +185,52 @@ static BOOL RIExtractZip(NSString *zipPath, NSString *destDir, NSError **error) 
         uint16_t lelen = RIReadU16(bytes + localOff + 28);
         uint64_t dataOff = (uint64_t)localOff + 30 + lnlen + lelen;
         if (dataOff > len || (uint64_t)csize > len - dataOff) return NO;
+        NSString *parent = dst.stringByDeletingLastPathComponent;
+        if (![fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+        FILE *fp = fopen(dst.fileSystemRepresentation, "wb");
+        if (!fp) return NO;
+        uint32_t crc = crc32(0L, Z_NULL, 0);
+        uint64_t written = 0;
+        BOOL writeOK = YES;
         const uint8_t *src = bytes + dataOff;
-        NSData *outData = nil;
         if (method == 0) {
-            if (usize != csize) return NO;
-            outData = [NSData dataWithBytes:src length:csize];
+            if (usize != csize) { fclose(fp); return NO; }
+            size_t remaining = csize;
+            const uint8_t *p = src;
+            while (remaining > 0) {
+                size_t chunk = MIN(remaining, (size_t)(1u << 20));
+                if (fwrite(p, 1, chunk, fp) != chunk) { writeOK = NO; break; }
+                crc = crc32(crc, p, (uInt)chunk);
+                p += chunk; remaining -= chunk; written += chunk;
+            }
         } else if (method == 8) {
-            NSMutableData *out = [NSMutableData dataWithLength:usize ?: 1];
-            z_stream zs;
-            memset(&zs, 0, sizeof(zs));
-            zs.next_in = (Bytef *)src;
-            zs.avail_in = (uInt)csize;
-            zs.next_out = (Bytef *)out.mutableBytes;
-            zs.avail_out = (uInt)(usize ?: 1);
-            if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return NO;
-            int zr = inflate(&zs, Z_FINISH);
-            uLong produced = zs.total_out;
+            z_stream zs; memset(&zs, 0, sizeof(zs));
+            zs.next_in = (Bytef *)src; zs.avail_in = (uInt)csize;
+            if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) { fclose(fp); return NO; }
+            uint8_t buf[1u << 16];
+            int zr = Z_OK;
+            while (zr == Z_OK) {
+                zs.next_out = buf; zs.avail_out = sizeof(buf);
+                zr = inflate(&zs, Z_NO_FLUSH);
+                size_t have = sizeof(buf) - zs.avail_out;
+                if (have) {
+                    if (written + have > usize || fwrite(buf, 1, have, fp) != have) { writeOK = NO; break; }
+                    crc = crc32(crc, buf, (uInt)have);
+                    written += have;
+                }
+                if (zs.avail_in == 0 && zs.avail_out > 0) break;
+            }
             inflateEnd(&zs);
-            if (zr!=Z_STREAM_END || produced!=usize) return NO;
-            out.length = (NSUInteger)produced;
-            outData = out;
+            if (zr != Z_STREAM_END || written != usize) writeOK = NO;
         } else {
-            // 不支持的压缩方式（如加密 zip）：直接判失败，避免注入半套资源。
+            fclose(fp);
             if (error) *error = [NSError errorWithDomain:@"CalenorResInject" code:5 userInfo:@{NSLocalizedDescriptionKey: @"材质包使用了不支持的压缩方式或已加密"}];
             return NO;
         }
-        if ((uint32_t)crc32(0,(const Bytef *)outData.bytes,(uInt)outData.length)!=RIReadU32(c+16)) return NO;
-        NSString *parent = dst.stringByDeletingLastPathComponent;
-        if (![fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
-        if (![outData writeToFile:dst options:NSDataWritingAtomic error:nil]) return NO;
-        totalOut += (uint64_t)outData.length;
+        if (fclose(fp) != 0) writeOK = NO;
+        if (!writeOK) { [fm removeItemAtPath:dst error:nil]; return NO; }
+        if ((uint32_t)crc != RIReadU32(c+16)) { [fm removeItemAtPath:dst error:nil]; return NO; }
+        totalOut += written;
         extracted++;
     }
     if (extracted == 0) {

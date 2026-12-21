@@ -99,6 +99,7 @@ static BOOL CLNDirExists(NSString *p) {
     return @{@"ok": @YES, @"message": @"客户端已删除"};
 }
 - (NSDictionary<NSString *, id> *)importArchiveAtURL:(NSURL *)url {
+    @synchronized(self) {
     if (!url) return @{@"ok": @NO, @"message": @"没有选择文件"};
     NSString *name = url.lastPathComponent ?: @"";
     if (![[name.pathExtension lowercaseString] isEqualToString:@"van"])
@@ -141,8 +142,10 @@ static BOOL CLNDirExists(NSString *p) {
     NSData *mdata = [NSJSONSerialization dataWithJSONObject:meta options:NSJSONWritingPrettyPrinted error:nil];
     if (mdata) [mdata writeToFile:[dest stringByAppendingPathComponent:@"meta.json"] options:NSDataWritingAtomic error:nil];
     return @{@"ok": @YES, @"message": [NSString stringWithFormat:@"已导入客户端：%@", displayName ?: packID], @"id": packID};
+    }
 }
 - (NSDictionary<NSString *, id> *)applyPendingIfNeeded {
+    @synchronized(self) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *pending = [self pendingID];
     if (!pending.length) return @{@"ok": @YES, @"message": @"无待切换"};
@@ -185,6 +188,7 @@ static BOOL CLNDirExists(NSString *p) {
     NSDictionary *cacheRes = [[CalenorResourceInjector shared] cleanGameCache];
     NSLog(@"[CalenorVAN] switched to %@, cache=%d", pending, [cacheRes[@"ok"] boolValue]);
     return @{@"ok": @YES, @"message": @"客户端资源已切换"};
+    }
 }
 @end
 
