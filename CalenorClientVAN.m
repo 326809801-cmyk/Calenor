@@ -831,7 +831,7 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
     }
     record(readOK, @"fopen重定向读客户端");
     CalenorVANRedirectSetOverlay(prevCopy.length ? prevCopy.UTF8String : NULL);
-    record(CalenorVANRedirectReport.length > 0, @"重定向报告可读");
+    record(CalenorVANRedirectReport().length > 0, @"重定向报告可读");
     [fm removeItemAtPath:ov error:nil];
     NSDictionary *result = @{ @"ok": @(allOK), @"detail": [log componentsJoinedByString:@"; "], @"time": @([[NSDate date] timeIntervalSince1970]) };
     [[NSUserDefaults standardUserDefaults] setObject:result forKey:kVANSelfTestKey];
