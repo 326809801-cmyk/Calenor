@@ -94,9 +94,6 @@ static NSString *CalenorWbStringValue(id v) {
 static NSDictionary *CalenorWbDictionaryValue(id v) {
     return [v isKindOfClass:[NSDictionary class]] ? (NSDictionary *)v : nil;
 }
-static NSArray *CalenorWbArrayValue(id v) {
-    return [v isKindOfClass:[NSArray class]] ? (NSArray *)v : nil;
-}
 static BOOL CalenorWbDoubleValue(id v, double *out) {
     if (!out) return NO;
     if (![v isKindOfClass:[NSNumber class]] && ![v isKindOfClass:[NSString class]]) return NO;
