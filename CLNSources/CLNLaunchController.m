@@ -2277,123 +2277,99 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 }
 
 - (void)capsuleTappedUnsafe {
-    CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     if (_phase != CLNPhaseVideo) { return; }
-    CLNLog(@"点击启动游戏");
+    CLNLog(@"点击启动游戏（R136 确定性退场）");
     _exitReason = @"按钮";
     [self refreshDiag];
     _phase = CLNPhaseRevealing;
     _capsule.userInteractionEnabled = NO;
-    // R65：退场动画链自动走完（铺开→字标→收束→finish）；若任何动画 completion 被系统打断，
-    // 4.2s 看门狗强制 finish，绝不要求用户再点一下屏幕才能进游戏。
-    NSInteger autoToken = _teardownToken;
-    __weak typeof(self) autoWeak = self;
-    NSTimeInterval revealWatchdog = MAX(6.0, _cfg.revealExpandDuration + 3.0);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(revealWatchdog * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        __strong typeof(autoWeak) self2 = autoWeak;
-        if (!self2 || autoToken != self2->_teardownToken) return;
-        if (self2->_phase == CLNPhaseRevealing) {
-            CLNLog(@"退场链看门狗：未自动 finish，强制完成");
-            [self2 finish];
-        }
-    });
     [self stopDropProbe];
     [_softHaptic impactOccurred];
     [_haloLayer removeAnimationForKey:@"breathing"];
-
-    // 阶段 3 五拍：触点涟漪 + 全屏 flash（与按压同时触发）
-    [self runRippleAtPoint:CGPointMake(CGRectGetMidX(_capsule.frame), CGRectGetMidY(_capsule.frame))];
-    [self runFlash];
-
-    // 角标在铺开中段缩成一点淡出：让视线自然从左上收回到屏幕中央
-    NSInteger shrinkToken = _teardownToken;
-    __weak typeof(self) shrinkWeak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.62 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        __strong typeof(shrinkWeak) self = shrinkWeak;
-        if (!self || shrinkToken != self->_teardownToken) { return; }
-        [self shrinkCornerMark];
-    });
-
-    __weak typeof(self) weakSelf = self;
-    [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-        __strong typeof(weakSelf) self = weakSelf;
-        if (!self) { return; }
-        self->_titleLabel.alpha = 0;
-        self->_welcomeLabel.alpha = 0;
-        self->_haloLayer.opacity = 0;
-    } completion:nil];
-
-    _buttonSkin.hidden = YES; // R57：铺开成整屏玻璃前摘掉按钮专属液态表面
+    _buttonSkin.hidden = YES;
     _mediaSettingsButton.hidden = YES;
     _mediaSettingsButton.userInteractionEnabled = NO;
-    // R80：启动后声音柔和淡出（视频 0.85s；自定义声音同步淡出）
-    [_videoView fadeOutAndStop:0.85];
-    [self fadeOutCustomAudioAndStop:0.85];
-    // 铺开后的玻璃比屏幕大一圈，圆角落在屏幕外
-    CGRect full = CGRectInset(self.view.bounds, -60, -60);
-    CGSize visual = _capsule.bounds.size;
-    CGFloat visualRadius = _capsule.cornerRadius;
+    _titleLabel.alpha = 0;
+    _welcomeLabel.alpha = 0;
+    _haloLayer.opacity = 0;
+    _wordmarkSmall.hidden = YES;
+    _wordmarkSmall.alpha = 0;
+    [_videoView fadeOutAndStop:0.55];
+    [self fadeOutCustomAudioAndStop:0.55];
 
-    // 先原子地换成「全屏 bounds + 反向缩放」，视觉上和原来一模一样。
-    // 之后整段动画只改 transform：UIVisualEffectView 只模糊这一次，
-    // 不会像之前那样每帧都重做一遍全屏高斯模糊（那才是卡成一帧一帧的原因）。
-    _revealOriginCenter = _capsule.center; // 保存按钮位置：铺开必须从按钮处开始，不能瞬移到屏幕中心
-    [_capsule beginMorph];
-    [_capsule adoptFullBounds:full keepingVisual:visual visualRadius:visualRadius];
-    _capsule.glassStrength = 1;
-    _capsule.tintAlpha = 0.0; // R88：全屏铺开不再压黑/压灰，背景全程透出来
-    [_capsule setBackdropSuppressed:YES]; // R124：全屏只由 _revealFrostView 一层浅透毛玻璃负责，禁止胶囊玻璃+revealFrost 双层叠加（最厚的那一块根因）
-    // R71：同步铺开可见毛玻璃层（从按钮位置放大 + 淡入），加两道错开的液态玻璃波前环增强仪式感
+    // 全屏浅透毛玻璃：直接用静态全屏，不依赖胶囊 morph / 动画 completion。
+    _capsule.hidden = YES;
     _revealFrostView.hidden = NO;
     _revealFrostView.alpha = 0.0;
-    _revealFrostView.transform = CGAffineTransformMakeScale(0.78, 0.78);
-    _revealFrostView.center = _revealOriginCenter;
-    [self startExpandGlassRings];
+    _revealFrostView.transform = CGAffineTransformIdentity;
+    _revealFrostView.frame = self.view.bounds;
+    _revealFrostView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
+    _videoView.transform = CGAffineTransformIdentity;
 
-    // 铺开：R71 时长 +0.54s（0.64→1.18s），先快后慢；画面压近与波前环同步
-    [UIView animateWithDuration:_cfg.revealExpandDuration delay:_cfg.transitionOverlap
-         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
-        __strong typeof(weakSelf) self = weakSelf;
-        if (!self) { return; }
-        self->_capsule.transform = CGAffineTransformIdentity;
-        self->_capsule.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
-        self->_capsule.cornerRadius = 32;
-        // R124：统一单层浅透毛玻璃（不再 0.55 厚叠）；高透但不消失。
-        self->_revealFrostView.alpha = 0.44; // R135：磨砂通透统一档
-        self->_revealFrostView.transform = CGAffineTransformIdentity;
-        self->_revealFrostView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
-        // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感
-        self->_videoView.transform = CGAffineTransformMakeScale(1.085, 1.085);
-    } completion:^(BOOL finished) {
-        __strong typeof(weakSelf) self = weakSelf;
-        if (!self) { return; }
-        [self->_capsule endMorph];
-        // 阶段 3 高潮：镜面铺满 + 中央玻璃字标重现 + 扫光同步推进，再收成光缝退场
-        [self runRevealSweepWithCompletion:nil];
-        [self runExitWordmarkWithCompletion:^{
-            __strong typeof(weakSelf) self2 = weakSelf;
-            if (!self2) { return; }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                __strong typeof(weakSelf) self3 = weakSelf;
-                if (!self3 || self3->_phase != CLNPhaseRevealing) { return; }
-                if (self3->_cfg.revealCollapseToLine) {
-                    [self3 collapseToLine];
-                } else {
-                    [UIView animateWithDuration:self3->_cfg.revealFadeDuration delay:self3->_cfg.revealHold
-                                        options:UIViewAnimationOptionCurveEaseInOut animations:^{
-                        self3.view.alpha = 0;
-                    } completion:^(BOOL done) {
-                        [self3 finish];
-                    }];
-                }
-            });
-        }];
-    }];
+    // 字标提前同步布局，显示时不再等系统玻璃/字形蒙版异步补图。
+    _wordmarkBig.hidden = YES;
+    _wordmarkBig.alpha = 0;
+    _wordmarkBig.layer.mask = nil;
+    _wordmarkBig.transform = CGAffineTransformMakeScale(0.96, 0.96);
+    [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:_frames.wordmarkBigFontSize]];
+    _wordmarkBig.frame = _frames.wordmarkBig;
+    _wordmarkBig.center = CGPointMake(CGRectGetMidX(self.view.bounds), _wordmarkBig.center.y);
+    [_wordmarkBig setNeedsLayout];
+    [_wordmarkBig layoutIfNeeded];
+    [_wordmarkBig.layer displayIfNeeded];
 
-    CalenorPerfAreaRecord(CalenorPerfAreaLaunchReveal, "capsuleTapped", (CACurrentMediaTime() - __areaT0) * 1000.0);
+    NSInteger token = _teardownToken;
+    __weak typeof(self) weakSelf = self;
+    void (^guard)(void (^)(CLNLaunchController *)) = ^(void (^block)(CLNLaunchController *)) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || token != self->_teardownToken || self->_phase != CLNPhaseRevealing) { return; }
+        block(self);
+    };
+    // t=0.02：毛玻璃铺开（只做淡入+轻微放大，不阻塞后续）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.02 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        guard(^(CLNLaunchController *c) {
+            c->_revealFrostView.alpha = 0.44;
+            c->_revealFrostView.transform = CGAffineTransformMakeScale(1.02, 1.02);
+            c->_videoView.transform = CGAffineTransformMakeScale(1.05, 1.05);
+            [UIView animateWithDuration:0.32 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                c->_revealFrostView.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        });
+    });
+    // t=0.34：中央玻璃字标淡入
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.34 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        guard(^(CLNLaunchController *c) {
+            c->_wordmarkBig.hidden = NO;
+            c->_wordmarkBig.alpha = 0.0;
+            c->_wordmarkBig.transform = CGAffineTransformMakeScale(0.96, 0.96);
+            [UIView animateWithDuration:0.26 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                c->_wordmarkBig.alpha = 1.0;
+                c->_wordmarkBig.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        });
+    });
+    // t=0.78：字标淡出
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.78 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        guard(^(CLNLaunchController *c) {
+            [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+                c->_wordmarkBig.alpha = 0.0;
+                c->_revealFrostView.alpha = 0.0;
+            } completion:nil];
+        });
+    });
+    // t=1.08：无条件 finish，永远不依赖任何动画 completion。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        guard(^(CLNLaunchController *c) {
+            c->_wordmarkBig.hidden = YES;
+            [c finish];
+        });
+    });
+    // 双保险：1.5s 再强制 finish（幂等）。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (!self2 || token != self2->_teardownToken) { return; }
+        if (self2->_phase == CLNPhaseRevealing) { CLNLog(@"R136 退场兜底 finish"); [self2 finish]; }
+    });
 }
 
 /// R71：铺开时的液态玻璃波前——两道错开的圆角玻璃环从胶囊位置扩散到全屏，白边+柔光，先强后淡。
