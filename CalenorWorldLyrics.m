@@ -630,7 +630,6 @@ enum { CalenorWLSlotCount = 2 };
     if (alpha <= 0.01f) { plane.hidden = YES; if (line == _manager.model.currentLine) [self hideTrails121]; return; }
     if(line==_manager.model.currentLine) {
         if(_wantFx){_wantFx=NO; [self refreshFx:slot];}
-        BOOL hadMainTrail = (_wantTrail || (_aurora && !_aurora.hidden));
         if(_wantTrail || (_aurora && !_aurora.hidden)) {
             CATransform3D origin; float z=0;
             CGPoint to=CGPointMake(transform.m41,transform.m42);
