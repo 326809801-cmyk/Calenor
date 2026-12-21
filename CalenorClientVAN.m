@@ -62,7 +62,7 @@ static NSString *CLNManifestName(NSString *dir) {
     return nil;
 }
 
-static NSDictionary<NSString *, NSString *> *CLNSnapshotTree(NSString *root) {
+__attribute__((unused)) static NSDictionary<NSString *, NSString *> *CLNSnapshotTree(NSString *root) {
     NSMutableDictionary<NSString *, NSString *> *out = [NSMutableDictionary dictionary];
     if (!CLNDirExists(root)) return out;
     NSFileManager *fm = NSFileManager.defaultManager;
