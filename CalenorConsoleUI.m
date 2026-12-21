@@ -1413,12 +1413,12 @@ static char kCalenorAssistSectionKwKey;
     // 理由：它本质是给选中方块加高亮描边，属于可读性辅助；且「显示」分区就在它上面，语义连贯。
     // 整块搬迁：控件、配置键、落盘逻辑、通知链一条不少，只是换页；视觉美化页不留任何残影/空白占位。
     // —— 方块选中轮廓（R20 P0 起源；R27 追加2 已整块从「视觉美化」页搬到本「辅助功能」页；GLES program 级旁路）——
-    [self sectionTitle:@"选中轮廓 · 原版渲染" in:sv y:&y width:w];
+    [self sectionTitle:@"选中轮廓 · 原版3D形状（青色）" in:sv y:&y width:w];
     [self assistTagSection:sv keywords:@"轮廓 选中 方块 线框 颜色 边框 HEX"];
-    UIView *g5 = [self cardIn:sv y:&y width:w height:r10Beauty ? 252.0 : 244.0];
+    UIView *g5 = [self cardIn:sv y:&y width:w height:r10Beauty ? 168.0 : 160.0]; // R125：删除 2D/3D 开关与假线宽滑杆
     g5.tag = 0x7101;
     [self switchRowIn:g5 y:8 title:@"保存自定义预设" subtitle:nil
-                   on:[cfg boolForKey:@"outline_enabled" default:NO]
+                   on:[cfg boolForKey:@"outline_enabled" default:YES]
                action:@selector(outlineEnabledToggled:)];
 
     NSArray<NSString *> *outlineHexes = @[@"3CE6E6", @"57E6D8", @"B79CFF", @"FFFFFF", @"1A1A1A"];
@@ -1481,17 +1481,6 @@ static char kCalenorAssistSectionKwKey;
         forControlEvents:UIControlEventEditingDidEnd | UIControlEventEditingDidEndOnExit];
     [g5 addSubview:hexField];
 
-    CGFloat outlinePct = [cfg floatForKey:@"outline_border_percent" default:0.08];
-    outlinePct = MAX(0.01, MIN(0.25, outlinePct));
-    UISlider *wSl = [self sliderRowIn:g5 y:r10Beauty ? 140.0 : 132.0 title:@"边框粗细"
-        valueText:[NSString stringWithFormat:@"%.0f%%", outlinePct * 100.0]
-              min:0.01 max:0.25 value:outlinePct action:@selector(outlineBorderChanged:)];
-    wSl.tag = 0x6A20;
-
-    // R93：2D/3D 轮廓开关（默认关=2D 原版式可见边；开=3D 全 12 边透视框）
-    [self switchRowIn:g5 y:(r10Beauty ? 188.0 : 180.0) title:@"3D 预设" subtitle:nil
-                   on:[cfg boolForKey:@"outline_mode_3d" default:NO]
-               action:@selector(outline3DToggled:)];
 
     // U-8③：轮廓状态（只读）诊断卡整块删除——状态/路由/片元签名/绘制次数等只读长文本不再展示；
     // 上方 g5 保留启用开关、颜色、HEX 与边框粗细调节，链路通知不变。
@@ -2779,6 +2768,7 @@ static NSArray<NSString *> *CalenorOutlineUiPresetHexes(void) {
     [cfg setBool:sw.isOn forKey:@"outline_enabled"];
     [cfg saveNow];
     [self outlineNotifyCore];
+    [CalenorToastView showToast:sw.isOn ? @"青色3D轮廓已启用：完全退出游戏重开生效" : @"已关闭青色轮廓：完全退出游戏重开生效" isError:NO];
     [self syncFromConfig]; // R114：轮廓开关变化统一走 syncFromConfig
 }
 

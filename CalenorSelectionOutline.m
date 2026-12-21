@@ -19,6 +19,7 @@
 #import "CalenorGameCamera.h"
 #import "CalenorWLGeometry.h"
 #import "CalenorLayerHost.h"
+#import "CalenorResourceInjector.h"
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -428,7 +429,7 @@ static void OutlineInstallLocked(void) {
 static void OutlineRefreshConfigLocked(void) {
     CalenorConfig *cfg = [CalenorConfig shared];
     sCfgEnabled = [cfg boolForKey:@"outline_enabled" default:NO];
-    sCfg3D = [cfg boolForKey:@"outline_mode_3d" default:NO];
+    sCfg3D = YES; // R125：2D 删除，只保留 3D 原版形状
     sCfgColorIndex = [cfg integerForKey:@"outline_color_index" default:0];
     if (sCfgColorIndex < 0 || sCfgColorIndex >= (NSInteger)CalenorOutlinePresetHexes().count) {
         sCfgColorIndex = 0;
@@ -1082,6 +1083,13 @@ void CalenorSelectionOutlineEmergencyRestore(void) {
 }
 
 void CalenorSelectionOutlineNotifyConfigChanged(void) {
+    CalenorConfig *cfg = [CalenorConfig shared];
+    BOOL on = [cfg boolForKey:@"outline_enabled" default:NO];
+    NSString *hex = [cfg objectForKey:@"outline_color_hex" default:@"3CE6E6"];
+    if (![hex isKindOfClass:[NSString class]] || hex.length != 6) hex = @"3CE6E6";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [[CalenorResourceInjector shared] applyCyanSelectionOverrideEnabled:on colorHex:hex];
+    });
     CalenorSelectionOutlineInstall();
     @synchronized(sLock) {
         OutlineRefreshConfigLocked();
@@ -1098,6 +1106,14 @@ void CalenorSelectionOutlineInstall(void) {
             // R34：冷启动读取已保存配置并恢复覆盖层（旧代码只安装 hook，不读配置/不启动覆盖层）。
             OutlineRefreshConfigLocked();
         }
+        // R125：冷启动同步内置青色 3D 原版形状轮廓材质（默认开；重启游戏生效）
+        CalenorConfig *o_cfg = [CalenorConfig shared];
+        BOOL o_on = [o_cfg boolForKey:@"outline_enabled" default:YES];
+        NSString *o_hex = [o_cfg objectForKey:@"outline_color_hex" default:@"3CE6E6"];
+        if (![o_hex isKindOfClass:[NSString class]] || o_hex.length != 6) o_hex = @"3CE6E6";
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            [[CalenorResourceInjector shared] applyCyanSelectionOverrideEnabled:o_on colorHex:o_hex];
+        });
         sInstalled = YES;
     });
 }

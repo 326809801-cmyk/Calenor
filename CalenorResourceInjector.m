@@ -1417,6 +1417,78 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     return RIMakeResult(ok, success, fail, msg, nil);
 }
 
+- (NSDictionary<NSString *, id> *)applyCyanSelectionOverrideEnabled:(BOOL)enabled colorHex:(NSString *)hex {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *target = [self detectedResourcePackDir];
+    if (!target.length || !RITarget121(self.resourcePacksRoot, target)) {
+        return RIMakeResult(NO, 0, 0, @"未找到游戏材质包目录，无法切换轮廓", nil);
+    }
+    NSString *backup = [[self backupRoot] stringByAppendingPathComponent:@"OutlineOverride"];
+    NSString *matRel = @"materials/ui3D.material";
+    NSString *fragRel = @"shaders/glsl/calenor_selection.fragment";
+    NSString *matDst = [target stringByAppendingPathComponent:matRel];
+    NSString *fragDst = [target stringByAppendingPathComponent:fragRel];
+    NSString *matBak = [backup stringByAppendingPathComponent:@"ui3D.material.orig"];
+    NSString *fragBak = [backup stringByAppendingPathComponent:@"calenor_selection.fragment.orig"];
+    if (!enabled) {
+        BOOL ok = YES;
+        if ([fm fileExistsAtPath:matBak]) {
+            [fm createDirectoryAtPath:matDst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            ok = [fm copyItemAtPath:matBak toPath:matDst error:nil];
+            [fm removeItemAtPath:matBak error:nil];
+        }
+        if ([fm fileExistsAtPath:fragBak]) {
+            [fm createDirectoryAtPath:fragDst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            [fm copyItemAtPath:fragBak toPath:fragDst error:nil];
+            [fm removeItemAtPath:fragBak error:nil];
+        } else if ([fm fileExistsAtPath:fragDst]) {
+            [fm removeItemAtPath:fragDst error:nil];
+        }
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"calenor_outline_override_applied"];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        return RIMakeResult(ok, ok ? 1 : 0, ok ? 0 : 1, ok ? @"青色选中轮廓已关闭（恢复原版材质，请重启游戏生效）" : @"恢复原版选中材质失败", nil);
+    }
+    // 读取安装包内置原版 ui3D.material
+    NSString *srcMat = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"data/resource_packs/vanilla/materials/ui3D.material"];
+    NSString *orig = [NSString stringWithContentsOfFile:srcMat encoding:NSUTF8StringEncoding error:nil];
+    if (!orig.length) return RIMakeResult(NO, 0, 1, @"读取内置 ui3D.material 失败", nil);
+    NSRange selRange = [orig rangeOfString:@"\"selection_box\""];
+    if (selRange.location == NSNotFound) return RIMakeResult(NO, 0, 1, @"内置 ui3D.material 缺少 selection_box", nil);
+    NSUInteger searchStart = selRange.location;
+    NSRange tailRange = [orig rangeOfString:@"\"cracks_overlay" options:0 range:NSMakeRange(searchStart, orig.length - searchStart)];
+    NSUInteger blockEnd = tailRange.location != NSNotFound ? tailRange.location : orig.length;
+    NSRange blockRange = NSMakeRange(searchStart, blockEnd - searchStart);
+    NSRange fragRange = [orig rangeOfString:@"\"fragmentShader\": \"shaders/current_color.fragment\"" options:0 range:blockRange];
+    if (fragRange.location == NSNotFound) return RIMakeResult(NO, 0, 1, @"selection_box 材质结构不匹配", nil);
+    NSString *modified = [orig stringByReplacingCharactersInRange:fragRange withString:@"\"fragmentShader\": \"shaders/calenor_selection.fragment\""];
+    // backup once
+    [fm createDirectoryAtPath:backup withIntermediateDirectories:YES attributes:nil error:nil];
+    if ([fm fileExistsAtPath:matDst] && ![fm fileExistsAtPath:matBak]) [fm copyItemAtPath:matDst toPath:matBak error:nil];
+    if ([fm fileExistsAtPath:fragDst] && ![fm fileExistsAtPath:fragBak]) [fm copyItemAtPath:fragDst toPath:fragBak error:nil];
+    if (![fm createDirectoryAtPath:matDst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![modified writeToFile:matDst atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+        return RIMakeResult(NO, 0, 1, @"写入 ui3D.material 失败", nil);
+    }
+    CGFloat r = 0.235, g = 0.902, b = 0.902;
+    NSString *clean = [hex ?: @"3CE6E6" stringByReplacingOccurrencesOfString:@"#" withString:@""];
+    unsigned int v = 0;
+    if (clean.length == 6 && [[NSScanner scannerWithString:clean] scanHexInt:&v]) {
+        r = ((v >> 16) & 255) / 255.0; g = ((v >> 8) & 255) / 255.0; b = (v & 255) / 255.0;
+    }
+    NSString *frag = [NSString stringWithFormat:
+        @"// __multiversion__\n"
+         "// Calenor R125 built-in cyan selection box; original 3D shape/depth preserved.\n"
+         "#include \"fragmentVersionSimple.h\"\n"
+         "void main()\n{\n    gl_FragColor = vec4(%.4f, %.4f, %.4f, 0.95);\n}\n", r, g, b];
+    if (![fm createDirectoryAtPath:fragDst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![frag writeToFile:fragDst atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+        return RIMakeResult(NO, 0, 1, @"写入 selection fragment 失败", nil);
+    }
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"calenor_outline_override_applied"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    return RIMakeResult(YES, 1, 0, @"青色 3D 原版形状轮廓已启用（请完全退出游戏重开生效）", nil);
+}
+
 #pragma mark 资源包注入
 
 - (NSDictionary *)riCommit121:(NSArray<NSString *> *)roots target:(NSString *)target removing:(NSArray<NSString *> *)remove vanilla:(BOOL)vanilla {
