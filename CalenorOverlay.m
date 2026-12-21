@@ -641,7 +641,7 @@ static void HudEditRecordGestureState(UIGestureRecognizerState st) {
         [nc addObserver:self selector:@selector(hudEnvironmentDidChange:)
                    name:UIApplicationDidBecomeActiveNotification object:nil];
         [nc addObserver:self selector:@selector(hudEnvironmentDidChange:)
-                   name:UIWindowSceneDidActivateNotification object:nil];
+                   name:UISceneDidActivateNotification object:nil];
     }
     return self;
 }

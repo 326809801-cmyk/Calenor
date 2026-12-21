@@ -109,7 +109,7 @@ static UIWindow *qc_gameHostWindow(void) {
         [nc addObserver:self selector:@selector(environmentDidChange:)
                    name:UIApplicationDidBecomeActiveNotification object:nil];
         [nc addObserver:self selector:@selector(environmentDidChange:)
-                   name:UIWindowSceneDidActivateNotification object:nil];
+                   name:UISceneDidActivateNotification object:nil];
         [nc addObserver:self selector:@selector(environmentDidChange:)
                    name:UIDeviceOrientationDidChangeNotification object:nil];
     }

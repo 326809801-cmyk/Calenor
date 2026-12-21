@@ -227,7 +227,7 @@ static FloatingBallWindow *sharedWindow = nil;
                                                      name:UIDeviceOrientationDidChangeNotification object:nil];
         [[NSNotificationCenter defaultCenter] addObserver:sharedWindow
                                                  selector:@selector(yx_clampBallToVisibleArea)
-                                                     name:UIWindowSceneDidActivateNotification object:nil];
+                                                     name:UISceneDidActivateNotification object:nil];
         // 球位置统一走 Config（plist 单一来源；旧 FB_X/FB_Y 仅由 Config 一次性回退读取，此处不再直写旧键）。
         CGPoint savedPos = [[CalenorConfig shared] ballPosition];
         CGRect visible = CalenorHUDVisibleBounds(yxBallRootVC.view);
