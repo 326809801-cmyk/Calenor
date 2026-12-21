@@ -2807,13 +2807,21 @@ static BOOL s_hudEditActive = NO;
     UIView *c1d = [self cardIn:sv y:&y width:w height:52.0];
     [self buttonRowIn:c1d y:4 title:@"一键恢复默认客户端（修复）" destructive:YES secondary:NO action:@selector(diagForceRestoreTapped)];
 
-    [self sectionTitle:@"隐身显形状态" in:sv y:&y width:w];
-    NSString *espText = [NSString stringWithFormat:@"%@\n调试全显=%d 框大小=%.1f× 隐身语音=%d",
-        [[CalenorInvisESPCenter shared] statusReport],
+    [self sectionTitle:@"雾团状态" in:sv y:&y width:w];
+    NSString *fogText = [[CalenorFogCenter shared] statusReport] ?: @"(空)";
+    CGFloat hf = [self diagTextHeight:fogText width:w];
+    UIView *cf = [self cardIn:sv y:&y width:w height:hf + 16.0];
+    [self addDiagLabel:fogText in:cf y:8];
+
+    [self sectionTitle:@"隐身显形诊断" in:sv y:&y width:w];
+    NSMutableString *espText = [NSMutableString stringWithFormat:@"调试全显=%d 框大小=%.1f× 隐身语音=%d 帧率循环=%d\n",
         [cfg boolForKey:@"invis_esp_debug_all" default:NO] ? 1 : 0,
         [cfg floatForKey:@"invis_box_scale" default:1.6f],
-        [cfg boolForKey:@"invis_voice_on" default:YES] ? 1 : 0];
-    CGFloat h2 = [self diagTextHeight:espText width:w];
+        [cfg boolForKey:@"invis_voice_on" default:YES] ? 1 : 0,
+        [[CalenorInvisESPCenter shared] linkActive] ? 1 : 0];
+    [espText appendString:[[CalenorInvisESPCenter shared] diagnosticReport] ?: @"(空)"];
+    if (espText.length > 4200) espText = [NSMutableString stringWithString:[espText substringFromIndex:espText.length - 4200]];
+    CGFloat h2 = MIN([self diagTextHeight:espText width:w], 620.0);
     UIView *c2 = [self cardIn:sv y:&y width:w height:h2 + 16.0];
     [self addDiagLabel:espText in:c2 y:8];
     UIView *c2a = [self cardIn:sv y:&y width:w height:52.0];

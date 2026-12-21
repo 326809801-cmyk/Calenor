@@ -26,11 +26,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSDictionary<NSString *, id> *)deletePackID:(NSString *)packID;
 - (NSDictionary<NSString *, id> *)restoreOriginal;
 
-/// 上次切换中途被杀/出错时恢复现场（启动最早期调用；幂等）
+/// R153：启动最早期调用——还原旧版目录搬移残留、安装文件读取重定向、按 active 恢复 overlay
+- (void)activateRedirectAtStartup;
+/// 旧版（目录搬移）恢复：保留给兼容旧 journal
 - (NSDictionary<NSString *, id> *)recoverInterruptedSwitch;
-/// 应用待切换客户端（原子重命名 + 校验 + 失败回滚）
+/// 应用待切换客户端（R153：只切文件读取重定向 overlay，不搬任何目录；失败保持当前客户端）
 - (NSDictionary<NSString *, id> *)applyPendingIfNeeded;
-/// 自检：在 _selftest 假目录里跑 默认→A→B→默认→A→默认 + 失败场景
+/// 自检：验证路径映射规则 + 真实 fopen 重定向读取 + 槽位安装状态
 - (NSDictionary<NSString *, id> *)runSwitchSelfTest;
 /// 一键恢复默认客户端（修复）：只要 original_base 存在，就把当前 base 挪走并把 original_base 移回 base
 - (NSDictionary<NSString *, id> *)forceRestoreOriginal;

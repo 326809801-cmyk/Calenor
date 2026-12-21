@@ -528,17 +528,8 @@ __attribute__((constructor)) static void init() {
         }
     }
 
-    // R146：先恢复上次中断的客户端切换（journal 回滚/补齐），再应用待切换项（在游戏读取资源包之前）
-    {
-        NSDictionary *rec = [[CalenorClientVANManager shared] recoverInterruptedSwitch];
-        NSLog(@"[CalenorVAN] startup recover: %@ (recovered=%d repaired=%d)",
-              rec[@"message"] ?: @"", [rec[@"recovered"] boolValue], [rec[@"repaired"] boolValue]);
-    }
-    // R139：最早期应用待切换客户端 VAN（在游戏读取资源包之前）
-    {
-        NSDictionary *vr = [[CalenorClientVANManager shared] applyPendingIfNeeded];
-        NSLog(@"[CalenorVAN] startup apply: %@", vr[@"message"] ?: @"");
-    }
+    // R153：客户端切换改为文件读取路径重定向（不搬游戏目录）；启动最早期安装重定向 + 恢复 active 客户端 overlay
+    [[CalenorClientVANManager shared] activateRedirectAtStartup];
     // R146：启动 3 秒后后台跑一次客户端切换自检（只动 _selftest 假目录，不碰真实资源）
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

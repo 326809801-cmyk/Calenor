@@ -449,6 +449,31 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
             _lastStatus ?: @"-"];
 }
 
+- (NSString *)diagnosticReport {
+    NSMutableString *s = [NSMutableString string];
+    [s appendFormat:@"%@\n", [self statusReport]];
+    [s appendFormat:@"世界=%llx 玩家=%llx 相机=%s 目标数=%lu\n",
+     _lastWorld, _lastPlayer, (_lastWorld ? "已就绪" : "未就绪"), (unsigned long)_targets.count];
+    NSUInteger n = 0;
+    for (CalenorESPTarget *t in _targets) {
+        if (n++ >= 8) {
+            [s appendFormat:@"  …还有 %lu 个未显示\n", (unsigned long)(_targets.count - 8)];
+            break;
+        }
+        int b1cd = ESPReadU8(t.entity + 0x1cdULL), b1ce = ESPReadU8(t.entity + 0x1ceULL);
+        int b2e1 = ESPReadU8(t.entity + 0x2e1ULL), b2e4 = ESPReadU8(t.entity + 0x2e4ULL);
+        int b1988 = ESPReadU8(t.entity + 0x1988ULL), b1989 = ESPReadU8(t.entity + 0x1989ULL);
+        int b1a3e = ESPReadU8(t.entity + 0x1a3eULL), b1a3f = ESPReadU8(t.entity + 0x1a3fULL);
+        int b1984 = ESPReadU8(t.entity + 0x1984ULL), b1492 = ESPReadU8(t.entity + 0x1492ULL);
+        [s appendFormat:@"  %@|%@ 隐=%d 位置(%.1f,%.1f,%.1f) 字节[1cd:%d 1ce:%d 2e1:%d 2e4:%d 1988:%d 1989:%d 1a3e:%d 1a3f:%d 1984:%d 1492:%d]\n",
+         t.className ?: @"-", t.name ?: @"-", t.hidden ? 1 : 0,
+         t.center.x, t.center.y, t.center.z,
+         b1cd, b1ce, b2e1, b2e4, b1988, b1989, b1a3e, b1a3f, b1984, b1492];
+    }
+    if (_targets.count == 0) [s appendString:@"  (暂无目标：等待世界/相机就绪，或先开启「显形全部玩家（调试）」)\n"];
+    return s;
+}
+
 #pragma mark 扫描与投影
 
 - (void)scanEntitiesWithWorld:(uint64_t)world player:(uint64_t)player base:(uint64_t)base {

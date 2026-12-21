@@ -17,8 +17,12 @@ static NSString *const kFogQualityKey = @"fog_quality";
 @interface CalenorFogWindow : UIWindow
 @end
 @implementation CalenorFogWindow
-- (BOOL)canBecomeKeyWindow { return NO; }
-- (BOOL)canBecomeMainWindow { return NO; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        CalenorNeuterWindowGates(self);
+    }
+    return self;
+}
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     (void)point; (void)event;
     return nil; // 整窗穿透：不拦任何游戏/面板触摸
@@ -199,7 +203,7 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
         layer.bounds = CGRectMake(0, 0, p.size, p.size);
         layer.contents = (__bridge id)CalenorFogSprite(color, i % 3).CGImage;
         layer.contentsGravity = kCAGravityResizeAspect;
-        layer.opacity = 0.0f;
+        layer.opacity = (float)p.alpha; // R153：建团即给初始透明度，不等第一帧 tick 也可见
         layer.position = p.pos;
         layer.affineTransform = CGAffineTransformMakeScale(1.0, p.squash);
         layer.allowsGroupOpacity = YES;
@@ -326,6 +330,15 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 - (void)applyCurrentAppearance;
 @end
 
+@interface CalenorFogView ()
+- (NSString *)debugSummary;
+@end
+@implementation CalenorFogView (DebugSummary)
+- (NSString *)debugSummary {
+    return [NSString stringWithFormat:@"view[%dx%d 团=%lu 链接=%d 隐藏=%d alpha=%.2f]", (int)self.bounds.size.width, (int)self.bounds.size.height, (unsigned long)_puffs.count, _link ? 1 : 0, self.hidden ? 1 : 0, self.alpha];
+}
+@end
+
 @implementation CalenorFogCenter {
     CalenorFogWindow *_window;
     CalenorFogView *_view;
@@ -385,6 +398,7 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 - (void)ensureWindowAndView {
     if (!_window) {
         CGRect b = CalenorScreenBounds(nil);
+        if (b.size.width < 2.0 || b.size.height < 2.0) b = UIScreen.mainScreen.bounds;
         _window = [[CalenorFogWindow alloc] initWithFrame:b];
         _window.windowLevel = UIWindowLevelAlert + 86.0; // 游戏之上、飘雪(2040)之下、面板之下
         _window.backgroundColor = UIColor.clearColor;
@@ -392,12 +406,29 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
         vc.view.backgroundColor = UIColor.clearColor;
         vc.view.userInteractionEnabled = NO;
         _window.rootViewController = vc;
-        if (@available(iOS 13.0, *)) { _window.windowScene = CalenorActiveWindowScene(); }
+        if (@available(iOS 13.0, *)) {
+            UIWindowScene *scene = CalenorActiveWindowScene();
+            if (scene) _window.windowScene = scene;
+        }
+    }
+    if (@available(iOS 13.0, *)) {
+        if (_window.windowScene == nil) {
+            UIWindowScene *scene = CalenorActiveWindowScene();
+            if (scene) _window.windowScene = scene;
+        }
     }
     if (!_view) {
-        _view = [[CalenorFogView alloc] initWithFrame:_window.rootViewController.view.bounds];
+        CGRect vb = _window.rootViewController.view.bounds;
+        if (vb.size.width < 2.0 || vb.size.height < 2.0) vb = _window.bounds;
+        _view = [[CalenorFogView alloc] initWithFrame:vb];
         _view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [_window.rootViewController.view addSubview:_view];
+    }
+    if (_window.bounds.size.width < 2.0 || _window.bounds.size.height < 2.0) {
+        _window.frame = CalenorScreenBounds(nil);
+    }
+    if (_window.rootViewController.view.bounds.size.width > 2.0) {
+        _view.frame = _window.rootViewController.view.bounds;
     }
 }
 
@@ -418,6 +449,9 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
     [cfg saveNow];
     if (on) {
         [self ensureWindowAndView];
+        [_window.rootViewController.view setNeedsLayout];
+        [_window.rootViewController.view layoutIfNeeded];
+        if (_window.rootViewController.view.bounds.size.width > 2.0) _view.frame = _window.rootViewController.view.bounds;
         [self applyCurrentAppearance];
         if (cfg.perfMode) {
             [_view setPausedForPerf:YES];
@@ -427,12 +461,10 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
         }
         _window.hidden = NO;
         _view.hidden = NO;
-        if (_view.alpha < 0.99) {
-            _view.alpha = 0.0;
-            [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-                self->_view.alpha = 1.0;
-            } completion:nil];
-        }
+        _view.alpha = 1.0;
+        [_view setNeedsLayout];
+        [_view layoutIfNeeded];
+        [self applyCurrentAppearance];
         [_view startLink];
     } else {
         [_view stopLink];
@@ -471,6 +503,13 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 
 - (BOOL)linkActive {
     return [_view linkActive];
+}
+
+- (NSString *)statusReport {
+    NSString *viewInfo = _view ? [_view debugSummary] : @"(无视图)";
+    return [NSString stringWithFormat:@"雾团[开启=%d 窗口=%@ 隐藏=%d 性能模式=%d %@]",
+            [self isEnabled] ? 1 : 0, _window ? @"有" : @"无", (_window.hidden || !_window) ? 1 : 0,
+            [CalenorConfig shared].perfMode ? 1 : 0, viewInfo];
 }
 
 @end

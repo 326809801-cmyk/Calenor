@@ -18,6 +18,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)applyPerfMode;
 /// 渲染循环是否在跑（自检/取证用）
 - (BOOL)linkActive;
+/// 面板诊断：开关/窗口/视图/团数/链接/性能模式状态
+- (NSString *)statusReport;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-118-R152
+Version: 1.9.21-119-R153
 Architecture: iphoneos-arm64
-Description: Calenor R152 · 修复编译（ConsoleUI 引入 VAN 头）+ basePackPath 全沙盒有界搜索/注入器候选兜底 + 诊断页「一键恢复默认客户端（修复）」+ 继承 R151 启动页与退场动画重做
+Description: Calenor R153 · 客户端切换重做：文件读取路径重定向（不搬目录/不动App包，默认即原版，缺文件回退原版，旧版残留启动自动还原）+ 启动页毛玻璃圆形扩散/波浪弯带更通透 + 雾团窗口修复与诊断 + 隐身形显形面板诊断（目标/候选字节/日志）
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

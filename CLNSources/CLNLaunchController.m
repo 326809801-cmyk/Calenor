@@ -78,6 +78,11 @@ static void CLNSetFloatingBallHidden(BOOL hidden) {
 #pragma clang diagnostic pop
 }
 
+static CGPathRef CLNCreateCirclePath(CGPoint center, CGFloat radius) {
+    UIBezierPath *p = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(center.x - radius, center.y - radius, radius * 2.0, radius * 2.0)];
+    return CGPathCreateCopy(p.CGPath);
+}
+
 @interface CLNLaunchController () <UIDocumentPickerDelegate, UIScrollViewDelegate>
 @property (nonatomic, readwrite) BOOL isFinished;
 - (void)buildHierarchy;
@@ -170,6 +175,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     // R143 新退场：全屏毛玻璃 + 竖向扫描带 + 液态玻璃字标
     UIVisualEffectView *_revealFrostView;
     UIView *_revealFrostTint;
+    CAShapeLayer *_revealFrostMask;
     UIView *_revealScanView;
     UIVisualEffectView *_revealScanBlur;
     CAGradientLayer *_revealScanEdge;
@@ -356,7 +362,8 @@ static NSString *const kCLNVANOriginalID = @"__original__";
 
 - (void)buildRevealOverlay {
     // 全屏浅透毛玻璃（只做淡入淡出，不逐帧重算）
-    UIBlurEffect *frostEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
+    // R153：全屏毛玻璃稍带一点磨砂（ThinMaterialLight），并用圆形蒙版做慢慢向外扩散
+    UIBlurEffect *frostEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialLight];
     _revealFrostView = [[UIVisualEffectView alloc] initWithEffect:frostEffect];
     _revealFrostView.frame = self.view.bounds;
     _revealFrostView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -367,8 +374,11 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _revealFrostTint = [[UIView alloc] initWithFrame:_revealFrostView.contentView.bounds];
     _revealFrostTint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _revealFrostTint.userInteractionEnabled = NO;
-    _revealFrostTint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
+    _revealFrostTint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.02];
     [_revealFrostView.contentView addSubview:_revealFrostTint];
+    _revealFrostMask = [CAShapeLayer layer];
+    _revealFrostMask.fillColor = UIColor.blackColor.CGColor;
+    _revealFrostView.layer.mask = _revealFrostMask;
     [self.view addSubview:_revealFrostView];
 
     // 竖向毛玻璃扫描带：更厚的磨砂 + 中间亮两侧虚的柔光边
@@ -379,10 +389,10 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _revealScanView.clipsToBounds = YES;
     _revealScanView.backgroundColor = UIColor.clearColor;
 
-    _revealScanBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight]];
+    _revealScanBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialLight]];
     _revealScanBlur.userInteractionEnabled = NO;
     _revealScanBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
-    _revealScanBlur.alpha = 0.78;
+    _revealScanBlur.alpha = 0.48; // R153：稍带一点点磨砂，但仍保持很通透
     [_revealScanView addSubview:_revealScanBlur];
 
     _revealScanEdge = [CAGradientLayer layer];
@@ -390,9 +400,9 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _revealScanEdge.endPoint = CGPointMake(1.0, 0.5);
     _revealScanEdge.colors = @[
         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.52].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.30].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
     ];
     _revealScanEdge.locations = @[@0.0, @0.30, @0.50, @0.70, @1.0];
@@ -723,6 +733,9 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     } @catch (__unused NSException *e) {}
     CLNLog(@"点击启动游戏（R143：毛玻璃铺满→竖向扫描→玻璃字标→缓慢消散→音乐淡出余韵）");
     _exitReason = @"按钮";
+    // R153：毛玻璃从「启动游戏」按钮所在位置慢慢向外扩散铺满全屏
+    CGPoint frostOrigin = CGPointMake(CGRectGetMidX(_capsule.frame), CGRectGetMidY(_capsule.frame));
+    if (!isfinite(frostOrigin.x) || !isfinite(frostOrigin.y)) frostOrigin = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
     _phase = CLNPhaseRevealing;
     _capsule.userInteractionEnabled = NO;
     [_softHaptic impactOccurred];
@@ -734,19 +747,39 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _mediaSettingsButton.userInteractionEnabled = NO;
     _wordmarkSmall.hidden = YES;
     _wordmarkSmall.alpha = 0.0;
-    [_videoView fadeOutAndStop:1.0];
+    [_videoView fadeOutAndStop:0.6];
     [self fadeOutCustomAudioAndStop:1.0];
 
     CGRect bounds = self.view.bounds;
     CGFloat W = bounds.size.width;
     CGFloat H = bounds.size.height;
-    // R151：更细的竖向扫描带（约 8.5% 屏宽，64~118pt）
-    CGFloat bandW = MIN(MAX(W * 0.085, 64.0), 118.0);
+    // R153：更细 + 非常通透的竖向玻璃带；形状改成明显弯弯曲曲的不规则波浪带
+    CGFloat bandW = MIN(MAX(W * 0.062, 46.0), 86.0);
 
     _revealFrostView.frame = bounds;
-    _revealFrostView.transform = CGAffineTransformMakeScale(1.03, 1.03);
+    _revealFrostView.transform = CGAffineTransformIdentity;
     _revealFrostView.hidden = NO;
     _revealFrostView.alpha = 0.0;
+    _revealFrostMask.frame = bounds;
+    {
+        // 从按钮位置扩散到最远角：半径慢慢长大，0.95s easeInOut 真正“铺散开”
+        CGFloat maxR = 0.0;
+        CGFloat dx0 = fabs(frostOrigin.x - 0.0), dx1 = fabs(bounds.size.width - frostOrigin.x);
+        CGFloat dy0 = fabs(frostOrigin.y - 0.0), dy1 = fabs(bounds.size.height - frostOrigin.y);
+        maxR = MAX(MAX(hypot(dx0, dy0), hypot(dx0, dy1)), MAX(hypot(dx1, dy0), hypot(dx1, dy1))) + 40.0;
+        CGPathRef fromPath = CLNCreateCirclePath(frostOrigin, 14.0);
+        CGPathRef toPath = CLNCreateCirclePath(frostOrigin, maxR);
+        _revealFrostMask.path = toPath;
+        CABasicAnimation *expand = [CABasicAnimation animationWithKeyPath:@"path"];
+        expand.fromValue = (__bridge id)fromPath;
+        expand.toValue = (__bridge id)toPath;
+        expand.duration = 0.95;
+        expand.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInOut];
+        expand.fillMode = kCAFillModeBackwards;
+        [_revealFrostMask addAnimation:expand forKey:@"revealFrostExpand"];
+        CGPathRelease(fromPath);
+        CGPathRelease(toPath);
+    }
 
     _revealScanView.hidden = NO;
     _revealScanView.alpha = 0.0;
@@ -755,15 +788,38 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _revealScanEdge.frame = CGRectMake(0.0, 0.0, bandW, H);
     _revealScanMask.frame = CGRectMake(0.0, 0.0, bandW, H);
     {
-        // 轻微弯曲的细长玻璃带：左右边缘用二次曲线带一点弧度（上窄下略收），不再笔直
-        CGFloat bow = MIN(18.0, MAX(9.0, bandW * 0.15));
+        // 弯弯曲曲的细长波浪带：S 形 + 局部收窄，两条边都用三次曲线，宽度沿高度变化（不规则、不笔直）
+        CGFloat w0 = bandW * 0.78;
+        CGFloat amp = MAX(12.0, bandW * 0.24);
+        CGPoint l0 = CGPointMake(2.0, -10.0);
+        CGPoint l1 = CGPointMake(bandW * 0.22, H * 0.30);
+        CGPoint l2 = CGPointMake(bandW * 0.10, H * 0.66);
+        CGPoint l3 = CGPointMake(bandW * 0.34, H + 10.0);
+        CGPoint r3 = CGPointMake(l3.x + w0 * 0.74, H + 10.0);
+        CGPoint r2 = CGPointMake(l2.x + w0 * 1.06, H * 0.66);
+        CGPoint r1 = CGPointMake(l1.x + w0 * 0.92, H * 0.30);
+        CGPoint r0 = CGPointMake(l0.x + w0 * 0.86, -10.0);
         UIBezierPath *ribbon = [UIBezierPath bezierPath];
-        [ribbon moveToPoint:CGPointMake(bandW * 0.22, -6.0)];
-        [ribbon addQuadCurveToPoint:CGPointMake(bandW * 0.06, H + 6.0)
-                       controlPoint:CGPointMake(bow + bandW * 0.08, H * 0.42)];
-        [ribbon addLineToPoint:CGPointMake(bandW * 0.96, H + 6.0)];
-        [ribbon addQuadCurveToPoint:CGPointMake(bandW * 0.80, -6.0)
-                       controlPoint:CGPointMake(bandW - bow - bandW * 0.02, H * 0.58)];
+        [ribbon moveToPoint:l0];
+        [ribbon addCurveToPoint:l1
+                  controlPoint1:CGPointMake(l0.x + amp, H * 0.10)
+                  controlPoint2:CGPointMake(l1.x + amp * 1.15, H * 0.18)];
+        [ribbon addCurveToPoint:l2
+                  controlPoint1:CGPointMake(l1.x - amp * 0.90, H * 0.42)
+                  controlPoint2:CGPointMake(l2.x - amp * 1.10, H * 0.54)];
+        [ribbon addCurveToPoint:l3
+                  controlPoint1:CGPointMake(l2.x + amp * 1.05, H * 0.78)
+                  controlPoint2:CGPointMake(l3.x + amp * 0.55, H * 0.90)];
+        [ribbon addLineToPoint:r3];
+        [ribbon addCurveToPoint:r2
+                  controlPoint1:CGPointMake(r3.x + amp * 0.55, H * 0.90)
+                  controlPoint2:CGPointMake(r2.x + amp * 1.05, H * 0.78)];
+        [ribbon addCurveToPoint:r1
+                  controlPoint1:CGPointMake(r2.x - amp * 1.00, H * 0.54)
+                  controlPoint2:CGPointMake(r1.x - amp * 0.80, H * 0.42)];
+        [ribbon addCurveToPoint:r0
+                  controlPoint1:CGPointMake(r1.x + amp * 1.05, H * 0.18)
+                  controlPoint2:CGPointMake(r0.x + amp * 0.85, H * 0.10)];
         [ribbon closePath];
         _revealScanMask.path = ribbon.CGPath;
     }
@@ -787,25 +843,24 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         block(c);
     };
 
-    // t=0.00：通透毛玻璃慢慢铺散开（0.58s；最终只到 0.72 不透明度，保持通透）
-    [UIView animateWithDuration:0.58 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+    // t=0.00：毛玻璃从按钮位置圆形扩散 0.95s 慢慢铺满全屏（透明度 0.55，带一点点磨砂但整体通透）
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
         __strong typeof(weakSelf) c = weakSelf;
         if (!c) { return; }
-        c->_revealFrostView.alpha = 0.72;
-        c->_revealFrostView.transform = CGAffineTransformIdentity;
+        c->_revealFrostView.alpha = 0.55;
     } completion:nil];
 
-    // t=0.20：细弯毛玻璃带慢慢自左向右竖着滑过去（0.27s 淡入 + 1.12s 滑动）
-    [UIView animateWithDuration:0.27 delay:0.20 options:UIViewAnimationOptionCurveEaseOut animations:^{
+    // t=0.55：波浪毛玻璃带 0.25s 淡入；t=0.65 起 0.90s 自左向右竖着滑过去（→1.55）
+    [UIView animateWithDuration:0.25 delay:0.55 options:UIViewAnimationOptionCurveEaseOut animations:^{
         __strong typeof(weakSelf) c = weakSelf;
         if (!c) { return; }
         c->_revealScanView.alpha = 1.0;
     } completion:nil];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
             CGRect from = c->_revealScanView.frame;
             CGRect to = CGRectMake(CGRectGetWidth(c.view.bounds) + 8.0, 0.0, from.size.width, from.size.height);
-            [UIView animateWithDuration:1.12 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            [UIView animateWithDuration:0.90 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
                 c->_revealScanView.frame = to;
             } completion:^(__unused BOOL finished) {
                 c->_revealScanView.hidden = YES;
@@ -813,27 +868,27 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         });
     });
 
-    // t=0.78：液态玻璃项目名标在中央轻轻出现
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.78 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=0.98：液态玻璃名标轻轻出现（0.38s）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.98 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
-            [UIView animateWithDuration:0.42 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            [UIView animateWithDuration:0.38 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
                 c->_wordmarkBig.alpha = 1.0;
                 c->_wordmarkBig.transform = CGAffineTransformIdentity;
             } completion:nil];
         });
     });
 
-    // t=1.24：名标掠一道高光
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.24 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=1.38：名标掠一道高光
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
             if (c->_cfg.wordmarkSheenEnabled) { [c->_wordmarkBig playSheen]; }
         });
     });
 
-    // t=1.55：整屏毛玻璃慢慢地、淡淡地消散掉（1.45s easeInOut）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=1.72：整屏毛玻璃缓缓消散（1.12s easeInOut，2.84 结束）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.72 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
-            [UIView animateWithDuration:1.45 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            [UIView animateWithDuration:1.12 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
                 c->_revealFrostView.alpha = 0.0;
             } completion:^(__unused BOOL finished) {
                 c->_revealFrostView.hidden = YES;
@@ -841,30 +896,29 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         });
     });
 
-    // t=1.82：名标缓缓淡出（0.82s easeIn）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.82 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=1.78：名标同步缓缓淡出（0.95s，2.73 结束；不放大）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.78 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
-            [UIView animateWithDuration:0.82 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            [UIView animateWithDuration:0.95 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
                 c->_wordmarkBig.alpha = 0.0;
-                c->_wordmarkBig.transform = CGAffineTransformMakeScale(1.03, 1.03);
             } completion:nil];
         });
     });
 
-    // t=2.85：确定性 finish，不依赖任何动画 completion
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=2.95：确定性 finish，不依赖任何动画 completion（全部动画 2.84 前已结束，不再被截断）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.95 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
             c->_wordmarkBig.hidden = YES;
             [c finish];
         });
     });
 
-    // 双保险：3.55s 再强制 finish（幂等）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // 双保险：3.60s 再强制 finish（幂等）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) c = weakSelf;
         if (!c || token != c->_teardownToken) { return; }
         if (c->_phase == CLNPhaseRevealing) {
-            CLNLog(@"R151 退场兜底 finish");
+            CLNLog(@"R153 退场兜底 finish");
             [c finish];
         }
     });

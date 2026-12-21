@@ -27,6 +27,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)applyPerfMode;
 /// 自检/取证：最近一次扫描与相机状态
 - (NSString *)statusReport;
+/// 面板诊断：状态 + 当前目标列表与候选标志字节（供面板直接查看/标定隐身判定）
+- (NSString *)diagnosticReport;
 /// 渲染循环是否在跑
 - (BOOL)linkActive;
 @end
