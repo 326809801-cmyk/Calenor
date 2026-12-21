@@ -2,6 +2,9 @@
 #import "CalenorResourceInjector.h"
 #import "CalenorTheme.h"
 #import "CalenorOverlay.h"
+@interface CalenorToastView : UIView
++ (void)showToast:(NSString *)message isError:(BOOL)isError;
+@end
 #import "CalenorUISfx.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>

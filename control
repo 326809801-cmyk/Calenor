@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-105-R139
+Version: 1.9.21-106-R140
 Architecture: iphoneos-arm64
-Description: Calenor R139 · 客户端VAN切换首版：启动页玻璃入口+导入.van+玻璃列表+下次启动原子替换/备份/回滚+清缓存 + R138注入逻辑
+Description: Calenor R140 · 客户端VAN切换首版（修复toast声明）+ 启动页玻璃入口/导入.van/列表/下次启动替换/回滚
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
