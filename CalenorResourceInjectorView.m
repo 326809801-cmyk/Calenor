@@ -309,8 +309,11 @@ static BOOL RIDirExists(NSString *path) {
     }
     [b setTitle:title forState:UIControlStateNormal];
     if (glassOn) {
-        // 在按钮挂到父视图前先挂好玻璃层；applyGlassToPanel 会在 index 0 插入玻璃，文字保持在上层。
+        // R123：资源页小按钮用液态玻璃本体，但不再套外层描边/顶高光（用户反馈玻璃里再加描边丑）。
+        [[CalenorTheme shared] markGlassNoRim:b];
         [[CalenorTheme shared] applyGlassToPanel:b material:CalenorThemeMaterialSettingsBlock];
+        b.layer.borderWidth = 0.0;
+        b.layer.borderColor = UIColor.clearColor.CGColor;
     }
     __weak typeof(self) wself = self;
     [b addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
@@ -583,7 +586,7 @@ static BOOL RIDirExists(NSString *path) {
     CGFloat primaryH = 48.0;
     CGFloat gridBtnH = 44.0;
     CGFloat gridGap = 10.0;
-    NSInteger gridRows = singleCol ? 3 : 2;
+    NSInteger gridRows = singleCol ? 4 : 2;
     CGFloat gridH = gridRows * gridBtnH + (gridRows - 1) * gridGap;
     CGFloat actionsH = cardPad + primaryH + gridGap + gridH + cardPad;
     UIView *actions = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:actionsH];
@@ -611,7 +614,8 @@ static BOOL RIDirExists(NSString *path) {
     CGFloat x1 = singleCol ? cardPad : cardPad + bw + gridGap;
     CGFloat y0 = gridTop;
     CGFloat y1 = gridTop + gridBtnH + gridGap;
-    CGFloat y2 = singleCol ? y1 + gridBtnH + gridGap : y1;
+    CGFloat y2 = y1 + gridBtnH + gridGap;
+    CGFloat y3 = y2 + gridBtnH + gridGap;
 
     UIButton *undo = [self riButton:@"撤销上次" style:RIBtnStyleSecondary
                               frame:CGRectMake(x0, y0, bw, gridBtnH) handler:^{
@@ -636,8 +640,23 @@ static BOOL RIDirExists(NSString *path) {
             }];
         }];
     }];
+    UIButton *restoreVanilla = [self riButton:@"恢复原版资源" style:RIBtnStyleSecondary
+                                        frame:CGRectMake(singleCol ? x0 : x0, singleCol ? y2 : y1, bw, gridBtnH)
+                                      handler:^{
+        __strong typeof(wself) s = wself;
+        if (!s || s->_busy) return;
+        [s confirmTitle:@"恢复原版资源"
+                 message:@"会用安装包内置原版 vanilla + oreui 覆盖当前目标并清理已知注入新增文件（不删存档/键位），确定？"
+             actionTitle:@"恢复原版" handler:^{
+            __strong typeof(wself) s2 = wself;
+            if (!s2 || s2->_busy) return;
+            [s2 runResultAction:^NSDictionary<NSString *, id> *{
+                return [[CalenorResourceInjector shared] restoreOriginalVanillaResources];
+            }];
+        }];
+    }];
     UIButton *clean = [self riButton:@"清理游戏缓存" style:RIBtnStyleSecondary
-                               frame:CGRectMake(x0, singleCol ? y2 : y1, bw, gridBtnH) handler:^{
+                               frame:CGRectMake(singleCol ? x0 : x1, singleCol ? y3 : y1, bw, gridBtnH) handler:^{
         __strong typeof(wself) s = wself;
         if (!s || s->_busy) return;
         [s confirmTitle:@"清理游戏缓存"
@@ -655,6 +674,7 @@ static BOOL RIDirExists(NSString *path) {
     clean.exclusiveTouch = YES;
     [actions addSubview:undo];
     [actions addSubview:restoreAll];
+    [actions addSubview:restoreVanilla];
     [actions addSubview:clean];
     *yPtr += actionsH + 12.0;
 }

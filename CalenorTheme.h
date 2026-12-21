@@ -154,6 +154,8 @@ typedef NS_ENUM(NSInteger, CalenorThemeMaterial) {
 - (void)applyVeilToPanel:(UIView *)panel material:(CalenorThemeMaterial)material;
 // R55：标记音乐面板左侧导航栏的「设置」/搜索胶囊：保持原生液态玻璃，仅比导航玻璃微实一点点（+0.045 veil）。
 - (void)markDangoSidebarCapsule:(UIView *)panel;
+- (void)markGlassNoRim:(UIView *)panel; // R123：小型液态玻璃按钮不画外描边/顶高光
+- (BOOL)glassNoRimForPanel:(UIView *)panel;
 // R20-P0：面板当前玻璃是否已健康挂载；未验证时由 layout/入窗时机调用 retryGlassIfNeeded: 兜底重试。
 // R32：retry 入口带冷却（最小间隔）+ 收敛终止（连续失败达上限进 giveup 终态，显式失效才复位）；
 // applyGlassToPanel: 另带同一帧去重标量门禁。

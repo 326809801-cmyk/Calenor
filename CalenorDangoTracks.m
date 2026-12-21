@@ -7,6 +7,7 @@
 //       写死坐标/尺寸/颜色/时序照搬源码；全部 push/pop 与裁剪保留。
 // [MAP] 段头标注 <源码文件>:<函数>:<v1.7.5 行号>；玻璃调用点标【玻璃替换点】。
 #import "CalenorDangoInternal.h"
+extern BOOL DgGlassBackendEnabled; // CalenorDangoCore.m
 #import "CalenorPerfLog.h" // R32：面板自采样打点
 #import <math.h>
 #import <stdlib.h>
@@ -749,10 +750,17 @@ static NSDictionary *DgSearchPlaylistSource(NSDictionary *d) {
         // R27 J1：根因——按钮底色硬编码 DgRed（#FF375F，源码 Ui.kt:18 RED 常量），不是选中态/状态色/
         // 主题色：hover 分支只把 alpha 降到 0.85，色相始终是红。改为中性卡片底（默认 DgCard / 悬停 DgCardHover），
         // 与列表行悬停（:813）、筛选框（:645）同一套卡片口径；三角与文字仍是 DgTextPrimary，未动主题文件。
-        DgColor pill = [_ui hover:pb] ? DgCardHover : DgCard;
-        [ctx drawShape:pb style:DgShape(pill, 15.0f)];
+        // R123：播放全部小胶囊同步液态玻璃；文字用 cy 垂直居中，修复字号/偏移错位。
+        if (DgGlassBackendEnabled) {
+            DgGlassStyle playGlass = DgGlassDefault();
+            playGlass.radius = 15.0f;
+            [ctx drawGlass:pb style:playGlass material:1];
+        } else {
+            DgColor pill = [_ui hover:pb] ? DgCardHover : DgCard;
+            [ctx drawShape:pb style:DgShape(pill, 15.0f)];
+        }
         [_ui tri:1 cx:pb.origin.x + 17.0f cy:pb.origin.y + 15.0f h:11.0f w:9.13f color:DgTextPrimary]; // 【-34 B-GLYPH】
-        [_ui text:label x:pb.origin.x + 30.0f y:pb.origin.y + 9.0f size:12.0f color:DgTextPrimary font:DgFontSemibold];
+        [_ui text:label x:pb.origin.x + 30.0f cy:pb.origin.y + 15.0f size:12.0f color:DgTextPrimary font:DgFontSemibold];
         BOOL radio = [self fmRadio];
         BOOL shuffleStart = DgPlayer.shared.shuffle && !radio;
         [_ui addHit:pb key:nil action:^{
@@ -1001,9 +1009,10 @@ static NSDictionary *DgSearchPlaylistSource(NSDictionary *d) {
             // 歌名 y+5.5 高约 17pt，歌手 y+22.5 高约 12pt，底边 < 37pt，不压选中块也不越界。
             NSString *artistText = [t.artists componentsJoinedByString:@" / "];
             artistText = DgCachedTrimTag(t, 1, artistText, avail, 10.5f * b1k / _ui.scale, DgFontRegular, _ui.mt);
-            [_ui text:DgCachedTrimTag(t, 0, t.name, avail, 15.0f * b1k / _ui.scale, DgFontRegular, _ui.mt) x:tx y:row.origin.y + 5.5f size:15.0f * b1k / _ui.scale color:isCur ? DgRed : DgTextPrimary];
+            // R123：收藏/歌单行歌名往下 1pt，歌手略下移 0.5pt 与歌名贴合（整体仍在 41pt 行高内，不压选中块）。
+            [_ui text:DgCachedTrimTag(t, 0, t.name, avail, 15.0f * b1k / _ui.scale, DgFontRegular, _ui.mt) x:tx y:row.origin.y + 6.5f size:15.0f * b1k / _ui.scale color:isCur ? DgRed : DgTextPrimary];
             if (artistText.length) {
-                [_ui text:artistText x:tx y:row.origin.y + 22.5f size:10.5f * b1k / _ui.scale color:DgTextSecondary font:DgFontRegular];
+                [_ui text:artistText x:tx y:row.origin.y + 23.0f size:10.5f * b1k / _ui.scale color:DgTextSecondary font:DgFontRegular];
             }
             NSString *d = DgFmtTime(t.durationMs);
             [_ui text:d x:CGRectGetMaxX(row) - 12.0f - [_ui width:d size:11.0f font:DgFontMedium] y:row.origin.y + 14.5f size:11.0f

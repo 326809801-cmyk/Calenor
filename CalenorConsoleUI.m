@@ -324,12 +324,10 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
     [_contentWrap removeFromSuperview];
     [_chromeWrap removeFromSuperview]; // R25 修②：旧壳容器一并摘除，避免两层面板叠在一起
     _currentPage = nil;
-    BOOL phoneClass = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPhone);
-    _navWide = (!phoneClass && W >= 700.0);
-    // 手机无论横竖屏都走顶部紧凑切换（iPhone 横屏卡宽可能 >700，旧逻辑会当平板塞 180pt 侧栏）；
-    // iPad/分屏仍按 600pt 阈值：<600 紧凑，>=600 侧栏。
-    _navCompact = (phoneClass || W < 600.0);
-    CGFloat navW = _navWide ? MAX(180.0, MIN(200.0, W * 0.18)) : MAX(64.0, MIN(112.0, W * 0.14));
+    // R123：按用户要求恢复左侧图标导航（不再用顶部紧凑横条）；手机左导航收窄到约 56pt。
+    _navWide = (W >= 700.0);
+    _navCompact = NO;
+    CGFloat navW = _navWide ? MAX(180.0, MIN(200.0, W * 0.18)) : MAX(56.0, MIN(100.0, W * 0.13));
 
     // v1.8.0 音乐页独立整页：隐藏控制台导航，工作台占满面板全宽（音乐页内部有自己的左导航）
     BOOL musicPage = (_currentIndex == 3);
@@ -819,8 +817,8 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
 
 - (void)sectionTitle:(NSString *)text in:(UIScrollView *)sv y:(CGFloat *)y width:(CGFloat)w {
     BOOL r10 = [self r10ConsoleLandscape];
-    CGFloat x = 14.0; // A5：与卡片左右 14pt 外距对齐
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, *y, w - x - 14.0, 20)];
+    CGFloat x = r10 ? 14.0 : 16.0;
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(x, *y, w - x - (r10 ? 14.0 : 16.0), 20)];
     lb.text = text;
     lb.font = [CalenorTheme fontSectionTitle]; // R32C P2：字号层级单源
     lb.textColor = CalenorTheme.secondaryLabelColor;
@@ -901,10 +899,9 @@ static char kCalenorAssistSectionKwKey;
 }
 
 - (UIView *)cardIn:(UIScrollView *)sv y:(CGFloat *)y width:(CGFloat)w height:(CGFloat)h {
-    UIView *c = [[UIView alloc] initWithFrame:CGRectMake(14, *y, MAX(1.0, w - 28.0), h)];
+    UIView *c = [[UIView alloc] initWithFrame:CGRectMake(14, *y, w - 28, h)];
     c.backgroundColor = CalenorTheme.cardFillColor;
-    // A5：常规卡片圆角统一夹在 14–18pt（外观主题仍可给出基础值）。
-    c.layer.cornerRadius = MIN(18.0, MAX(14.0, CalenorTheme.radiusCard));
+    c.layer.cornerRadius = CalenorTheme.radiusCard;
     c.layer.borderWidth = 1.0;
     c.layer.borderColor = CalenorTheme.hairlineColor.CGColor;
     if ([c.layer respondsToSelector:@selector(setCornerCurve:)]) c.layer.cornerCurve = kCACornerCurveContinuous;
@@ -915,7 +912,7 @@ static char kCalenorAssistSectionKwKey;
     // 玻璃总开关关闭时走 applyGlassToPanel: 的 off 分支，同样保留 G2 描边 + 高光圈，不退回纯白实心块。
     [CalenorTheme applySettingsBlockStyle:c];
     [sv addSubview:c];
-    *y += h + 10.0; // A5：常规卡片间隔统一 10pt
+    *y += h + (w >= 700.0 ? 16.0 : 14.0); // R123：恢复原版卡片间距
     return c;
 }
 
@@ -933,8 +930,8 @@ static char kCalenorAssistSectionKwKey;
     CGFloat labelW = (landscapeSplit ? colW : w) - controlWidth - 44.0;
     CGFloat rowH = iPadRow ? 52.0 : 48.0;
     if (!iPadRow) {
-        UIView *rowCapsule = [[UIView alloc] initWithFrame:CGRectMake(12.0 + colX, y,
-                                                                       landscapeSplit ? colW : MAX(1.0, w - 24.0),
+        UIView *rowCapsule = [[UIView alloc] initWithFrame:CGRectMake(14.0 + colX, y,
+                                                                       landscapeSplit ? colW : w - 28.0,
                                                                        rowH - 6.0)];
         rowCapsule.backgroundColor = UIColor.clearColor;
         rowCapsule.layer.borderWidth = 0.5;
@@ -946,7 +943,7 @@ static char kCalenorAssistSectionKwKey;
     // U-5：单行开关标题在行内垂直居中，不沉底、不贴顶；带副文案的行保持上标题下次级。
     CGFloat labelY = iPadRow ? (sub.length ? y + 4.0 : y + (rowH - 22.0) / 2.0)
                              : y + (sub.length ? 6.0 : (rowH - 20.0) / 2.0);
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(12 + colX, labelY, MAX(1.0, labelW), iPadRow ? 22.0 : 20)];
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(14 + colX, labelY, labelW, iPadRow ? 22.0 : 20)];
     lb.text = title;
     lb.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     lb.textColor = CalenorTheme.labelColor;
@@ -954,7 +951,7 @@ static char kCalenorAssistSectionKwKey;
     lb.shadowOffset = CGSizeMake(0, 0.5);
     [card addSubview:lb];
     if (sub.length) {
-        UILabel *sl = [[UILabel alloc] initWithFrame:CGRectMake(12 + colX, iPadRow ? y + 28.0 : y + 26, MAX(1.0, labelW), 14)];
+        UILabel *sl = [[UILabel alloc] initWithFrame:CGRectMake(14 + colX, iPadRow ? y + 28.0 : y + 26, labelW, 14)];
         sl.text = sub;
         sl.font = [UIFont systemFontOfSize:12];
         sl.textColor = CalenorTheme.tertiaryLabelColor;
@@ -973,7 +970,7 @@ static char kCalenorAssistSectionKwKey;
     [sw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
     [card addSubview:sw];
     if (iPadRow) {
-        UIView *divider = [[UIView alloc] initWithFrame:CGRectMake(12.0, y + rowH - 0.5, MAX(1.0, w - 24.0), 0.5)];
+        UIView *divider = [[UIView alloc] initWithFrame:CGRectMake(14.0, y + rowH - 0.5, w - 28.0, 0.5)];
         divider.backgroundColor = CalenorTheme.hairlineColor;
         [card addSubview:divider];
     }
@@ -985,21 +982,21 @@ static char kCalenorAssistSectionKwKey;
 - (UISlider *)sliderRowIn:(UIView *)card y:(CGFloat)y title:(NSString *)title
                  valueText:(NSString *)vt min:(float)minV max:(float)maxV value:(float)v action:(SEL)action {
     CGFloat w = card.bounds.size.width;
-    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(12, y, MAX(1.0, w - 100), 20)];
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(14, y, w - 100, 20)];
     lb.text = title;
     lb.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     lb.textColor = CalenorTheme.labelColor;
     lb.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.45]; // v3 同 switchRow：暗底可读
     lb.shadowOffset = CGSizeMake(0, 0.5);
     [card addSubview:lb];
-    UILabel *val = [[UILabel alloc] initWithFrame:CGRectMake(w - 12 - 64, y, 64, 20)];
+    UILabel *val = [[UILabel alloc] initWithFrame:CGRectMake(w - 14 - 64, y, 64, 20)];
     val.text = vt;
     val.textAlignment = NSTextAlignmentRight;
     val.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
     val.textColor = CalenorTheme.secondaryLabelColor;
     val.tag = 0x6301;
     [card addSubview:val];
-    UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(12, y + 24, MAX(1.0, w - 24), 28)];
+    UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(14, y + 24, w - 28, 28)];
     sl.minimumValue = minV;
     sl.maximumValue = maxV;
     sl.value = v;
@@ -1266,21 +1263,18 @@ static char kCalenorAssistSectionKwKey;
     nt.text = quote;
     [note addSubview:nt];
 
-    // 状态芯片：<600pt 单列（A5），宽屏保持 3 枚横排。
+    // R123：恢复原版手机布局：状态芯片 3 枚横排、常用开关 2×2 网格。
     CalenorConfig *cfg = [CalenorConfig shared];
     BOOL fpsOn = [CalenorFPSHUDManager shared].isEnabled;
     BOOL cpsOn = [CalenorCPSHUDManager shared].isEnabled;
-    BOOL compact = (w < 600.0);
     NSArray<NSString *> *chipNames = @[@"悬浮球", @"FPS", @"CPS"];
     NSArray<NSNumber *> *chipOn = @[@(YES), @(fpsOn), @(cpsOn)];
-    CGFloat gap = compact ? 8.0 : 8.0;
-    CGFloat chipW = compact ? MAX(1.0, w - 28.0) : MAX(1.0, (w - 28.0 - gap * 2.0) / 3.0);
+    CGFloat gap = 8.0;
+    CGFloat chipW = MAX(1.0, (w - 28.0 - gap * 2.0) / 3.0);
     for (NSInteger i = 0; i < 3; i++) {
-        CGRect chipFrame = compact
-            ? CGRectMake(14.0, y + i * (44.0 + gap), chipW, 44.0)
-            : CGRectMake(14.0 + i * (chipW + gap), y, chipW, 44.0);
+        CGRect chipFrame = CGRectMake(14.0 + i * (chipW + gap), y, chipW, 44.0);
         UIView *c = [[UIView alloc] initWithFrame:chipFrame];
-        c.layer.cornerRadius = MIN(18.0, MAX(14.0, CalenorTheme.radiusControl));
+        c.layer.cornerRadius = CalenorTheme.radiusControl;
         if ([c.layer respondsToSelector:@selector(setCornerCurve:)]) c.layer.cornerCurve = kCACornerCurveContinuous;
         c.layer.masksToBounds = YES;
         // U-2：状态芯片与其它设置区块同步——玻璃磨砂底 + 高光轮廓描边（走设置块材质路径）。
@@ -1300,22 +1294,20 @@ static char kCalenorAssistSectionKwKey;
         lb.adjustsFontSizeToFitWidth = YES;
         [c addSubview:lb];
     }
-    y += compact ? (3.0 * 44.0 + 2.0 * gap + 10.0) : 54.0;
+    y += 54.0;
 
-    // 常用快捷开关：<600pt 单列，宽屏保持 2×2 网格。
+    // 常用快捷开关：恢复 2×2 网格。
     [self sectionTitle:@"常用开关" in:sv y:&y width:w];
     NSArray<NSString *> *qkTitles = @[@"帧率显示", @"CPS 显示", @"背景玻璃", @"全屏飘雪"];
     NSArray<NSNumber *> *qkOn = @[@(fpsOn), @(cpsOn),
                                   @([CalenorTheme shared].glassEnabled),
                                   @(cfg.fxSnowOn)];
     CGFloat qkGap = 8.0;
-    CGFloat qkW = compact ? MAX(1.0, w - 28.0) : MAX(1.0, (w - 28.0 - qkGap) / 2.0);
+    CGFloat qkW = MAX(1.0, (w - 28.0 - qkGap) / 2.0);
     for (NSInteger i = 0; i < 4; i++) {
-        CGRect cellFrame = compact
-            ? CGRectMake(14.0, y + i * (48.0 + qkGap), qkW, 48.0)
-            : CGRectMake(14.0 + (i % 2) * (qkW + qkGap), y + (i / 2) * (48.0 + qkGap), qkW, 48.0);
+        CGRect cellFrame = CGRectMake(14.0 + (i % 2) * (qkW + qkGap), y + (i / 2) * (48.0 + qkGap), qkW, 48.0);
         UIView *cell = [[UIView alloc] initWithFrame:cellFrame];
-        cell.layer.cornerRadius = MIN(18.0, MAX(14.0, CalenorTheme.radiusControl));
+        cell.layer.cornerRadius = CalenorTheme.radiusControl;
         if ([cell.layer respondsToSelector:@selector(setCornerCurve:)]) cell.layer.cornerCurve = kCACornerCurveContinuous;
         cell.layer.masksToBounds = YES;
         // U-2：常用开关格子与其它设置区块同步——玻璃磨砂底 + 一圈高光轮廓描边。
@@ -1337,7 +1329,7 @@ static char kCalenorAssistSectionKwKey;
         [sw addTarget:self action:@selector(yx_switchSfx:) forControlEvents:UIControlEventValueChanged];
         [cell addSubview:sw];
     }
-    y += compact ? (4.0 * 48.0 + 3.0 * qkGap + 4.0) : (2.0 * (48.0 + qkGap) + 4.0);
+    y += (2.0 * (48.0 + qkGap) + 4.0);
 
     sv.contentSize = CGSizeMake(w, y + 20);
     return sv;

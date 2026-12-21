@@ -840,8 +840,15 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
             [ctx drawShape:card style:DgShape(DgColorA(DgCardHover, 0.45f), 14.0)];
         }
         if (active) {
-            [ctx drawShape:card style:DgShape(DgColorA(accent, 0.10f), 14.0)];
-            [ctx drawShape:card style:DgShapeBorder(DgColorTransparent, 14.0, 1.2, DgColorA(accent, 0.60f))];
+            // R123：开了液态玻璃后选中态与收藏歌单当前曲一致，用半透明高亮玻璃，不再红色块+红描边（默认高亮柔和不过亮）。
+            if (DgGlassBackendEnabled) {
+                DgGlassStyle selGlass = DgGlassSelection;
+                selGlass.radius = 14.0;
+                [ctx drawGlass:card style:selGlass material:2];
+            } else {
+                [ctx drawShape:card style:DgShape(DgColorA(accent, 0.10f), 14.0)];
+                [ctx drawShape:card style:DgShapeBorder(DgColorTransparent, 14.0, 1.2, DgColorA(accent, 0.60f))];
+            }
         }
         [ui text:mode x:x0 + 16.0 cy:y + 20.0 size:15 color:(active ? accent : DgTextPrimary) font:DgFontSemibold];
         [ui text:[CalenorMusicWorkbench roamModeDesc:mode] x:x0 + 16.0 cy:y + 40.0 size:11 color:DgTextSecondary font:DgFontRegular];
@@ -873,8 +880,14 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
             [ctx drawShape:chip style:DgShape(DgColorA(DgCardHover, 0.40f), 12.0)];
         }
         if (active) {
-            [ctx drawShape:chip style:DgShape(DgColorA(accent, 0.10f), 12.0)];
-            [ctx drawShape:chip style:DgShapeBorder(DgColorTransparent, 12.0, 1.1, DgColorA(accent, 0.55f))];
+            if (DgGlassBackendEnabled) {
+                DgGlassStyle selChip = DgGlassSelection;
+                selChip.radius = 12.0;
+                [ctx drawGlass:chip style:selChip material:2];
+            } else {
+                [ctx drawShape:chip style:DgShape(DgColorA(accent, 0.10f), 12.0)];
+                [ctx drawShape:chip style:DgShapeBorder(DgColorTransparent, 12.0, 1.1, DgColorA(accent, 0.55f))];
+            }
         }
         NSString *title = scenes[i];
         [ui text:title cx:chip.origin.x + chip.size.width * 0.5f cy:chip.origin.y + chip.size.height * 0.5f

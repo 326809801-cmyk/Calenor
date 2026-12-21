@@ -25,6 +25,7 @@ static char kCalenorGlassRegisteredKey; // R47：面板已登记进弱引用表�
 static char kCalenorGlassFxTokenKey;    // R47：FX 生命周期令牌（dealloc 自动回收在册计数）
 static char kCalenorLiquidFinishSignatureKey;
 static char kDangoSettingsCapsuleKey; // R55：音乐面板左侧「设置」/搜索胶囊（与导航液态玻璃同步，只微实一点点）
+static char kCalenorGlassNoRimKey; // R123：小型玻璃按钮/胶囊不画外描边/顶高光（用户反馈液态玻璃里再描边丑）
 
 // R47：UIVisualEffectView 池化不销毁导致 glassActiveCount 只增不减（194 在册 / 19 挂载的假象）。
 // 给每个 fx 挂一个令牌，fx 真正 dealloc 时原子回减在册计数，统计与真实存活层数一致。
@@ -508,6 +509,14 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
 
 #pragma mark - 液态玻璃应用
 
+- (void)markGlassNoRim:(UIView *)panel {
+    if (!panel) return;
+    objc_setAssociatedObject(panel, &kCalenorGlassNoRimKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+- (BOOL)glassNoRimForPanel:(UIView *)panel {
+    return panel ? [objc_getAssociatedObject(panel, &kCalenorGlassNoRimKey) boolValue] : NO;
+}
+
 - (void)applyGlassToPanel:(UIView *)panel {
     [self applyGlassToPanel:panel material:CalenorThemeMaterialStandard];
 }
@@ -737,11 +746,12 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
         else if (material == CalenorThemeMaterialBar) offAlpha = 0.93;
         else if (material == CalenorThemeMaterialSettingsBlock) offAlpha = 0.94; // R27 G1：仍是浅色实底，但不做死白
         panel.backgroundColor = [CalenorTheme.panelFallbackColor colorWithAlphaComponent:offAlpha];
+        BOOL noRimOff = [self glassNoRimForPanel:panel];
         if (material == CalenorThemeMaterialSettingsBlock) {
             // R27 G2（主控补齐）：玻璃关闭时设置块同样保留 G2 描边（淡白 0.8pt）+ 高光圈，
             // 不退回纯白实心块——用户要的是「打开毛玻璃后所有设置白色区块都换掉」，关掉时也不能退回老样子。
-            panel.layer.borderWidth = kCalenorSettingsBlockBorderWidth;
-            panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:kCalenorBorderAlphaBlock].CGColor;
+            panel.layer.borderWidth = noRimOff ? 0.0 : kCalenorSettingsBlockBorderWidth;
+            panel.layer.borderColor = noRimOff ? UIColor.clearColor.CGColor : [UIColor colorWithWhite:1.0 alpha:kCalenorBorderAlphaBlock].CGColor;
             UIView *offHi = CalenorDirectSubview(panel, kCalenorTagGlassTopHi);
             if (!offHi) {
                 offHi = [[UIView alloc] initWithFrame:CGRectZero];
@@ -750,6 +760,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
                 offHi.autoresizingMask = UIViewAutoresizingFlexibleWidth;
                 [panel addSubview:offHi];
             }
+            offHi.hidden = noRimOff;
             offHi.backgroundColor = [UIColor colorWithWhite:1.0 alpha:kCalenorSettingsBlockOffHiAlpha];
         } else {
             panel.layer.borderWidth = 0.5;
@@ -855,8 +866,9 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     // R101：底栏（Bar）不再叠 Theme 描边/顶高光——系统 UIGlassEffect 自己已有一圈边缘高光，
     // 两层边框在左右两端错开就成了肉眼可见的“双层胶囊”。底栏只保留一层系统玻璃 + 阴影。
     BOOL barNoRim = (material == CalenorThemeMaterialBar);
-    panel.layer.borderWidth = barNoRim ? 0.0 : (block ? kCalenorSettingsBlockBorderWidth : 0.5);
-    panel.layer.borderColor = [UIColor colorWithWhite:1.0
+    BOOL glassNoRim = [self glassNoRimForPanel:panel];
+    panel.layer.borderWidth = (barNoRim || glassNoRim) ? 0.0 : (block ? kCalenorSettingsBlockBorderWidth : 0.5);
+    panel.layer.borderColor = (barNoRim || glassNoRim) ? UIColor.clearColor.CGColor : [UIColor colorWithWhite:1.0
                                               alpha:(block ? kCalenorBorderAlphaBlock : kCalenorBorderAlphaStandard)].CGColor;
     CalenorPerfGlassRecord(CalenorGlassPhaseLayers, glassMat, glassKind,
         (CACurrentMediaTime() - layersT) * 1000.0, glassW, glassH);
@@ -927,8 +939,9 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     BOOL markedCapsule = (material == CalenorThemeMaterialSettingsBlock) &&
                          objc_getAssociatedObject(panel, &kDangoSettingsCapsuleKey) != nil;
     BOOL blockBorder = (material == CalenorThemeMaterialSettingsBlock) && !markedCapsule;
-    panel.layer.borderWidth = (material == CalenorThemeMaterialBar) ? 0.0 : (blockBorder ? kCalenorSettingsBlockBorderWidth : 0.5);
-    panel.layer.borderColor = [UIColor colorWithWhite:1.0
+    BOOL noRimVeil = [self glassNoRimForPanel:panel];
+    panel.layer.borderWidth = (material == CalenorThemeMaterialBar || noRimVeil) ? 0.0 : (blockBorder ? kCalenorSettingsBlockBorderWidth : 0.5);
+    panel.layer.borderColor = (material == CalenorThemeMaterialBar || noRimVeil) ? UIColor.clearColor.CGColor : [UIColor colorWithWhite:1.0
                                                  alpha:blockBorder ? kCalenorBorderAlphaBlock : kCalenorBorderAlphaStandard].CGColor;
     objc_setAssociatedObject(panel, &kCalenorGlassSignatureKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(panel, &kCalenorGlassVerifiedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -976,7 +989,7 @@ static const CGFloat kCalenorAccentGlowRadiusBright = 10.0;
     UIView *hi = CalenorDirectSubview(panel, kCalenorTagGlassTopHi);
     if (hi) {
         // R101：底栏顶高光也关掉，避免与系统玻璃边缘高光叠成第二条线。
-        hi.hidden = (material == CalenorThemeMaterialBar);
+        hi.hidden = (material == CalenorThemeMaterialBar) || [self glassNoRimForPanel:panel];
         CGFloat hiW = MAX(0.0, panel.bounds.size.width - panel.layer.cornerRadius);
         CGFloat hiX = (panel.bounds.size.width > panel.layer.cornerRadius) ? panel.layer.cornerRadius * 0.5 : 0.0;
         CGRect hiFrame = CGRectMake(hiX, 0, hiW, 1.0);

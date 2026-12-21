@@ -1390,6 +1390,33 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
     return paths;
 }
 
+- (NSDictionary<NSString *, id> *)restoreOriginalVanillaResources {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *target = [self detectedResourcePackDir];
+    if (!target.length || !RITarget121(self.resourcePacksRoot, target)) {
+        return RIMakeResult(NO, 0, 0, @"未找到游戏材质包目录，无法恢复原版", nil);
+    }
+    NSString *bundle = [NSBundle mainBundle].bundlePath;
+    NSMutableArray<NSString *> *roots = [NSMutableArray array];
+    for (NSString *r in @[[bundle stringByAppendingPathComponent:@"data/resource_packs/vanilla"],
+                          [bundle stringByAppendingPathComponent:@"data/resource_packs/oreui"]]) {
+        if (RIIsDirectory(r)) [roots addObject:r];
+    }
+    if (roots.count == 0) return RIMakeResult(NO, 0, 1, @"安装包内未找到内置原版资源目录", nil);
+    // 先精准清理有记录的注入新增文件（备份 meta.added + 登记表），再覆盖回原版。
+    NSMutableSet<NSString *> *known = [self riCollectKnownAddedAbsolutePathsForTargets:[NSSet setWithObject:target]];
+    NSInteger removed = 0;
+    for (NSString *p in known) {
+        if ([fm fileExistsAtPath:p] && [fm removeItemAtPath:p error:nil]) removed++;
+    }
+    NSDictionary *res = [self riCommit121:roots target:target removing:@[] vanilla:YES];
+    BOOL ok = [res[@"ok"] boolValue];
+    NSInteger success = [res[@"success"] integerValue], fail = [res[@"fail"] integerValue];
+    NSString *msg = [NSString stringWithFormat:@"恢复原版资源：%@；清理注入新增 %ld 个，请完全退出游戏重开",
+                     res[@"message"] ?: (ok ? @"完成" : @"失败"), (long)removed];
+    return RIMakeResult(ok, success, fail, msg, nil);
+}
+
 #pragma mark 资源包注入
 
 - (NSDictionary *)riCommit121:(NSArray<NSString *> *)roots target:(NSString *)target removing:(NSArray<NSString *> *)remove vanilla:(BOOL)vanilla {
