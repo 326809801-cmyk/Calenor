@@ -88,12 +88,12 @@ static const CGFloat kCLNAuroraLineArcs[8]   = { -17.0, -10.0, -23.0, 9.0, 15.0,
     _count = lean ? _leanDust : MIN(28, density);
     _ringCount = lean ? 0 : 2;
 
-    UIColor *ice = [UIColor colorWithHue:hue saturation:.38 brightness:1 alpha:1];
-    UIColor *pearl = [UIColor colorWithHue:fmod(hue + .07, 1) saturation:.12 brightness:1 alpha:1];
-    UIColor *violet = [UIColor colorWithHue:fmod(hue + .14, 1) saturation:.30 brightness:1 alpha:1];
-    UIColor *lineColors[kCLNAuroraMaxLines] = {
-        violet, ice, UIColor.whiteColor, pearl, ice, violet, pearl, ice
-    };
+    // R128：用户只要白色拖尾，多条白色丝带 + 白星屑（不再染色）
+    (void)hue;
+    UIColor *w0 = [UIColor colorWithWhite:0.74 alpha:1];
+    UIColor *w1 = [UIColor colorWithWhite:0.86 alpha:1];
+    UIColor *w2 = [UIColor whiteColor];
+    UIColor *lineColors[kCLNAuroraMaxLines] = { w0, w1, w2, w1, w2, w0, w1, w2 };
     for (int i = 0; i < kCLNAuroraMaxLines; i++) {
         _lines[i].hidden = (i >= _lineCount);
         _lines[i].strokeColor = lineColors[i].CGColor;
@@ -102,12 +102,11 @@ static const CGFloat kCLNAuroraLineArcs[8]   = { -17.0, -10.0, -23.0, 9.0, 15.0,
     }
     for (int i = 0; i < kCLNAuroraMaxDust; i++) {
         _dust[i].hidden = (i >= _count);
-        UIColor *c = (i % 4 == 0) ? ice : ((i % 5 == 0) ? UIColor.whiteColor : pearl);
-        _dust[i].backgroundColor = c.CGColor;
+        _dust[i].backgroundColor = (i % 3 == 0 ? w1 : w2).CGColor;
     }
     for (int i = 0; i < 2; i++) {
         _rings[i].hidden = (i >= _ringCount);
-        _rings[i].strokeColor = (i == 0 ? ice : pearl).CGColor;
+        _rings[i].strokeColor = (i == 0 ? w2 : w1).CGColor;
     }
     _head.hidden = lean;
     _head.backgroundColor = UIColor.whiteColor.CGColor;

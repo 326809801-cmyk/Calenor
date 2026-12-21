@@ -129,7 +129,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
 
         _effectView = [[UIVisualEffectView alloc] initWithEffect:effect];
         // R110：真通透——系统 Clear 玻璃不再满不透明度盖住背景；保留 55% 折射，叠回细棱边高光读字。
-        _effectView.alpha = _usesSystemGlass ? 0.60 : 0.28; // R124：系统 Clear 玻璃占比略提，靠低白底显通透
+        _effectView.alpha = _usesSystemGlass ? 0.72 : 0.30; // R128：字标提高真玻璃占比
         _effectView.frame = _contentView.bounds;
         _effectView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _effectView.userInteractionEnabled = NO;
@@ -140,7 +140,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
         // R102：跟启动胶囊同一口径——几乎不垫白（0.02），只让 Clear 玻璃本体和字形高光出效果。
         // 修复“字标变黑”：保留一层极薄暖白字腹底（0.10），背景过暗/玻璃未出图时字形仍可读，
         // 不再是“几乎全透 + 黑投影”在暗底上显黑。
-        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.03]; // R124：只留极薄暖白字腹底（0.10→0.03），不再发白/发闷
+        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.018]; // R128：更薄暖白底，避免泛白
         _tintView.hidden = NO;
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
@@ -150,7 +150,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
         _overlayView = [[UIImageView alloc] initWithFrame:_contentView.bounds];
         _overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _overlayView.userInteractionEnabled = NO;
-        _overlayView.alpha = 0.45; // R124：棱边高光收敛，保持清透
+        _overlayView.alpha = 0.50; // R128：保留一点液面高光边
         _overlayView.hidden = NO;
         [_contentView addSubview:_overlayView];
 

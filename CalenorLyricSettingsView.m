@@ -649,8 +649,11 @@ typedef void (^CalenorLyricValueChange)(float value);
               change:^(float v) { cfg.worldLyricsBreathOn = v != 0; } to:motion];
     [self addToggle:@"柔光底" keywords:@"F 线 歌词 贴图 柔光 脉冲 辉光" on:[cfg boolForKey:@"wl_fx_glow" default:YES] world:YES appearance:NO
               change:^(float v) { [cfg setBool:v != 0 forKey:@"wl_fx_glow"]; } to:motion];
-    [self addToggle:@"星屑" keywords:@"星屑 刷新微粒 粒子 微粒 burst" on:[cfg boolForKey:@"wl_fx_burst" default:YES] world:YES appearance:NO
-              change:^(float v) { [cfg setBool:v != 0 forKey:@"wl_fx_burst"]; } to:motion];
+    [self addToggle:@"刷新拖尾" keywords:@"星屑 位移 白色 拖尾" on:[cfg boolForKey:@"wl_trail121" default:YES] world:YES appearance:NO
+        change:^(float v){ [cfg setBool:v!=0 forKey:@"wl_trail121"]; } to:motion];
+    [self addSlider:@"星屑数量" keywords:@"3D 拖尾 星屑 白色" value:[cfg floatForKey:@"wl_trailStars" default:24]
+        min:0 max:28 step:1 format:@"%.0f" factor:1 world:YES enabled:YES
+        change:^(float v){ [cfg setFloat:v forKey:@"wl_trailStars"]; } to:motion];
     [self addGroup:motion title:@"3D · 动效"];
 }
 

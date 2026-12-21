@@ -2356,7 +2356,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         self->_capsule.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         self->_capsule.cornerRadius = 32;
         // R124：统一单层浅透毛玻璃（不再 0.55 厚叠）；高透但不消失。
-        self->_revealFrostView.alpha = 0.38;
+        self->_revealFrostView.alpha = 0.44; // R128：磨砂通透统一档（比纯透多一点磨砂）
         self->_revealFrostView.transform = CGAffineTransformIdentity;
         self->_revealFrostView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感

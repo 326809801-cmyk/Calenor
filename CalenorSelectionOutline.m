@@ -1087,9 +1087,13 @@ void CalenorSelectionOutlineNotifyConfigChanged(void) {
     BOOL on = [cfg boolForKey:@"outline_enabled" default:NO];
     NSString *hex = [cfg objectForKey:@"outline_color_hex" default:@"3CE6E6"];
     if (![hex isKindOfClass:[NSString class]] || hex.length != 6) hex = @"3CE6E6";
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        [[CalenorResourceInjector shared] applyCyanSelectionOverrideEnabled:on colorHex:hex];
-    });
+    // R128：R125 的 ui3D.material 覆盖未真机生效且导致选中框异常，先恢复原版材质（不再自动改材质）
+    (void)on; (void)hex;
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"calenor_outline_override_applied"]) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            [[CalenorResourceInjector shared] applyCyanSelectionOverrideEnabled:NO colorHex:nil];
+        });
+    }
     CalenorSelectionOutlineInstall();
     @synchronized(sLock) {
         OutlineRefreshConfigLocked();
@@ -1107,13 +1111,11 @@ void CalenorSelectionOutlineInstall(void) {
             OutlineRefreshConfigLocked();
         }
         // R125：冷启动同步内置青色 3D 原版形状轮廓材质（默认开；重启游戏生效）
-        CalenorConfig *o_cfg = [CalenorConfig shared];
-        BOOL o_on = [o_cfg boolForKey:@"outline_enabled" default:YES];
-        NSString *o_hex = [o_cfg objectForKey:@"outline_color_hex" default:@"3CE6E6"];
-        if (![o_hex isKindOfClass:[NSString class]] || o_hex.length != 6) o_hex = @"3CE6E6";
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            [[CalenorResourceInjector shared] applyCyanSelectionOverrideEnabled:o_on colorHex:o_hex];
-        });
+        if ([[NSUserDefaults standardUserDefaults] boolForKey:@"calenor_outline_override_applied"]) {
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                [[CalenorResourceInjector shared] applyCyanSelectionOverrideEnabled:NO colorHex:nil];
+            });
+        }
         sInstalled = YES;
     });
 }
