@@ -253,6 +253,24 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
     return out.count ? out : nil;
 }
 
+static void CalenorPlaybackLog(NSString *fmt, ...) {
+    static dispatch_queue_t q; static dispatch_once_t once; dispatch_once(&once, ^{ q = dispatch_queue_create("com.yxtools.playback.log", DISPATCH_QUEUE_SERIAL); });
+    va_list ap; va_start(ap, fmt); NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap]; va_end(ap);
+    NSLog(@"[CalenorPlayback] %@", msg);
+    dispatch_async(q, ^{
+        @try {
+            NSString *dir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+            if (!dir.length) return;
+            NSString *path = [dir stringByAppendingPathComponent:@"calenor_playback.log"];
+            NSDateFormatter *df = [NSDateFormatter new]; df.dateFormat = @"MM-dd HH:mm:ss.SSS";
+            NSString *line = [NSString stringWithFormat:@"%@ %@\n", [df stringFromDate:[NSDate date]], msg];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            if (![fm fileExistsAtPath:path]) [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            else { NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path]; [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
+        } @catch (__unused NSException *e) {}
+    });
+}
+
 @implementation CalenorPlayerEngine
 
 + (instancetype)shared {
@@ -330,6 +348,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
     NSError *actErr = nil;
     if (![se setActive:YES error:&actErr]) { // 每次起播仍断言：游戏可能只停用会话而不改类别
         NSLog(@"[CalenorPlayer] AVAudioSession setActive failed: %@", actErr.localizedDescription ?: @"unknown");
+        CalenorPlaybackLog(@"AVAudioSession setActive failed: %@", actErr.localizedDescription ?: @"unknown");
     }
     _sessionConfigured = YES;
 }
@@ -661,6 +680,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
     [self detachCurrentItemForReuse];
     [self pushState:CalenorPlaybackStateLoading error:nil];
 
+    CalenorPlaybackLog(@"loadCurrent idx=%ld sid=%@ name=%@ local=%@", (long)self.index, self.currentTrack[@"id"] ?: @"?", self.currentTrack[@"name"] ?: @"?", [self localPathOfTrack:self.currentTrack].length ? @"YES" : @"NO");
     NSString *localPath = [self localPathOfTrack:self.currentTrack];
     if (localPath.length) {
         [self startLocalTrackWithPath:localPath generation:gen];
@@ -686,6 +706,7 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
         if (nowId != sid) return;
         if (error) {
             self.loading = NO; // A4：fetch 失败释放幂等闸
+            CalenorPlaybackLog(@"songURLs error sid=%lld: %@", sid, error.localizedDescription);
             [self pushState:CalenorPlaybackStateFailed error:error.localizedDescription];
             return;
         }
@@ -717,12 +738,14 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
                                     ? [s2.currentTrack[@"id"] longLongValue] : 0;
                 if (retryId != sid) return; // 后台抽取期间已切歌：丢弃
                 if (code == 200 && url.length) {
+                    CalenorPlaybackLog(@"songURLs ok sid=%lld code=%lld level=%@ type=%@ br=%lld host=%@", sid, code, level ?: @"?", format ?: @"?", bitrate, [NSURL URLWithString:url].host ?: @"?");
                     s2.streamLevel = level;
                     s2.streamBitrate = bitrate;
                     s2.streamFormat = format;
                     [s2 startPlayerWithURL:url]; // A4：起播完成后在 startPlayerWithURL 内释放幂等闸
                 } else {
                     s2.loading = NO; // A4：无版权/需付费释放幂等闸
+                    CalenorPlaybackLog(@"songURLs fail sid=%lld code=%lld urlLen=%lu", sid, code, (unsigned long)url.length);
                     // 无版权/需付费：如实提示（带服务端 code 便于排查），绝不绕过
                     [s2 pushState:CalenorPlaybackStateFailed
                             error:[NSString stringWithFormat:@"该曲目暂不可播（无版权或需会员，code %lld），已如实标注", code]];
@@ -872,6 +895,7 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
         [self pushState:CalenorPlaybackStateFailed error:@"播放地址无效"];
         return;
     }
+    CalenorPlaybackLog(@"startPlayer host=%@ path=%@", url.host ?: @"?", url.path ?: @"?");
     [self ensureAudioSession]; // 每次起播重新断言（游戏可能覆盖音频会话类别）
     AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
     // r6：先清上一曲的 item 结束监听（旧实现逐曲累积注册，长会话泄漏成百条目）
@@ -1021,6 +1045,7 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
     switch (item.status) {
         case AVPlayerItemStatusReadyToPlay:
             // 网络 item 未 ready 时首波 play 不一定生效；ready 后若仍意图播放且 rate==0 → 补 play
+            CalenorPlaybackLog(@"item ready rate=%.2f wants=%d dur=%.1f", self.player.rate, self.wantsPlay ? 1 : 0, CMTimeGetSeconds(item.duration));
             if (self.wantsPlay && self.player.rate == 0.0) {
                 [self.player play];
                 [self reapplySoundTuning]; // R27 J2：补起播后补回变速档位
@@ -1030,6 +1055,7 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
         case AVPlayerItemStatusFailed: {
             self.wantsPlay = NO;
             NSString *msg = item.error.localizedDescription.length ? item.error.localizedDescription : @"音频加载失败";
+            CalenorPlaybackLog(@"item failed: %@", msg);
             [self pushState:CalenorPlaybackStateFailed error:msg];
             break;
         }

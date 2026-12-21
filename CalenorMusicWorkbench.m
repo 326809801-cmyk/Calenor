@@ -5639,7 +5639,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
         _pbQueueBtn.hidden = W < 480.0;
         _pbQueueBtn.frame = CGRectMake(compact ? W - 132 : W - 140, 16, 30, 30);
         _pbMoreBtn.frame = CGRectMake(compact ? W - 96 : W - 100, 16, 30, 30);
-        _pbSlider.frame = CGRectMake(72, 65, W - 144, 16);
+        _pbSlider.frame = CGRectMake(72, 67, W - 144, 16); // R122：进度条往下调 2pt（仍留 1pt 底边距）
         _pbTime.frame = CGRectMake(titleX, 49, 52, 14);
         _pbTime.textAlignment = NSTextAlignmentLeft;
         _pbTotalTime.frame = CGRectMake(W - 124, 49, 52, 14);

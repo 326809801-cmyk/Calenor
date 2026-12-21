@@ -1034,11 +1034,12 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
     CGFloat leftTimeRight = infoX + timeSlotW;
     CGFloat progX = leftTimeRight + 10;
     CGFloat progW = MAX(10, rightTimeX - 10 - progX);
-    _progRect = DgB(progX, DgBottom(bar) - 11, progW, 3);
+    // R122：用户要求进度条位置往下调一点点（底栏进度条 -11 → -8；时间文字保持原位不动）
+    _progRect = DgB(progX, DgBottom(bar) - 8, progW, 3);
     CGFloat kn = DgSpringTick(&_progKnob, (_seeking || DgContainsInt(DgExpand(_progRect, 0, 6), _ui.mx, _ui.my)) ? 1 : 0);
     kn = MIN(1.2, MAX(0, kn));
-    [_ui text:l x:infoX y:_progRect.origin.y - 14 size:timeSize color:DgColorA(DgTextPrimary, 0.9f) font:DgFontSemibold];
-    [_ui text:rgt x:DgRight(bar) - kProgressInset - timeRW y:_progRect.origin.y - 14 size:timeSize color:DgTextTertiary font:DgFontSemibold];
+    [_ui text:l x:infoX y:_progRect.origin.y - 17 size:timeSize color:DgColorA(DgTextPrimary, 0.9f) font:DgFontSemibold];
+    [_ui text:rgt x:DgRight(bar) - kProgressInset - timeRW y:_progRect.origin.y - 17 size:timeSize color:DgTextTertiary font:DgFontSemibold];
     CGFloat thick = 3 + 2 * MIN(kn, 1);
     CGRect lane = DgB(_progRect.origin.x, _progRect.origin.y + 1.5 - thick/2, _progRect.size.width, thick);
     [_ui card:lane color:DgC(1, 1, 1, 0.08f) radius:thick / 2];

@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-87-R121
+Version: 1.9.21-88-R122
 Architecture: iphoneos-arm64
-Description: Calenor R121 · 资源注入残留彻底修复：新增文件登记+备份added清理+多目标原版恢复+清缓存不再动基础包 + R120全部
+Description: Calenor R122 · 进度条位置微调（Dango底栏/WB）+ 播放诊断日志 + HEAD452 Hotfix1-4全部（含音乐 tuneSpeed 修复）
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
