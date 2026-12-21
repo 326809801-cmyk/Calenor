@@ -262,6 +262,7 @@ static const NSTimeInterval kGlassHealthRecheckSec  = 5.0;
 #pragma mark - 持久化档位
 
 - (BOOL)glassEnabled {
+    if ([CalenorConfig shared].perfMode) return NO; // R131：性能模式彻底关闭液态玻璃/模糊层，游戏优先
     // 未落盘时按旧键迁移：旧玻璃档≠关闭 且 旧折射开关开 → 默认开（保持用户既有观感）。
     BOOL legacy = (self.glassLevel != CalenorGlassLevelOff) &&
                   [[CalenorConfig shared] boolForKey:@"ui_lg_on" default:YES];

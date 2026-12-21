@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-96-R130
+Version: 1.9.21-97-R131
 Architecture: iphoneos-arm64
-Description: Calenor R130 · 启动退场动画/拆窗双重超时兜底防卡死 + 就绪提示改资源加载完毕 + R129去注释小字/注入音效/歌词回退
+Description: Calenor R131 · 性能模式纯游戏优先（关玻璃/停模糊聚焦/停特效/隐藏灵动岛）+ R130启动防卡死/歌词/去注释小字
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

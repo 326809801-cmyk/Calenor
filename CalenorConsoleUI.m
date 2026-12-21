@@ -2419,18 +2419,25 @@ static BOOL s_hudEditActive = NO;
 - (void)perfToggled:(UISwitch *)sw {
     CalenorConfig *cfg = [CalenorConfig shared];
     cfg.perfMode = sw.isOn;
-    // L3/L4：性能模式切换只改变模糊/聚焦质量档（7→5 采样、半分辨率→1/4），不关闭效果。
-    if ([MGSettings sharedSettings].masterEnabled) {
-        [[MGBlurEngine sharedEngine] start];
-        [[MGBlurEngine sharedEngine] refresh];
-    }
     [cfg saveNow];
-    // [r6] r4 只写配置不通知任何运行中的模块——开关拨了"没反应"。
-    [[CalenorVisualFXCenter shared] setGamePriority:sw.isOn]; // 全屏+面板飘雪零合成 / 关闭按配置恢复
-    [[CalenorLyricMode shared] setGamePriority:sw.isOn]; // r21：歌词按性能模式释放/恢复
-    [self refreshMusicWorkbenchR10]; // R10：性能模式立即停音乐动画链，关闭后恢复用户原选择
-    [self syncFromConfig]; // R114：配置变化统一走原地刷新，禁止整页重建
-    [CalenorToastView showToast:sw.isOn ? @"性能模式已开启：特效减载，模糊/聚焦降采样" : @"性能模式已关闭" isError:NO];
+    if (sw.isOn) {
+        // R131：游戏优先——插件视觉一律让路：停动态模糊/聚焦、关玻璃层、停飘雪/歌词/灵动岛动态、关动画音效。
+        [[MGBlurEngine sharedEngine] shutdown];
+        [[CalenorIslandHUD shared] setSuppressedByMenu:YES];
+        [[CalenorVisualFXCenter shared] setGamePriority:YES];
+        [[CalenorLyricMode shared] setGamePriority:YES];
+    } else {
+        [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
+        [[CalenorVisualFXCenter shared] setGamePriority:NO];
+        [[CalenorLyricMode shared] setGamePriority:NO];
+        if ([MGSettings sharedSettings].masterEnabled) {
+            [[MGBlurEngine sharedEngine] start];
+            [[MGBlurEngine sharedEngine] refresh];
+        }
+    }
+    [self refreshMusicWorkbenchR10];
+    [self syncFromConfig];
+    [CalenorToastView showToast:sw.isOn ? @"性能模式已开启：仅游戏画面优先，插件特效全部让路" : @"性能模式已关闭" isError:NO];
 }
 
 // R10：仅 iPad 横屏辅助功能暴露。关闭只落盘用户偏好，性能模式运行时强制关闭。

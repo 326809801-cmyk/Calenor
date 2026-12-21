@@ -203,6 +203,7 @@ static UIImage *CalenorIslandDecodeThumbnail(NSData *data, CGFloat pointSize) {
 - (BOOL)shouldHideWindow { return !_enabled || _suppressedByMenu; }
 
 - (void)setSuppressedByMenu:(BOOL)suppressed {
+    if ([CalenorConfig shared].perfMode) suppressed = YES; // R131：性能模式保持隐藏（游戏优先）
     // 硬闸：禁用态收到抑制信号不 latch（非用户主动关导致的隐藏不能被记成终态）；
     // 关闭抑制时一律清标记，恢复时由 applyEnabled/startClock 重建。
     if (suppressed && !_enabled) { _suppressedByMenu = NO; return; }
