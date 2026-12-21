@@ -226,6 +226,18 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
 
 #pragma mark - 中心管理
 
+@interface CalenorInvisESPCenter ()
+- (void)restoreFromConfigIfNeeded;
+- (void)ensureWindowAndView;
+- (void)startLink;
+- (void)stopLink;
+- (void)suspendForBackground;
+- (void)resumeFromForeground;
+- (void)scanEntitiesWithWorld:(uint64_t)world player:(uint64_t)player base:(uint64_t)base;
+- (void)maybeSpeakForTargets:(NSArray<CalenorESPTarget *> *)speakable origin:(float *)origin;
+- (void)tick:(CADisplayLink *)link;
+@end
+
 @implementation CalenorInvisESPCenter {
     CalenorESPWindow *_window;
     CalenorInvisESPView *_view;

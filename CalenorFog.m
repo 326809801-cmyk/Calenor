@@ -115,6 +115,13 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 - (void)setPausedForPerf:(BOOL)paused;
 @end
 
+@interface CalenorFogView ()
+- (void)rebuildPuffs;
+- (void)updateCameraFollow;
+- (CGFloat)rnd;
+- (void)tick:(CADisplayLink *)link;
+@end
+
 @implementation CalenorFogView {
     NSMutableArray<CalenorFogPuff *> *_puffs;
     CADisplayLink *_link;
@@ -194,7 +201,7 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
         layer.contentsGravity = kCAGravityResizeAspect;
         layer.opacity = 0.0f;
         layer.position = p.pos;
-        layer.setAffineTransform(CGAffineTransformMakeScale(1.0, p.squash));
+        layer.affineTransform = CGAffineTransformMakeScale(1.0, p.squash);
         layer.allowsGroupOpacity = YES;
         [self.layer addSublayer:layer];
         p.layer = layer;
@@ -259,13 +266,15 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
             sy = MIN(MAX(sy, -24.0), 24.0);
             CGSize sz = self.bounds.size;
             for (CalenorFogPuff *p in _puffs) {
-                p.pos.x += sx;
-                p.pos.y += sy;
+                CGPoint pos = p.pos;
+                pos.x += sx;
+                pos.y += sy;
                 CGFloat half = p.size * 0.5;
-                if (p.pos.x + half < 0.0) p.pos.x = sz.width + half * 0.7;
-                else if (p.pos.x - half > sz.width) p.pos.x = -half * 0.7;
-                if (p.pos.y + half * 0.5 < 0.0) p.pos.y = sz.height * 0.90;
-                else if (p.pos.y - half * 0.5 > sz.height) p.pos.y = sz.height * 0.54;
+                if (pos.x + half < 0.0) pos.x = sz.width + half * 0.7;
+                else if (pos.x - half > sz.width) pos.x = -half * 0.7;
+                if (pos.y + half * 0.5 < 0.0) pos.y = sz.height * 0.90;
+                else if (pos.y - half * 0.5 > sz.height) pos.y = sz.height * 0.54;
+                p.pos = pos;
             }
         }
     }
@@ -291,14 +300,16 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (CalenorFogPuff *p in _puffs) {
-        p.pos.x += p.vel.dx * dt;
-        p.pos.y += (p.vel.dy + sinf((float)(now * p.swaySpeed + p.phase)) * p.swayAmp) * dt;
+        CGPoint pos = p.pos;
+        pos.x += p.vel.dx * dt;
+        pos.y += (p.vel.dy + sinf((float)(now * p.swaySpeed + p.phase)) * p.swayAmp) * dt;
         CGFloat half = p.size * 0.5;
-        if (p.pos.x - half > sz.width + half * 0.5) p.pos.x = -half * 0.8;
-        else if (p.pos.x + half < -half * 0.5) p.pos.x = sz.width + half * 0.8;
-        if (p.pos.y - half * 0.4 > sz.height + half * 0.5) p.pos.y = p.high ? 0.10 * sz.height : 0.46 * sz.height;
-        else if (p.pos.y + half * 0.4 < -half * 0.5) p.pos.y = p.high ? 0.38 * sz.height : 1.02 * sz.height;
-        p.layer.position = p.pos;
+        if (pos.x - half > sz.width + half * 0.5) pos.x = -half * 0.8;
+        else if (pos.x + half < -half * 0.5) pos.x = sz.width + half * 0.8;
+        if (pos.y - half * 0.4 > sz.height + half * 0.5) pos.y = p.high ? 0.10 * sz.height : 0.46 * sz.height;
+        else if (pos.y + half * 0.4 < -half * 0.5) pos.y = p.high ? 0.38 * sz.height : 1.02 * sz.height;
+        p.pos = pos;
+        p.layer.position = pos;
         CGFloat flick = 0.80 + 0.20 * sinf((float)(now * 0.55 + p.phase * 1.7));
         p.layer.opacity = (float)(p.alpha * flick);
     }
@@ -308,6 +319,14 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 @end
 
 #pragma mark - 中心管理
+
+@interface CalenorFogCenter ()
+- (void)restoreFromConfigIfNeeded;
+- (void)ensureWindowAndView;
+- (void)applyCurrentAppearance;
+- (void)startLink;
+- (void)stopLink;
+@end
 
 @implementation CalenorFogCenter {
     CalenorFogWindow *_window;
