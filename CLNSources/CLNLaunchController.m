@@ -1500,7 +1500,6 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _videoTabView = nil;
     _clientTabView = nil;
     _mediaTabHost = nil;
-    _mediaTitleLabel = nil;
     _mediaCard = nil;
     _mediaDim = nil;
     [_mediaPanel removeFromSuperview];
