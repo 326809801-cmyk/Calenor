@@ -5,7 +5,6 @@
 #import <dlfcn.h>
 #import <fcntl.h>
 #import <mach/mach.h>
-#import <mach/mach_vm.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <stdarg.h>
