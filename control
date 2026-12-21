@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-114-R148
+Version: 1.9.21-115-R149
 Architecture: iphoneos-arm64
-Description: Calenor R148 · 客户端切换细节修复：点选只本地高亮、仅在「完成」落盘并应用；删除大包放后台；继承 R147 隐身标定日志
+Description: Calenor R149 · 修复启动页卡在首帧图片（R143 重写时静态首帧图盖住视频未淡出）+ 修复上次启动未完成时整页被跳过（启动动画时有时无）
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

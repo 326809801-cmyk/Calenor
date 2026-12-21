@@ -149,7 +149,6 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     UIImage *_snapshot;
 
     CLNVideoView *_videoView;
-    UIImageView *_backdropView;
     CLNGlassView *_capsule;
     UILabel *_titleLabel;
     CLNGlassTextView *_wordmarkBig;
@@ -309,13 +308,6 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _videoView.muted = _cfg.videoIsMuted;
     _videoView.volume = 0.40;
     [self.view addSubview:_videoView];
-
-    _backdropView = [[UIImageView alloc] initWithFrame:self.view.bounds];
-    _backdropView.contentMode = UIViewContentModeScaleAspectFill;
-    _backdropView.userInteractionEnabled = NO;
-    _backdropView.backgroundColor = UIColor.blackColor;
-    _backdropView.alpha = 0.0;
-    [self.view addSubview:_backdropView];
 
     _wordmarkSmall = [[CLNGlassTextView alloc] initWithText:@"" font:[UIFont systemFontOfSize:12]];
     _wordmarkSmall.alpha = 0;
@@ -545,9 +537,9 @@ static NSString *const kCLNVANOriginalID = @"__original__";
                 CLNLog(@"首帧%@", image ? [NSString stringWithFormat:@"就绪 %@", NSStringFromCGSize(image.size)] : @"取不到");
                 if (!image) { [self2 noteProblem:@"视频首帧取不到"]; }
                 if (image) {
+                    // R149：只把首帧交给 CLNVideoView 内部做底层兜底；不再在外面盖一层静态首帧图
+                    // （R143 重写时把这层图淡入到视频上方且从不淡出，导致画面永远停在第一帧、声音却还在播）
                     self2->_videoView.backdropImage = image;
-                    self2->_backdropView.image = image;
-                    [UIView animateWithDuration:0.25 animations:^{ self2->_backdropView.alpha = 1.0; }];
                 }
                 if (self2->_phase == CLNPhaseVideo) { [self2->_videoView play]; }
                 if (self2->_laidOutSize.width <= 0) { [self2.view setNeedsLayout]; }
@@ -631,7 +623,6 @@ static NSString *const kCLNVANOriginalID = @"__original__";
 - (void)applyFrames {
     CLNFrames frames = _frames;
     _videoView.frame = self.view.bounds;
-    _backdropView.frame = self.view.bounds;
 
     [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkBigFontSize]];
     [_wordmarkSmall setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkSmallFontSize]];

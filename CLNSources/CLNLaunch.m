@@ -58,15 +58,14 @@ static void CLNShowReadyHint(void);
 }
 
 - (void)show {
-    // R134：启动卡死自愈——上一次启动页没走完（被强杀/卡住），本次直接跳过启动页，让游戏正常进。
+    // R134/R149：上一次启动页没走完（被强杀/卡住/上次闪退）时，只清理残留状态，不再跳过启动页。
+    // 跳过会让用户以为“启动动画时有时无”；新启动页是固定时间线幂等退场，正常显示即可。
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     if ([ud boolForKey:@"calenor_launch_pending"]) {
+        CLNLog(@"检测到上次启动未完成：清理残留状态后正常显示启动页（R149 起不再跳过启动页）");
         [ud setBool:NO forKey:@"calenor_launch_pending"];
         [ud setBool:NO forKey:@"calenor_launch_active"];
         [ud synchronize];
-        CLNLog(@"检测到上次启动未完成：自动跳过启动页（安全恢复）");
-        self.suspended = YES;
-        return;
     }
     // 已拆窗后拒绝重建：避免场景切换/外部再次调用把无人销毁的新窗口挂回栈上。
     if (self.suspended) {
