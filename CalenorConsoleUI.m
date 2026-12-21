@@ -1781,7 +1781,7 @@ static char kCalenorAssistSectionKwKey;
     MGSettings *mgSettings = [MGSettings sharedSettings];
     UIView *c4b = [self cardIn:sv y:&y width:w height:392.0];
     c4b.tag = 0x7101;
-    UISwitch *motionSwitch = [self switchRowIn:c4b y:8 title:@"动态模糊"
+    [self switchRowIn:c4b y:8 title:@"动态模糊"
         subtitle:@"性能优先 · 细腻方向拖影 · 与原画面混合"
               on:mgSettings.masterEnabled action:@selector(motionBlurToggled:)];
     double mgIntensity = MIN(MAX(mgSettings.intensity, 0.0), 1.0);
