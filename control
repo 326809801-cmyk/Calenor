@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-109-R143
+Version: 1.9.21-110-R144
 Architecture: iphoneos-arm64
-Description: Calenor R143 · 启动动画重写（毛玻璃铺满→竖向扫描→玻璃名标→缓慢消散→音乐淡出余韵）+设置面板合并客户端切换(.van)+视觉/辅助分类迁移
+Description: Calenor R144 · 雾团体积物（辅助功能：自绘billboard/颜色透明度质量档/跟随玩家/性能模式自动关）+隐身显形框与中文女声语音（视觉，实体发现+投影+画框+35格8秒冷却）
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

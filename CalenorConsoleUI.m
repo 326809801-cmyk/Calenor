@@ -33,6 +33,8 @@
 #import "FHCommon.h"           // R31：鱼钩 FHP3Radius / FHSetP3Radius / FH_MAX_RANGE（半径调节保留；诊断/日志卡已按 U-8 整块移除）
 #import "FHGameHook.h"
 #import "QuickChatPanel.h"     // R31：快捷发言面板区块（输入框+列表，挂进辅助功能页）
+#import "CalenorFog.h"        // R143：雾团（辅助功能，自绘 billboard）
+#import "CalenorInvisESP.h"   // R143：隐身显形框 + 语音（视觉）
 
 // CalenorToastView 实现在 Calenor.m（同一 dylib），补声明即可链接。
 @interface CalenorToastView : UIView
@@ -721,6 +723,9 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
     if ([n isEqualToString:@"fhHomingToggled:"]) return FHHomingEnabled();
     if ([n isEqualToString:@"acMasterToggled:"]) return [CalenorAutoClicker shared].masterEnabled;
     if ([n isEqualToString:@"acTempHideToggled:"]) return [CalenorAutoClicker shared].temporarilyHidden;
+    if ([n isEqualToString:@"fogToggled:"]) return [cfg boolForKey:@"fog_on" default:NO];
+    if ([n isEqualToString:@"invisESPToggled:"]) return [cfg boolForKey:@"invis_esp_on" default:NO];
+    if ([n isEqualToString:@"invisVoiceToggled:"]) return [cfg boolForKey:@"invis_voice_on" default:YES];
     return cur;
 }
 - (float)currentSliderValueForAction:(SEL)action current:(float)cur {
@@ -740,6 +745,8 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
     if ([n isEqualToString:@"fxSnowSizeChanged:"]) return [cfg floatForKey:@"fx_snow_size" default:1.0f];
     if ([n isEqualToString:@"fxSnowSpeedChanged:"]) return [cfg floatForKey:@"fx_snow_speed" default:1.0f];
     if ([n isEqualToString:@"fxSnowGlowChanged:"]) return [cfg floatForKey:@"fx_snow_glow" default:1.6f];
+    if ([n isEqualToString:@"fogOpacityChanged:"]) return [cfg floatForKey:@"fog_opacity" default:0.45f];
+    if ([n isEqualToString:@"invisBoxScaleChanged:"]) return [cfg floatForKey:@"invis_box_scale" default:1.6f];
     return cur;
 }
 - (NSString *)formattedSliderValueForAction:(SEL)action value:(float)v {
@@ -749,7 +756,8 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
     if ([n isEqualToString:@"probeAlphaChanged:"]) return (v <= 0.001f) ? @"隐形" : [NSString stringWithFormat:@"%.0f%%", v * 100.0f];
     if ([n isEqualToString:@"fxSnowDensityChanged:"]) return [NSString stringWithFormat:@"%ld 颗", (long)lroundf(v)];
     if ([n isEqualToString:@"fxSnowSpeedChanged:"]) return [NSString stringWithFormat:@"%.1f×", v];
-    if ([n isEqualToString:@"bgScrimChanged:"] || [n isEqualToString:@"bgTextAlphaChanged:"]) return [NSString stringWithFormat:@"%d%%", (int)lroundf(v * 100.0f)];
+    if ([n isEqualToString:@"bgScrimChanged:"] || [n isEqualToString:@"bgTextAlphaChanged:"] || [n isEqualToString:@"fogOpacityChanged:"]) return [NSString stringWithFormat:@"%d%%", (int)lroundf(v * 100.0f)];
+    if ([n isEqualToString:@"invisBoxScaleChanged:"]) return [NSString stringWithFormat:@"%.1f×", v];
     if ([n hasPrefix:@"motion"] || [n isEqualToString:@"fxSnowSizeChanged:"] || [n isEqualToString:@"fxSnowGlowChanged:"])
         return [NSString stringWithFormat:@"%.0f%%", v * 100.0f];
     return nil;
@@ -1409,6 +1417,49 @@ static char kCalenorAssistSectionKwKey;
                action:@selector(cpsToggled:)];
     [self switchRowIn:c1 y:2.0 * (assistRowH + 8.0) title:@"CPS 纯白模式" subtitle:@"关闭为炫彩变色（原默认）"
                      on:(cfg.cpsColorMode == 1) action:@selector(cpsColorToggled:)];
+
+    // R143：雾团（辅助功能）——打开秒生效、关闭秒消失；颜色/透明度/质量档可调。
+    [self sectionTitle:@"雾团" in:sv y:&y width:w];
+    [self assistTagSection:sv keywords:@"雾 雾团 环境 氛围 体积 天气"];
+    UIView *fogCard = [self cardIn:sv y:&y width:w height:206.0];
+    fogCard.tag = 0x7101;
+    [self switchRowIn:fogCard y:6 title:@"雾团" subtitle:nil
+                   on:[cfg boolForKey:@"fog_on" default:NO] action:@selector(fogToggled:)];
+    NSArray<NSString *> *fogHexes = @[@"FFFFFF", @"CFE2F0", @"E4DED2", @"C9D6EA", @"DCCDEB"];
+    NSString *fogCur = [cfg objectForKey:@"fog_color" default:@"FFFFFF"];
+    if (![fogCur isKindOfClass:NSString.class] || fogCur.length != 6) fogCur = @"FFFFFF";
+    UILabel *fogColorLb = [[UILabel alloc] initWithFrame:CGRectMake(14, 62, 120, 20)];
+    fogColorLb.text = @"雾团颜色";
+    fogColorLb.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    fogColorLb.textColor = CalenorTheme.labelColor;
+    fogColorLb.shadowColor = [UIColor colorWithWhite:1.0 alpha:0.45];
+    fogColorLb.shadowOffset = CGSizeMake(0, 0.5);
+    [fogCard addSubview:fogColorLb];
+    CGFloat fogDotD = 26.0, fogDotGap = 12.0;
+    CGFloat fogDotX = fogCard.bounds.size.width - 14.0 - (fogDotD * fogHexes.count + fogDotGap * (fogHexes.count - 1));
+    for (NSUInteger i = 0; i < fogHexes.count; i++) {
+        UIButton *dot = [UIButton buttonWithType:UIButtonTypeCustom];
+        dot.frame = CGRectMake(fogDotX + i * (fogDotD + fogDotGap), 58.0, fogDotD, fogDotD);
+        dot.layer.cornerRadius = fogDotD / 2.0;
+        dot.backgroundColor = CalenorColorFromHex(fogHexes[i]);
+        BOOL fogSel = [fogCur.uppercaseString isEqualToString:fogHexes[i]];
+        dot.layer.borderWidth = fogSel ? 2.0 : 0.5;
+        dot.layer.borderColor = fogSel ? [[CalenorTheme shared] accentColor].CGColor
+                                       : [UIColor colorWithWhite:0.08 alpha:0.15].CGColor;
+        dot.tag = 0x6C00 + (NSInteger)i;
+        dot.accessibilityLabel = [NSString stringWithFormat:@"雾团颜色 %@", fogHexes[i]];
+        [dot addTarget:self action:@selector(fogColorTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [fogCard addSubview:dot];
+    }
+    CGFloat fogOp = [cfg floatForKey:@"fog_opacity" default:0.45];
+    if (fogOp < 0.10 || fogOp > 0.90) fogOp = 0.45;
+    UISlider *fogOpSl = [self sliderRowIn:fogCard y:94.0 title:@"雾团透明度"
+        valueText:[NSString stringWithFormat:@"%.0f%%", fogOp * 100.0]
+            min:0.10 max:0.90 value:(float)fogOp action:@selector(fogOpacityChanged:)];
+    fogOpSl.tag = 0x6C10;
+    NSInteger fogQ = [cfg integerForKey:@"fog_quality" default:1];
+    if (fogQ < 0 || fogQ > 2) fogQ = 1;
+    [self segmentRowIn:fogCard y:158.0 items:@[@"低", @"中", @"高"] selected:fogQ action:@selector(fogQualityChanged:)];
 
     // R27 追加2：方块选中轮廓整块从「视觉美化」页搬到「辅助功能」页，放在「显示」分区之后。
     // 理由：它本质是给选中方块加高亮描边，属于可读性辅助；且「显示」分区就在它上面，语义连贯。
@@ -2231,6 +2282,69 @@ static char kCalenorAssistSectionKwKey;
     val.text = (sl.value <= 0.001) ? @"隐形" : [NSString stringWithFormat:@"%.0f%%", sl.value * 100];
     [[CalenorCPSHUDManager shared] refreshProbesFromConfig];
 }
+#pragma mark - R143 雾团（辅助功能）
+
+- (void)fogToggled:(UISwitch *)sw {
+    [[CalenorFogCenter shared] setEnabled:sw.isOn];
+    [CalenorUISfx play:(sw.isOn ? CalenorSfxOn : CalenorSfxOff)];
+}
+- (void)refreshFogSwatches:(UIView *)card {
+    NSString *cur = [[CalenorConfig shared] objectForKey:@"fog_color" default:@"FFFFFF"];
+    if (![cur isKindOfClass:NSString.class]) cur = @"FFFFFF";
+    for (NSInteger i = 0; i < 5; i++) {
+        UIButton *dot = (UIButton *)[card viewWithTag:0x6C00 + i];
+        if (![dot isKindOfClass:UIButton.class]) continue;
+        NSArray<NSString *> *hexes = @[@"FFFFFF", @"CFE2F0", @"E4DED2", @"C9D6EA", @"DCCDEB"];
+        BOOL sel = [cur.uppercaseString isEqualToString:hexes[(NSUInteger)i]];
+        dot.layer.borderWidth = sel ? 2.0 : 0.5;
+        dot.layer.borderColor = sel ? [[CalenorTheme shared] accentColor].CGColor
+                                    : [UIColor colorWithWhite:0.08 alpha:0.15].CGColor;
+    }
+}
+- (void)fogColorTapped:(UIButton *)btn {
+    NSInteger i = btn.tag - 0x6C00;
+    NSArray<NSString *> *hexes = @[@"FFFFFF", @"CFE2F0", @"E4DED2", @"C9D6EA", @"DCCDEB"];
+    if (i < 0 || i >= (NSInteger)hexes.count) return;
+    [[CalenorConfig shared] setObject:hexes[(NSUInteger)i] forKey:@"fog_color"];
+    [[CalenorConfig shared] saveNow];
+    [[CalenorFogCenter shared] reloadAppearance];
+    [self refreshFogSwatches:btn.superview];
+    [CalenorUISfx play:CalenorSfxClick];
+}
+- (void)fogOpacityChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"fog_opacity"];
+    [[CalenorConfig shared] saveNow];
+    UILabel *val = [self valueLabelForSlider:sl];
+    if (val) val.text = [NSString stringWithFormat:@"%.0f%%", sl.value * 100.0];
+    [[CalenorFogCenter shared] reloadAppearance];
+}
+- (void)fogQualityChanged:(UISegmentedControl *)seg {
+    [[CalenorConfig shared] setInteger:seg.selectedSegmentIndex forKey:@"fog_quality"];
+    [[CalenorConfig shared] saveNow];
+    [[CalenorFogCenter shared] reloadAppearance];
+    [CalenorUISfx play:CalenorSfxClick];
+}
+
+#pragma mark - R143 隐身显形（视觉）
+
+- (void)invisESPToggled:(UISwitch *)sw {
+    [[CalenorInvisESPCenter shared] setEnabled:sw.isOn];
+    [CalenorUISfx play:(sw.isOn ? CalenorSfxOn : CalenorSfxOff)];
+}
+- (void)invisBoxScaleChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"invis_box_scale"];
+    [[CalenorConfig shared] saveNow];
+    UILabel *val = [self valueLabelForSlider:sl];
+    if (val) val.text = [NSString stringWithFormat:@"%.1f×", sl.value];
+    [[CalenorInvisESPCenter shared] reloadAppearance];
+}
+- (void)invisVoiceToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"invis_voice_on"];
+    [[CalenorConfig shared] saveNow];
+    [[CalenorInvisESPCenter shared] reloadAppearance];
+    [CalenorUISfx play:(sw.isOn ? CalenorSfxOn : CalenorSfxOff)];
+}
+
 - (void)motionBlurToggled:(UISwitch *)sw {
     MGSettings *settings = [MGSettings sharedSettings];
     MGBlurEngine *engine = [MGBlurEngine sharedEngine];
@@ -2387,6 +2501,8 @@ static BOOL s_hudEditActive = NO;
     CalenorConfig *cfg = [CalenorConfig shared];
     cfg.perfMode = sw.isOn;
     [cfg saveNow];
+    [[CalenorFogCenter shared] applyPerfMode];
+    [[CalenorInvisESPCenter shared] applyPerfMode];
     if (sw.isOn) {
         // R131：游戏优先——插件视觉一律让路：停动态模糊/聚焦、关玻璃层、停飘雪/歌词/灵动岛动态、关动画音效。
         [[MGBlurEngine sharedEngine] shutdown];
@@ -2588,6 +2704,22 @@ static BOOL s_hudEditActive = NO;
             min:0.01 max:0.30 value:(float)mgSettings.focusFeather action:@selector(motionFocusFeatherChanged:)];
     focusRadiusSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
     focusFeatherSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
+
+    // R143：隐身显形（视觉）——白色四角框 + 居中红色「！」 + 中文女声语音；不加名字/血条/距离。
+    [self sectionTitle:@"隐身显形" in:sv y:&y width:w];
+    UIView *g3e = [self cardIn:sv y:&y width:w height:172.0];
+    [self switchRowIn:g3e y:6 title:@"隐身显形框"
+        subtitle:nil
+              on:[cfg boolForKey:@"invis_esp_on" default:NO] action:@selector(invisESPToggled:)];
+    CGFloat invisScale = [cfg floatForKey:@"invis_box_scale" default:1.6f];
+    if (invisScale < 1.3f || invisScale > 2.3f) invisScale = 1.6f;
+    UISlider *invisScaleSl = [self sliderRowIn:g3e y:58.0 title:@"框大小"
+        valueText:[NSString stringWithFormat:@"%.1f×", invisScale]
+            min:1.3f max:2.3f value:(float)invisScale action:@selector(invisBoxScaleChanged:)];
+    invisScaleSl.tag = 0x6D00;
+    [self switchRowIn:g3e y:116.0 title:@"隐身语音"
+        subtitle:nil
+              on:[cfg boolForKey:@"invis_voice_on" default:YES] action:@selector(invisVoiceToggled:)];
 
     [self sectionTitle:@"强调色" in:sv y:&y width:w];
     UIView *g4 = [self cardIn:sv y:&y width:w height:44 + 8];
