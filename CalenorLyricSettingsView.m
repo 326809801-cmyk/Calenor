@@ -649,21 +649,8 @@ typedef void (^CalenorLyricValueChange)(float value);
               change:^(float v) { cfg.worldLyricsBreathOn = v != 0; } to:motion];
     [self addToggle:@"柔光底" keywords:@"F 线 歌词 贴图 柔光 脉冲 辉光" on:[cfg boolForKey:@"wl_fx_glow" default:YES] world:YES appearance:NO
               change:^(float v) { [cfg setBool:v != 0 forKey:@"wl_fx_glow"]; } to:motion];
-    [self addToggle:@"刷新弹跳" keywords:@"F 线 歌词 刷新 弹跳 关键帧 动画" on:[cfg boolForKey:@"wl_fx_bounce" default:YES] world:YES appearance:NO
-              change:^(float v) { [cfg setBool:v != 0 forKey:@"wl_fx_bounce"]; } to:motion];
-    [self addToggle:@"刷新微粒" keywords:@"F 线 歌词 粒子 微粒 burst" on:[cfg boolForKey:@"wl_fx_burst" default:NO] world:YES appearance:NO
+    [self addToggle:@"星屑" keywords:@"星屑 刷新微粒 粒子 微粒 burst" on:[cfg boolForKey:@"wl_fx_burst" default:YES] world:YES appearance:NO
               change:^(float v) { [cfg setBool:v != 0 forKey:@"wl_fx_burst"]; } to:motion];
-    [self addToggle:@"流光拖尾" keywords:@"星屑 位移" on:[cfg boolForKey:@"wl_trail121" default:YES] world:YES appearance:NO
-        change:^(float v){ [cfg setBool:v!=0 forKey:@"wl_trail121"]; } to:motion];
-    NSArray *names121=@[@"色相",@"亮度",@"透明度",@"长度",@"星屑数量"];
-    NSArray *keys121=@[@"wl_trailHue",@"wl_trailPower",@"wl_trailAlpha",@"wl_trailLength",@"wl_trailStars"];
-    const float lo121[]={0,.25,.1,.15,0}, hi121[]={1,1.5,1,1,28}, def121[]={.56,1,.92,.72,24};
-    for(NSUInteger i=0;i<5;i++) {
-        NSString *key=keys121[i];
-        [self addSlider:names121[i] keywords:@"3D 拖尾 星屑" value:[cfg floatForKey:key default:def121[i]]
-            min:lo121[i] max:hi121[i] step:i==4?1:.01 format:i==4?@"%.0f":@"%.0f%%" factor:i==4?1:100 world:YES enabled:YES
-            change:^(float v){ [cfg setFloat:v forKey:key]; } to:motion];
-    }
     [self addGroup:motion title:@"3D · 动效"];
 }
 

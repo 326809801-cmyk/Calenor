@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-91-R125
+Version: 1.9.21-92-R126
 Architecture: iphoneos-arm64
-Description: Calenor R125 · 插件内置青色3D原版形状选中轮廓开关（原版depth/shape，台阶/床/半砖/草/蜘蛛网自动适配，无需材质包）+ R124全部
+Description: Calenor R126 · 3D歌词回退到无拖尾静止世界锁定版（保留随机刷新/呼吸/柔光/星屑）+ R125全部
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
