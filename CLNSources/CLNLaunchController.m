@@ -1414,12 +1414,9 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     NSString *rid = objc_getAssociatedObject(sender, "calenor_van_id");
     if (!rid.length) return;
     CalenorClientVANManager *m = [CalenorClientVANManager shared];
+    // R148：点选只改本地高亮，不落 pending；真正应用只在点「完成」时发生（取消/关面板不误切）
     _selectedClientID = rid;
-    if ([rid isEqualToString:m.activeID]) {
-        [m selectPendingPackID:nil];
-    } else {
-        [m selectPendingPackID:rid];
-    }
+    (void)m;
     [CalenorUISfx play:CalenorSfxClick];
     [self reloadClientList];
 }
@@ -1427,17 +1424,26 @@ static NSString *const kCLNVANOriginalID = @"__original__";
 - (void)clientDeleteTapped:(UIButton *)sender {
     NSString *rid = objc_getAssociatedObject(sender, "calenor_van_id");
     if (!rid.length || [rid isEqualToString:kCLNVANOriginalID]) return;
-    NSDictionary *res = [[CalenorClientVANManager shared] deletePackID:rid];
-    BOOL ok = [res[@"ok"] boolValue];
-    NSString *msg = [res[@"message"] isKindOfClass:NSString.class] ? res[@"message"] : (ok ? @"客户端已删除" : @"删除失败");
-    [CalenorUISfx play:ok ? CalenorSfxSuccess : CalenorSfxOff];
-    [self showToastText:msg error:!ok];
-    if (ok && [rid isEqualToString:_selectedClientID]) {
-        CalenorClientVANManager *m = [CalenorClientVANManager shared];
-        _selectedClientID = m.activeID ?: kCLNVANOriginalID;
-        [m selectPendingPackID:nil];
-    }
-    [self reloadClientList];
+    [CalenorUISfx play:CalenorSfxClick];
+    // R148：大包目录递归删除放后台，避免主线程卡顿/看门狗
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *res = [[CalenorClientVANManager shared] deletePackID:rid];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) return;
+            BOOL ok = [res[@"ok"] boolValue];
+            NSString *msg = [res[@"message"] isKindOfClass:NSString.class] ? res[@"message"] : (ok ? @"客户端已删除" : @"删除失败");
+            [CalenorUISfx play:ok ? CalenorSfxSuccess : CalenorSfxOff];
+            [self2 showToastText:msg error:!ok];
+            if (ok && [rid isEqualToString:self2->_selectedClientID]) {
+                CalenorClientVANManager *m = [CalenorClientVANManager shared];
+                self2->_selectedClientID = m.activeID ?: kCLNVANOriginalID;
+                [m selectPendingPackID:nil];
+            }
+            [self2 reloadClientList];
+        });
+    });
 }
 
 - (void)clientImportTapped {
@@ -1451,6 +1457,12 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _clientDoneButton.enabled = NO;
     _clientDoneButton.alpha = 0.55;
     [CalenorUISfx play:CalenorSfxClick];
+    // R148：把本地选中的客户端落为 pending，再统一应用（完成之前不改持久状态）
+    CalenorClientVANManager *mgr = [CalenorClientVANManager shared];
+    NSString *target = _selectedClientID.length ? _selectedClientID : mgr.activeID;
+    if (!target.length) target = kCLNVANOriginalID;
+    if ([target isEqualToString:mgr.activeID]) [mgr selectPendingPackID:nil];
+    else [mgr selectPendingPackID:target];
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDictionary *res = [[CalenorClientVANManager shared] applyPendingIfNeeded];

@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-113-R147
+Version: 1.9.21-114-R148
 Architecture: iphoneos-arm64
-Description: Calenor R147 · 隐身显形设备端标定日志（调试全显时写 Documents/CalenorESP.log：实体类名/名字/坐标与候选标志字节）+ 继承 R146 客户端切换重做
+Description: Calenor R148 · 客户端切换细节修复：点选只本地高亮、仅在「完成」落盘并应用；删除大包放后台；继承 R147 隐身标定日志
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
