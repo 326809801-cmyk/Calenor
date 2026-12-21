@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-112-R146
+Version: 1.9.21-113-R147
 Architecture: iphoneos-arm64
-Description: Calenor R146 · 客户端切换重做：默认客户端选项+生效包常驻列表+元数据外置+manifest校验+原子切换/失败回滚+中断恢复+启动自检（默认→A→B→默认→A→默认）
+Description: Calenor R147 · 隐身显形设备端标定日志（调试全显时写 Documents/CalenorESP.log：实体类名/名字/坐标与候选标志字节）+ 继承 R146 客户端切换重做
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

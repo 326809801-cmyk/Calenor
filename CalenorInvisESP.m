@@ -32,6 +32,31 @@ static uint64_t ESPReadU64(uint64_t addr) {
     return v;
 }
 
+static int ESPReadU8(uint64_t addr) {
+    if (!addr) return -1;
+    uint8_t v = 0;
+    if (!ESPReadBytes(addr, &v, 1)) return -1;
+    return (int)v;
+}
+
+/// 设备端标定日志：Documents/CalenorESP.log（>256KB 自动重写；只在「显形全部玩家（调试）」开启时写）
+static void ESPDiagLog(NSString *line) {
+    if (!line.length) return;
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (!docs.length) return;
+    NSString *path = [docs stringByAppendingPathComponent:@"CalenorESP.log"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+    if ([attrs[NSFileSize] unsignedLongLongValue] > 256 * 1024) [fm removeItemAtPath:path error:nil];
+    NSData *data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    if (![fm fileExistsAtPath:path]) {
+        [fm createFileAtPath:path contents:data attributes:nil];
+    } else {
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (fh) { [fh seekToEndOfFile]; [fh writeData:data]; [fh closeFile]; }
+    }
+}
+
 static BOOL ESPReadCString(uint64_t addr, char *dst, size_t cap) {
     if (!dst || cap == 0) return NO;
     dst[0] = '\0';
@@ -218,6 +243,7 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
 @property (nonatomic, assign) simd_float3 center;
 @property (nonatomic, assign) simd_float3 half;
 @property (nonatomic, copy, nullable) NSString *name;
+@property (nonatomic, copy, nullable) NSString *className;
 @property (nonatomic, assign) BOOL hidden;
 @property (nonatomic, assign) CFTimeInterval lastSpoken;
 @end
@@ -256,6 +282,7 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
     NSUInteger _lastDiscovered;
     NSUInteger _lastHidden;
     NSString *_lastStatus;
+    CFTimeInterval _lastDiagAt;
 }
 
 + (void)load {
@@ -510,6 +537,8 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
             t = [CalenorESPTarget new];
             t.entity = ent;
         }
+        NSString *ecn = [found objectForKey:key];
+        if (ecn.length) t.className = ecn;
         if (half[0] < 0.2f) half[0] = 1.7f; // 有些实体盒可能只给位置：保底玩家宽度
         if (half[1] < 0.6f) half[1] = 0.9f;
         if (half[2] < 0.2f) half[2] = 1.7f;
@@ -525,6 +554,35 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
     _lastHidden = hiddenCount;
     _lastStatus = [NSString stringWithFormat:@"世界=%llx 持有者=%lu 发现=%lu",
                    (unsigned long long)world, (unsigned long)holders.count, (unsigned long)found.count];
+    // 设备端标定日志（仅调试全显开启时写）：记录发现实体与候选标志字节，供后续标定隐身/旁观判定
+    if ([[CalenorConfig shared] boolForKey:kESPDebugAllKey default:NO]) {
+        CFTimeInterval now = CACurrentMediaTime();
+        if (now - _lastDiagAt >= 2.0) {
+            _lastDiagAt = now;
+            NSMutableString *line = [NSMutableString stringWithFormat:@"[CalenorESP] t=%.1f %@ 持有者=%lu",
+                                     [[NSDate date] timeIntervalSince1970], _lastStatus, (unsigned long)holders.count];
+            NSUInteger n = 0;
+            for (CalenorESPTarget *t in next) {
+                if (n++ >= 12) break;
+                int b1cd = ESPReadU8(t.entity + 0x1cdULL);
+                int b1ce = ESPReadU8(t.entity + 0x1ceULL);
+                int b2e1 = ESPReadU8(t.entity + 0x2e1ULL);
+                int b2e4 = ESPReadU8(t.entity + 0x2e4ULL);
+                int b1988 = ESPReadU8(t.entity + 0x1988ULL);
+                int b1989 = ESPReadU8(t.entity + 0x1989ULL);
+                int b1a3e = ESPReadU8(t.entity + 0x1a3eULL);
+                int b1a3f = ESPReadU8(t.entity + 0x1a3fULL);
+                int b1984 = ESPReadU8(t.entity + 0x1984ULL);
+                int b1492 = ESPReadU8(t.entity + 0x1492ULL);
+                [line appendFormat:@"\n  ent=0x%llx cls=%@ name=%@ c=(%.1f,%.1f,%.1f) h=(%.1f,%.1f,%.1f) bytes[1cd:%d 1ce:%d 2e1:%d 2e4:%d 1988:%d 1989:%d 1a3e:%d 1a3f:%d 1984:%d 1492:%d]",
+                 (unsigned long long)t.entity, t.className ?: @"-", t.name ?: @"-",
+                 t.center.x, t.center.y, t.center.z, t.half.x, t.half.y, t.half.z,
+                 b1cd, b1ce, b2e1, b2e4, b1988, b1989, b1a3e, b1a3f, b1984, b1492];
+            }
+            ESPDiagLog(line);
+            NSLog(@"%@", line);
+        }
+    }
 }
 
 static BOOL ESPProjectPoint(const CalenorWLCamera *camera, simd_float3 p, CGSize viewport, CGPoint *out) {
