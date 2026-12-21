@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-117-R151
+Version: 1.9.21-118-R152
 Architecture: iphoneos-arm64
-Description: Calenor R151 · 启动页修复（去掉盖住视频的静态首帧图、不再跳过启动页）+ 退场动画重做（更通透毛玻璃慢慢铺开、更细带微弯竖向玻璃带慢慢滑过、整体缓慢变淡消散）+ 诊断/日志页 + 客户端 .JJS(大小写不敏感/兼容.van)
+Description: Calenor R152 · 修复编译（ConsoleUI 引入 VAN 头）+ basePackPath 全沙盒有界搜索/注入器候选兜底 + 诊断页「一键恢复默认客户端（修复）」+ 继承 R151 启动页与退场动画重做
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

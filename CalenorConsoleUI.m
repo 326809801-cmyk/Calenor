@@ -36,6 +36,7 @@
 #import "CalenorFog.h"        // R143：雾团（辅助功能，自绘 billboard）
 #import "CalenorInvisESP.h"   // R143：隐身显形框 + 语音（视觉）
 #import "CalenorDiag.h"       // R150：面板诊断日志
+#import "CalenorClientVAN.h"  // R152：诊断页自检/恢复默认客户端
 
 // CalenorToastView 实现在 Calenor.m（同一 dylib），补声明即可链接。
 @interface CalenorToastView : UIView
@@ -2803,6 +2804,8 @@ static BOOL s_hudEditActive = NO;
     [self buttonRowIn:c1b y:4 title:@"刷新诊断与日志" destructive:NO secondary:YES action:@selector(diagRefreshTapped)];
     UIView *c1c = [self cardIn:sv y:&y width:w height:52.0];
     [self buttonRowIn:c1c y:4 title:@"清除客户端诊断日志" destructive:YES secondary:NO action:@selector(diagClearVanLogTapped)];
+    UIView *c1d = [self cardIn:sv y:&y width:w height:52.0];
+    [self buttonRowIn:c1d y:4 title:@"一键恢复默认客户端（修复）" destructive:YES secondary:NO action:@selector(diagForceRestoreTapped)];
 
     [self sectionTitle:@"隐身显形状态" in:sv y:&y width:w];
     NSString *espText = [NSString stringWithFormat:@"%@\n调试全显=%d 框大小=%.1f× 隐身语音=%d",
@@ -2848,6 +2851,23 @@ static BOOL s_hudEditActive = NO;
             BOOL ok = [st[@"ok"] boolValue];
             [CalenorUISfx play:ok ? CalenorSfxSuccess : CalenorSfxOff];
             [CalenorToastView showToast:ok ? @"切换自检通过" : @"切换自检失败，请看诊断" isError:!ok];
+            [self2 rebuildCurrentPageAnimated:NO];
+        });
+    });
+}
+
+- (void)diagForceRestoreTapped {
+    [CalenorUISfx play:CalenorSfxClick];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *res = [[CalenorClientVANManager shared] forceRestoreOriginal];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) return;
+            BOOL ok = [res[@"ok"] boolValue];
+            NSString *msg = [res[@"message"] isKindOfClass:NSString.class] ? res[@"message"] : (ok ? @"已恢复默认客户端" : @"恢复失败");
+            [CalenorUISfx play:ok ? CalenorSfxSuccess : CalenorSfxOff];
+            [CalenorToastView showToast:msg isError:!ok];
             [self2 rebuildCurrentPageAnimated:NO];
         });
     });

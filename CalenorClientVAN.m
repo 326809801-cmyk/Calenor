@@ -208,6 +208,7 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
     // 3) 用资源注入器候选兜底（仅限 vanilla/base 名字）
     if (!best.length) {
         NSArray<NSString *> *cands = [[CalenorResourceInjector shared] resourcePackCandidates];
+        CalenorDiagLog(@"VAN", @"候选根目录未命中 vanilla_*，注入器候选=%lu: %@", (unsigned long)cands.count, cands);
         for (NSString *c in cands) {
             NSString *ln = c.lastPathComponent.lowercaseString;
             if ([ln containsString:@"vanilla"] || [ln containsString:@"base"]) { best = c; break; }
@@ -215,6 +216,32 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
         if (!best.length) {
             NSString *det = [[CalenorResourceInjector shared] detectedResourcePackDir];
             if (det.length && CLNDirNonEmpty(det)) best = det;
+        }
+    }
+    // 4) 整个沙盒根目录有界搜索（深度 ≤5；跳过插件自己的大目录）
+    if (!best.length) {
+        NSString *home = NSHomeDirectory();
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:home];
+        NSString *rel; NSInteger guard = 0;
+        while ((rel = [en nextObject]) && guard++ < 40000) {
+            if ([rel hasPrefix:@"tmp"] || [rel hasPrefix:@"Documents/CalenorVANs"] ||
+                [rel hasPrefix:@"Documents/MCPacks"] || [rel hasPrefix:@"Documents/MCP_plugins"] ||
+                [rel hasPrefix:@"Documents/Skin_packs"] || [rel hasPrefix:@"Documents/Calenor"] ||
+                [rel hasPrefix:@"Library/Caches"] || [rel hasPrefix:@"Library/Calenor"]) {
+                [en skipDescendants]; continue;
+            }
+            NSArray<NSString *> *comps = [rel componentsSeparatedByString:@"/"];
+            if (comps.count > 5) { [en skipDescendants]; continue; }
+            NSString *ln = rel.lastPathComponent.lowercaseString;
+            if (![ln containsString:@"vanilla_netease"] && ![ln containsString:@"vanilla"]) continue;
+            NSString *full = [home stringByAppendingPathComponent:rel];
+            if (!CLNDirExists(full)) continue;
+            NSInteger score = 0;
+            if ([ln isEqualToString:@"vanilla_netease"]) score += 100;
+            if (CLNManifestName(full) != nil) score += 50;
+            if (CLNDirNonEmpty(full)) score += 10;
+            if (score > 5) { best = full; if (score >= 160) break; }
         }
     }
     if (best.length) {
@@ -669,6 +696,42 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
         [fm removeItemAtPath:mp error:nil];
         CalenorDiagLog(@"VAN", @"delete ok id=%@", packID);
         return @{ @"ok": @YES, @"message": @"客户端已删除" };
+    }
+}
+
+- (NSDictionary<NSString *, id> *)forceRestoreOriginal {
+    @synchronized(self) {
+        NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+        NSString *base = [self basePackPath];
+        if (!base.length) {
+            return @{ @"ok": @NO, @"message": @"未找到基础资源包目录，无法恢复（请查看诊断信息）" };
+        }
+        NSString *orig = [self originalDir];
+        NSString *active = [self activeID];
+        if (!CLNDirExists(orig) || !CLNDirNonEmpty(orig)) {
+            // 没有原版备份：只能把状态归位到默认客户端
+            [ud setObject:kVANOriginalID forKey:kVANActiveKey];
+            [ud removeObjectForKey:kVANPendingKey];
+            [ud synchronize];
+            CalenorDiagLog(@"VAN", @"forceRestoreOriginal: 无 original_base 备份，仅状态归位默认 base=%@ active=%@", base, active);
+            if ([active isEqualToString:kVANOriginalID]) {
+                return @{ @"ok": @YES, @"message": @"当前已是默认客户端" };
+            }
+            return @{ @"ok": @NO, @"message": @"没有找到原版备份（original_base），无法自动恢复；请查看诊断信息" };
+        }
+        NSString *activeBefore = [active isEqualToString:kVANOriginalID] ? @"__recover_previous__" : active;
+        NSDictionary *res = [self clnSwitchPending:kVANOriginalID activeBefore:activeBefore base:base
+                                              orig:orig packs:[self packsDir] trash:[self trashDir] journal:[self journalPath]];
+        if ([res[@"ok"] boolValue]) {
+            [ud setObject:kVANOriginalID forKey:kVANActiveKey];
+            [ud removeObjectForKey:kVANPendingKey];
+            [ud synchronize];
+            [[CalenorResourceInjector shared] cleanGameCache];
+            CalenorDiagLog(@"VAN", @"forceRestoreOriginal 成功：已恢复默认客户端 base=%@", base);
+            return @{ @"ok": @YES, @"message": @"已恢复默认客户端" };
+        }
+        CalenorDiagLog(@"VAN", @"forceRestoreOriginal 失败: %@", res[@"message"] ?: @"");
+        return res;
     }
 }
 
