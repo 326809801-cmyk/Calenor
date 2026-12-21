@@ -2318,6 +2318,11 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 
 - (void)capsuleTappedUnsafe {
     if (_phase != CLNPhaseVideo) { return; }
+    // R141：若还有未应用的客户端选择，点启动游戏时再兜底应用一次（选择时已应用则为 no-op）。
+    @try {
+        NSDictionary *vr = [[CalenorClientVANManager shared] applyPendingIfNeeded];
+        if (vr[@"message"]) CLNLog(@"启动前 VAN 兜底：%@", vr[@"message"]);
+    } @catch (__unused NSException *e) {}
     CLNLog(@"点击启动游戏（R136 确定性退场）");
     _exitReason = @"按钮";
     [self refreshDiag];

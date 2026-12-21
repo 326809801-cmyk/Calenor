@@ -45,7 +45,17 @@ static BOOL CLNDirExists(NSString *p) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *saved = [ud stringForKey:kVANBasePathKey];
     if (saved.length && CLNDirExists(saved)) return saved;
-    NSString *det = [[CalenorResourceInjector shared] detectedResourcePackDir];
+    NSArray<NSString *> *cands = [[CalenorResourceInjector shared] resourcePackCandidates];
+    NSString *det = nil;
+    // R141：优先明确含 vanilla_netease 的基础包，避免误换 FirstPatch/其它候选。
+    for (NSString *c in cands) {
+        NSString *ln = c.lastPathComponent.lowercaseString;
+        if ([ln containsString:@"vanilla_netease"] || [ln isEqualToString:@"vanilla_netease"]) { det = c; break; }
+    }
+    if (!det.length) for (NSString *c in cands) {
+        if ([c.lastPathComponent.lowercaseString containsString:@"vanilla"]) { det = c; break; }
+    }
+    if (!det.length) det = [[CalenorResourceInjector shared] detectedResourcePackDir];
     if (det.length) { [ud setObject:det forKey:kVANBasePathKey]; [ud synchronize]; return det; }
     return saved.length ? saved : nil;
 }
@@ -242,7 +252,7 @@ static BOOL CLNDirExists(NSString *p) {
     CalenorClientVANManager *m = [CalenorClientVANManager shared];
     NSString *active = m.activeID, *pending = m.pendingID;
     NSArray *packs = [m packs];
-    _status.text = pending.length ? (([pending isEqualToString:kVANOriginalID] ? @"下次启动：原版基础包" : @"下次启动：已选客户端")) : (active.length ? @"当前使用中" : @"当前：原版基础包");
+    _status.text = pending.length ? (([pending isEqualToString:kVANOriginalID] ? @"正在切换：原版基础包" : @"正在切换客户端…")) : (active.length ? (([active isEqualToString:kVANOriginalID] ? @"当前：原版基础包" : @"当前：已切换")) : @"当前：原版基础包");
     NSMutableArray *rows = [NSMutableArray array];
     [rows addObject:@{@"id": kVANOriginalID, @"name": @"原版基础包"}];
     [rows addObjectsFromArray:packs];
@@ -252,7 +262,7 @@ static BOOL CLNDirExists(NSString *p) {
         b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
         b.contentEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 14);
         NSString *rid = r[@"id"];
-        NSString *tag = [rid isEqualToString:pending] ? @"  下次生效" : ([rid isEqualToString:active] ? @"  当前" : @"");
+        NSString *tag = [rid isEqualToString:pending] ? @"  切换中" : ([rid isEqualToString:active] ? @"  当前" : @"");
         [b setTitle:[NSString stringWithFormat:@"%@%@", r[@"name"], tag] forState:UIControlStateNormal];
         [b setTitleColor:CalenorTheme.labelColor forState:UIControlStateNormal];
         b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
@@ -270,9 +280,26 @@ static BOOL CLNDirExists(NSString *p) {
 - (void)rowTapped:(UIButton *)b {
     NSString *rid = objc_getAssociatedObject(b, "vanid");
     if (!rid.length) return;
-    [[CalenorClientVANManager shared] selectPendingPackID:rid];
+    CalenorClientVANManager *m = [CalenorClientVANManager shared];
+    if ([rid isEqualToString:m.activeID]) {
+        [m selectPendingPackID:nil];
+        [CalenorUISfx play:CalenorSfxClick];
+        [self reload];
+        return;
+    }
+    [m selectPendingPackID:rid];
     [CalenorUISfx play:CalenorSfxClick];
     [self reload];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *res = [m applyPendingIfNeeded];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL ok = [res[@"ok"] boolValue];
+            NSString *msg = [res[@"message"] isKindOfClass:NSString.class] ? res[@"message"] : @"";
+            [CalenorUISfx play:ok ? CalenorSfxSuccess : CalenorSfxOff];
+            if (msg.length) [CalenorToastView showToast:ok ? @"客户端已切换，可直接启动游戏" : msg isError:!ok];
+            [self reload];
+        });
+    });
 }
 - (void)importTapped {
     UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
