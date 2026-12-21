@@ -123,6 +123,15 @@ static void CLNShowReadyHint(void);
         CLNSafeRun(@"controller.finish", ^{ [controller finish]; });
         [self tearDownWindow:window reason:[NSString stringWithFormat:@"%@（淡出完成）", reason]];
     }];
+    // R130：动画 completion 被系统打断/不回调时兜底拆窗，避免空白启动窗永久卡住。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self2 = weakSelf;
+        if (self2 && self2.window == window) {
+            CLNLog(@"dismiss 动画超时，强制拆窗");
+            CLNSafeRun(@"controller.finish", ^{ [controller finish]; });
+            [self2 tearDownWindow:window reason:@"淡出超时兜底"];
+        }
+    });
 }
 
 - (void)presentInScene:(UIWindowScene *)scene {
@@ -365,7 +374,7 @@ static void CLNShowReadyHint(void) {
             }
         }
         if (!host) return;
-        NSString *text = @"Calenor · 已就绪";
+        NSString *text = @"Calenor · 资源加载完毕"; // R130：用户指定提示文案
         UIFont *font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
         NSDictionary *attrs = @{NSFontAttributeName: font, NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.82],
                                 NSKernAttributeName: @(0.6)};

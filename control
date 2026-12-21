@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-95-R129
+Version: 1.9.21-96-R130
 Architecture: iphoneos-arm64
-Description: Calenor R129 · 3D歌词回退GPT无拖尾静止版/白色多条刷新拖尾/星屑/呼吸；全局去注释小字；注入成功失败音效+失败原因；启动毛玻璃0.44/字标玻璃占比提升
+Description: Calenor R130 · 启动退场动画/拆窗双重超时兜底防卡死 + 就绪提示改资源加载完毕 + R129去注释小字/注入音效/歌词回退
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
