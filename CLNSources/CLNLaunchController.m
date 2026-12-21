@@ -173,6 +173,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     UIView *_revealScanView;
     UIVisualEffectView *_revealScanBlur;
     CAGradientLayer *_revealScanEdge;
+    CAShapeLayer *_revealScanMask;
     NSString *_exitReason;
 
     // 设置面板
@@ -366,7 +367,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _revealFrostTint = [[UIView alloc] initWithFrame:_revealFrostView.contentView.bounds];
     _revealFrostTint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     _revealFrostTint.userInteractionEnabled = NO;
-    _revealFrostTint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+    _revealFrostTint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.04];
     [_revealFrostView.contentView addSubview:_revealFrostTint];
     [self.view addSubview:_revealFrostView];
 
@@ -378,10 +379,10 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _revealScanView.clipsToBounds = YES;
     _revealScanView.backgroundColor = UIColor.clearColor;
 
-    _revealScanBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialLight]];
+    _revealScanBlur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight]];
     _revealScanBlur.userInteractionEnabled = NO;
     _revealScanBlur.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
-    _revealScanBlur.alpha = 0.92;
+    _revealScanBlur.alpha = 0.78;
     [_revealScanView addSubview:_revealScanBlur];
 
     _revealScanEdge = [CAGradientLayer layer];
@@ -389,13 +390,17 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _revealScanEdge.endPoint = CGPointMake(1.0, 0.5);
     _revealScanEdge.colors = @[
         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.80].CGColor,
-        (id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.52].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
     ];
     _revealScanEdge.locations = @[@0.0, @0.30, @0.50, @0.70, @1.0];
     [_revealScanView.layer addSublayer:_revealScanEdge];
+    // R151：轻微弯曲的竖向扫描带——用 CAShapeLayer 蒙版把整条带裁成略弯的细长玻璃带
+    _revealScanMask = [CAShapeLayer layer];
+    _revealScanMask.fillColor = UIColor.blackColor.CGColor;
+    _revealScanView.layer.mask = _revealScanMask;
     [self.view addSubview:_revealScanView];
 }
 
@@ -735,17 +740,33 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     CGRect bounds = self.view.bounds;
     CGFloat W = bounds.size.width;
     CGFloat H = bounds.size.height;
-    CGFloat bandW = MIN(MAX(W * 0.15, 108.0), 220.0);
+    // R151：更细的竖向扫描带（约 8.5% 屏宽，64~118pt）
+    CGFloat bandW = MIN(MAX(W * 0.085, 64.0), 118.0);
 
     _revealFrostView.frame = bounds;
+    _revealFrostView.transform = CGAffineTransformMakeScale(1.03, 1.03);
     _revealFrostView.hidden = NO;
     _revealFrostView.alpha = 0.0;
 
     _revealScanView.hidden = NO;
-    _revealScanView.alpha = 1.0;
-    _revealScanView.frame = CGRectMake(-bandW, 0.0, bandW, H);
-    _revealScanBlur.frame = _revealScanView.bounds;
-    _revealScanEdge.frame = _revealScanView.bounds;
+    _revealScanView.alpha = 0.0;
+    _revealScanView.frame = CGRectMake(-bandW - 8.0, 0.0, bandW, H);
+    _revealScanBlur.frame = CGRectMake(0.0, 0.0, bandW, H);
+    _revealScanEdge.frame = CGRectMake(0.0, 0.0, bandW, H);
+    _revealScanMask.frame = CGRectMake(0.0, 0.0, bandW, H);
+    {
+        // 轻微弯曲的细长玻璃带：左右边缘用二次曲线带一点弧度（上窄下略收），不再笔直
+        CGFloat bow = MIN(18.0, MAX(9.0, bandW * 0.15));
+        UIBezierPath *ribbon = [UIBezierPath bezierPath];
+        [ribbon moveToPoint:CGPointMake(bandW * 0.22, -6.0)];
+        [ribbon addQuadCurveToPoint:CGPointMake(bandW * 0.06, H + 6.0)
+                       controlPoint:CGPointMake(bow + bandW * 0.08, H * 0.42)];
+        [ribbon addLineToPoint:CGPointMake(bandW * 0.96, H + 6.0)];
+        [ribbon addQuadCurveToPoint:CGPointMake(bandW * 0.80, -6.0)
+                       controlPoint:CGPointMake(bandW - bow - bandW * 0.02, H * 0.58)];
+        [ribbon closePath];
+        _revealScanMask.path = ribbon.CGPath;
+    }
 
     _wordmarkBig.hidden = NO;
     _wordmarkBig.alpha = 0.0;
@@ -766,19 +787,25 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         block(c);
     };
 
-    // t=0.00：全屏毛玻璃铺满（淡入）
-    [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+    // t=0.00：通透毛玻璃慢慢铺散开（0.58s；最终只到 0.72 不透明度，保持通透）
+    [UIView animateWithDuration:0.58 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
         __strong typeof(weakSelf) c = weakSelf;
         if (!c) { return; }
-        c->_revealFrostView.alpha = 1.0;
+        c->_revealFrostView.alpha = 0.72;
+        c->_revealFrostView.transform = CGAffineTransformIdentity;
     } completion:nil];
 
-    // t=0.16：一道竖向毛玻璃扫描带自左向右扫过
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=0.20：细弯毛玻璃带慢慢自左向右竖着滑过去（0.27s 淡入 + 1.12s 滑动）
+    [UIView animateWithDuration:0.27 delay:0.20 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        __strong typeof(weakSelf) c = weakSelf;
+        if (!c) { return; }
+        c->_revealScanView.alpha = 1.0;
+    } completion:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
             CGRect from = c->_revealScanView.frame;
-            CGRect to = CGRectMake(CGRectGetWidth(c.view.bounds) + 4.0, 0.0, from.size.width, from.size.height);
-            [UIView animateWithDuration:0.80 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            CGRect to = CGRectMake(CGRectGetWidth(c.view.bounds) + 8.0, 0.0, from.size.width, from.size.height);
+            [UIView animateWithDuration:1.12 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
                 c->_revealScanView.frame = to;
             } completion:^(__unused BOOL finished) {
                 c->_revealScanView.hidden = YES;
@@ -786,27 +813,27 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         });
     });
 
-    // t=0.50：液态玻璃项目名标在中央出现
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.50 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=0.78：液态玻璃项目名标在中央轻轻出现
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.78 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
-            [UIView animateWithDuration:0.36 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            [UIView animateWithDuration:0.42 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
                 c->_wordmarkBig.alpha = 1.0;
                 c->_wordmarkBig.transform = CGAffineTransformIdentity;
             } completion:nil];
         });
     });
 
-    // t=0.92：名标掠一道高光
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.92 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=1.24：名标掠一道高光
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.24 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
             if (c->_cfg.wordmarkSheenEnabled) { [c->_wordmarkBig playSheen]; }
         });
     });
 
-    // t=1.06：毛玻璃缓慢消散（0.86s），名标继续停留
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=1.55：整屏毛玻璃慢慢地、淡淡地消散掉（1.45s easeInOut）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
-            [UIView animateWithDuration:0.86 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            [UIView animateWithDuration:1.45 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
                 c->_revealFrostView.alpha = 0.0;
             } completion:^(__unused BOOL finished) {
                 c->_revealFrostView.hidden = YES;
@@ -814,30 +841,30 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         });
     });
 
-    // t=1.28：名标淡出（0.56s 淡出）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.28 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=1.82：名标缓缓淡出（0.82s easeIn）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.82 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
-            [UIView animateWithDuration:0.56 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            [UIView animateWithDuration:0.82 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
                 c->_wordmarkBig.alpha = 0.0;
                 c->_wordmarkBig.transform = CGAffineTransformMakeScale(1.03, 1.03);
             } completion:nil];
         });
     });
 
-    // t=1.88：确定性 finish，不依赖任何动画 completion
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.88 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // t=2.85：确定性 finish，不依赖任何动画 completion
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
             c->_wordmarkBig.hidden = YES;
             [c finish];
         });
     });
 
-    // 双保险：2.45s 再强制 finish（幂等）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // 双保险：3.55s 再强制 finish（幂等）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) c = weakSelf;
         if (!c || token != c->_teardownToken) { return; }
         if (c->_phase == CLNPhaseRevealing) {
-            CLNLog(@"R143 退场兜底 finish");
+            CLNLog(@"R151 退场兜底 finish");
             [c finish];
         }
     });

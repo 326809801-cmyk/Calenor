@@ -18,9 +18,10 @@ NSString *CalenorDiagPath(void) {
 }
 
 void CalenorDiagLog(NSString *module, NSString *format, ...) {
+    if (!format) return;
     va_list args;
     va_start(args, format);
-    NSString *msg = [[NSString alloc] initWithFormat:format ?: @"" arguments:args];
+    NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
     if (!msg) return;
     NSDateFormatter *fmt = nil;
@@ -122,8 +123,8 @@ BOOL CalenorDiagClearPath(NSString *path) {
     NSString *home = NSHomeDirectory();
     NSString *tmp = NSTemporaryDirectory();
     NSString *rp = path.stringByStandardizingPath;
-    BOOL inside = ([rp hasPrefix:[home stringByStandardizingPath stringByAppendingString:@"/"]] ||
-                   [rp hasPrefix:[tmp stringByStandardizingPath stringByAppendingString:@"/"]]);
+    BOOL inside = ([rp hasPrefix:[[home stringByStandardizingPath] stringByAppendingString:@"/"]] ||
+                   [rp hasPrefix:[[tmp stringByStandardizingPath] stringByAppendingString:@"/"]]);
     if (!inside) return NO;
     NSFileManager *fm = NSFileManager.defaultManager;
     if (![fm fileExistsAtPath:rp]) return YES;
