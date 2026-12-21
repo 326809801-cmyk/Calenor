@@ -413,10 +413,12 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
 - (BOOL)linkActive { return _link != nil; }
 
 - (NSString *)statusReport {
-    return [NSString stringWithFormat:@"ESP[运行=%@ 扫描=%lu 发现=%@ 隐藏=%@ 状态=%@]",
+    CalenorConfig *cfg = [CalenorConfig shared];
+    return [NSString stringWithFormat:@"ESP[运行=%@ 扫描=%lu 发现=%@ 隐藏=%@ 调试全显=%@ 状态=%@]",
             _link ? @"是" : @"否", (unsigned long)_scanCount,
             _lastDiscovered ? [NSString stringWithFormat:@"%lu", (unsigned long)_lastDiscovered] : @"0",
             _lastHidden ? [NSString stringWithFormat:@"%lu", (unsigned long)_lastHidden] : @"0",
+            [cfg boolForKey:kESPDebugAllKey default:NO] ? @"开" : @"关",
             _lastStatus ?: @"-"];
 }
 
@@ -433,15 +435,39 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
         base + 0xebf0e18ULL    // World::WorldPlayerListTracker
     };
     NSMutableArray<NSNumber *> *holders = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *holderSeen = [NSMutableSet set];
+    void (^addHolder)(uint64_t) = ^(uint64_t p) {
+        if (!p || [holderSeen containsObject:@(p)] || holders.count >= 16) return;
+        [holderSeen addObject:@(p)];
+        [holders addObject:@(p)];
+    };
     if (world) {
-        [holders addObject:@(world)];
-        for (uint64_t off = 0; off < 0x800; off += 8) {
+        addHolder(world);
+        NSMutableArray<NSNumber *> *l1Objs = [NSMutableArray array];
+        // 一级：Level 字段窗里直接指向已知 ActorManager / PlayerListTracker vtable 对象的指针；
+        // 其余堆指针先收进 l1Objs，供二级下钻（Dimension / Region / 子管理器等）。
+        for (uint64_t off = 0; off < 0xA00; off += 8) {
             uint64_t p = ESPReadU64(world + off);
             if (p < 0x100000000ULL || p >= 0x00007FFFFFFFFFFFULL) continue;
             uint64_t vt = ESPReadU64(p);
             if (!vt) continue;
+            BOOL isHolder = NO;
             for (int i = 0; i < 5; i++) {
-                if (vt == holderVts[i]) { [holders addObject:@(p)]; break; }
+                if (vt == holderVts[i]) { addHolder(p); isHolder = YES; break; }
+            }
+            if (!isHolder && l1Objs.count < 32) [l1Objs addObject:@(p)];
+        }
+        // 二级：对 Level 字段里的对象再解一层（前 0x120 字节）找持有者
+        for (NSNumber *on in l1Objs) {
+            uint64_t obj = on.unsignedLongLongValue;
+            for (uint64_t off = 0; off < 0x120; off += 8) {
+                uint64_t p = ESPReadU64(obj + off);
+                if (p < 0x100000000ULL || p >= 0x00007FFFFFFFFFFFULL) continue;
+                uint64_t vt = ESPReadU64(p);
+                if (!vt) continue;
+                for (int i = 0; i < 5; i++) {
+                    if (vt == holderVts[i]) { addHolder(p); break; }
+                }
             }
         }
     }

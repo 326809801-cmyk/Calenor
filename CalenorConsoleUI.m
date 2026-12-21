@@ -726,6 +726,7 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
     if ([n isEqualToString:@"fogToggled:"]) return [cfg boolForKey:@"fog_on" default:NO];
     if ([n isEqualToString:@"invisESPToggled:"]) return [cfg boolForKey:@"invis_esp_on" default:NO];
     if ([n isEqualToString:@"invisVoiceToggled:"]) return [cfg boolForKey:@"invis_voice_on" default:YES];
+    if ([n isEqualToString:@"invisDebugToggled:"]) return [cfg boolForKey:@"invis_esp_debug_all" default:NO];
     return cur;
 }
 - (float)currentSliderValueForAction:(SEL)action current:(float)cur {
@@ -2344,6 +2345,17 @@ static char kCalenorAssistSectionKwKey;
     [[CalenorInvisESPCenter shared] reloadAppearance];
     [CalenorUISfx play:(sw.isOn ? CalenorSfxOn : CalenorSfxOff)];
 }
+- (void)invisDebugToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"invis_esp_debug_all"];
+    [[CalenorConfig shared] saveNow];
+    [[CalenorInvisESPCenter shared] reloadAppearance];
+    [CalenorUISfx play:(sw.isOn ? CalenorSfxOn : CalenorSfxOff)];
+    if (sw.isOn) {
+        NSString *report = [[CalenorInvisESPCenter shared] statusReport];
+        [CalenorToastView showToast:[@"调试全显已开 " stringByAppendingString:report] isError:NO];
+        NSLog(@"[CalenorESP] debug_all ON %@", report);
+    }
+}
 
 - (void)motionBlurToggled:(UISwitch *)sw {
     MGSettings *settings = [MGSettings sharedSettings];
@@ -2707,7 +2719,7 @@ static BOOL s_hudEditActive = NO;
 
     // R143：隐身显形（视觉）——白色四角框 + 居中红色「！」 + 中文女声语音；不加名字/血条/距离。
     [self sectionTitle:@"隐身显形" in:sv y:&y width:w];
-    UIView *g3e = [self cardIn:sv y:&y width:w height:172.0];
+    UIView *g3e = [self cardIn:sv y:&y width:w height:226.0];
     [self switchRowIn:g3e y:6 title:@"隐身显形框"
         subtitle:nil
               on:[cfg boolForKey:@"invis_esp_on" default:NO] action:@selector(invisESPToggled:)];
@@ -2720,6 +2732,9 @@ static BOOL s_hudEditActive = NO;
     [self switchRowIn:g3e y:116.0 title:@"隐身语音"
         subtitle:nil
               on:[cfg boolForKey:@"invis_voice_on" default:YES] action:@selector(invisVoiceToggled:)];
+    [self switchRowIn:g3e y:172.0 title:@"显形全部玩家（调试）"
+        subtitle:nil
+              on:[cfg boolForKey:@"invis_esp_debug_all" default:NO] action:@selector(invisDebugToggled:)];
 
     [self sectionTitle:@"强调色" in:sv y:&y width:w];
     UIView *g4 = [self cardIn:sv y:&y width:w height:44 + 8];

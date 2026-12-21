@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-110-R144
+Version: 1.9.21-111-R145
 Architecture: iphoneos-arm64
-Description: Calenor R144 · 雾团体积物（辅助功能：自绘billboard/颜色透明度质量档/跟随玩家/性能模式自动关）+隐身显形框与中文女声语音（视觉，实体发现+投影+画框+35格8秒冷却）
+Description: Calenor R145 · 隐身显形：新增调试全显开关（视觉页，走通发现/投影/画框/语音链路并 toast 状态）+ 两级实体持有者发现（Level→子对象→ActorManager/PlayerListTracker）
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
