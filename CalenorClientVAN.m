@@ -2,6 +2,8 @@
 #import "CalenorResourceInjector.h"
 #import "CalenorDiag.h"
 #import "CalenorVANRedirect.h"
+#include <stdio.h>
+#include <string.h>
 #import "CalenorTheme.h"
 #import "CalenorOverlay.h"
 @interface CalenorToastView : UIView
@@ -806,9 +808,12 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
     NSString *rel = @"data/resource_packs/vanilla_netease/textures/ui/icon.png";
     NSString *dir = [NSString stringWithFormat:@"%@/data/resource_packs/vanilla_netease", fakeRoot];
     NSString *expect = [ov stringByAppendingPathComponent:@"textures/ui/icon.png"];
-    record([[CalenorVANRedirectMapPath(abs, ov) ?: @"" isEqualToString:expect], @"绝对路径映射");
-    record([[CalenorVANRedirectMapPath(rel, ov) ?: @"" isEqualToString:expect], @"相对路径映射");
-    record([[CalenorVANRedirectMapPath(dir, ov) ?: @"" isEqualToString:ov], @"目录映射");
+    NSString *mAbs = CalenorVANRedirectMapPath(abs, ov);
+    NSString *mRel = CalenorVANRedirectMapPath(rel, ov);
+    NSString *mDir = CalenorVANRedirectMapPath(dir, ov);
+    record([mAbs isEqualToString:expect], @"绝对路径映射");
+    record([mRel isEqualToString:expect], @"相对路径映射");
+    record([mDir isEqualToString:ov], @"目录映射");
     record(CalenorVANRedirectMapPath(@"/tmp/other/foo.txt", ov) == nil, @"非目标路径不拦截");
     record(CalenorVANRedirectMapPath(@"data/resource_packs/vanilla_netease/../secret", ov) == nil, @"越界..拒绝");
     record(CalenorVANRedirectMapPath(abs, @"") == nil, @"overlay空不生效");

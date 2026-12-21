@@ -124,6 +124,7 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 - (void)updateCameraFollow;
 - (CGFloat)rnd;
 - (void)tick:(CADisplayLink *)link;
+- (NSString *)debugSummary;
 @end
 
 @implementation CalenorFogView {
@@ -244,6 +245,10 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 
 - (BOOL)linkActive { return _link != nil; }
 
+- (NSString *)debugSummary {
+    return [NSString stringWithFormat:@"view[%dx%d 团=%lu 链接=%d 隐藏=%d alpha=%.2f]", (int)self.bounds.size.width, (int)self.bounds.size.height, (unsigned long)_puffs.count, _link ? 1 : 0, self.hidden ? 1 : 0, self.alpha];
+}
+
 - (void)setPausedForPerf:(BOOL)paused {
     if (_perfPaused == paused) return;
     _perfPaused = paused;
@@ -328,15 +333,6 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 - (void)restoreFromConfigIfNeeded;
 - (void)ensureWindowAndView;
 - (void)applyCurrentAppearance;
-@end
-
-@interface CalenorFogView ()
-- (NSString *)debugSummary;
-@end
-@implementation CalenorFogView (DebugSummary)
-- (NSString *)debugSummary {
-    return [NSString stringWithFormat:@"view[%dx%d 团=%lu 链接=%d 隐藏=%d alpha=%.2f]", (int)self.bounds.size.width, (int)self.bounds.size.height, (unsigned long)_puffs.count, _link ? 1 : 0, self.hidden ? 1 : 0, self.alpha];
-}
 @end
 
 @implementation CalenorFogCenter {
