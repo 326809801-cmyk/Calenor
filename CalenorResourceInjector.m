@@ -435,6 +435,26 @@ static NSString *RIID121(id v) {
     if ([v isKindOfClass:NSNumber.class]) return [NSString stringWithFormat:@"%c:%@",CFGetTypeID((__bridge CFTypeRef)v)==CFBooleanGetTypeID()?'b':'n',v];
     return @"null";
 }
+// R137：只有真正需要“解决冲突合并”的 JSON 才深度合并；字体/UI/文本/粒子/光影等一律整文件高优先级覆盖。
+static BOOL RIMergeableJSONPath(NSString *rel) {
+    if (![rel isKindOfClass:NSString.class] || !rel.length) return NO;
+    NSString *l = rel.lowercaseString;
+    if (![l hasSuffix:@".json"]) return NO;
+    // 明确禁止合并的目录：字体、界面、语言文本、粒子、光影/材质
+    NSArray<NSString *> *deny = @[@"font/", @"fonts/", @"ui/", @"texts/", @"languages/", @"particles/",
+                                  @"shaders/", @"materials/", @"lighting/", @"atmospherics/", @"fogs/"];
+    for (NSString *p in deny) if ([l hasPrefix:p]) return NO;
+    // 允许合并：实体/模型/动画/渲染控制器/附着物 + 方块与贴图注册表
+    NSArray<NSString *> *allow = @[@"entity/", @"attachables/", @"render_controllers/", @"animation_controllers/",
+                                   @"animations/", @"models/"];
+    for (NSString *p in allow) if ([l hasPrefix:p]) return YES;
+    NSString *last = l.lastPathComponent;
+    if ([last isEqualToString:@"blocks.json"] || [last isEqualToString:@"terrain_texture.json"] ||
+        [last isEqualToString:@"item_texture.json"] || [last isEqualToString:@"flipbook_textures.json"] ||
+        [last isEqualToString:@"sound_definitions.json"]) return YES;
+    return NO;
+}
+
 static id _Nullable RIDeepMergeJSON(id base, id overlay, NSInteger *conflicts) {
     if (!overlay) return base;
     if (!base) return overlay;
@@ -544,6 +564,7 @@ static id _Nullable RIDeepMergeJSON(id base, id overlay, NSInteger *conflicts) {
 
 static BOOL RIMergeJSONFileWithBackup(NSString *src, NSString *dst, NSString *backupFilesDir, NSString *rel,
                                       NSMutableArray<NSString *> *replaced, NSInteger *conflictsOut) {
+    if (!RIMergeableJSONPath(rel)) return NO;
     if (![[src pathExtension].lowercaseString isEqualToString:@"json"]) return NO;
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:dst]) return NO;
@@ -674,11 +695,11 @@ static BOOL RIPlan121(NSString *src, NSString *prefix, NSMutableDictionary *plan
     return YES;
 }
 // JSON parse failure means opaque file priority. IO or serialization failure aborts instead.
-static BOOL RICompose121(NSString *dst, NSArray *sources, NSString *out, BOOL merge, NSInteger *merges, NSInteger *conflicts, NSInteger *overwrites) {
+static BOOL RICompose121(NSString *dst, NSString *rel, NSArray *sources, NSString *out, BOOL merge, NSInteger *merges, NSInteger *conflicts, NSInteger *overwrites) {
     NSFileManager *fm=NSFileManager.defaultManager;
     NSString *input=[fm fileExistsAtPath:dst]?dst:nil;
     id object=nil;
-    BOOL json=merge && [dst.pathExtension.lowercaseString isEqual:@"json"];
+    BOOL json=merge && RIMergeableJSONPath(rel) && [dst.pathExtension.lowercaseString isEqual:@"json"];
     for(NSString *src in sources) @autoreleasepool {
         if (!input) { input=src; continue; }
         if (json) {
@@ -1513,7 +1534,7 @@ static NSString *_Nullable RIFindFolderContainingFile(NSString *rootPath, NSStri
             if (!RICopy121(dst,[bk stringByAppendingPathComponent:rel])) {ready=NO;break;}
             [replaced addObject:rel];
         } else if ([plan[rel] count]) [added addObject:rel];
-        if ([plan[rel] count] && !RICompose121(dst,plan[rel],out,!vanilla,&merged,&conflicts,&overwrites)) {ready=NO;break;}
+        if ([plan[rel] count] && !RICompose121(dst,rel,plan[rel],out,!vanilla,&merged,&conflicts,&overwrites)) {ready=NO;break;}
     }
     if(ready) RIWriteMeta(dir,@"resource",target,added,replaced);
     if(!ready || ![fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"meta.json"]]) {

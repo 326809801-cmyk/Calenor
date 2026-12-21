@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-102-R136
+Version: 1.9.21-103-R137
 Architecture: iphoneos-arm64
-Description: Calenor R136 · 启动退场改确定性定时管线（毛玻璃0.02s→字标0.34s→淡出0.78s→1.08s必进游戏，双保险1.5s）+ 小角标同步布局 + R134启动自愈/目录重建
+Description: Calenor R137 · 注入合并逻辑收紧：字体/UI/文本/粒子/光影JSON整文件覆盖；仅实体/模型/动画/渲染控制器/方块贴图注册表深度合并；含R136启动修复
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
