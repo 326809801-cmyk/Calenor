@@ -35,6 +35,7 @@
 #import "QuickChatPanel.h"     // R31：快捷发言面板区块（输入框+列表，挂进辅助功能页）
 #import "CalenorFog.h"        // R143：雾团（辅助功能，自绘 billboard）
 #import "CalenorInvisESP.h"   // R143：隐身显形框 + 语音（视觉）
+#import "CalenorDiag.h"       // R150：面板诊断日志
 
 // CalenorToastView 实现在 Calenor.m（同一 dylib），补声明即可链接。
 @interface CalenorToastView : UIView
@@ -406,8 +407,8 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
 
 #pragma mark - 导航
 
-- (NSArray<NSString *> *)navTitles { return @[@"首页", @"辅助功能", @"视觉", @"音乐", @"资源注入", @"关于"]; }
-- (NSArray<NSString *> *)navIcons  { return @[@"house", @"slider.horizontal.3", @"paintbrush", @"music.note", @"shippingbox", @"info.circle"]; }
+- (NSArray<NSString *> *)navTitles { return @[@"首页", @"辅助功能", @"视觉", @"音乐", @"资源注入", @"诊断", @"关于"]; }
+- (NSArray<NSString *> *)navIcons  { return @[@"house", @"slider.horizontal.3", @"paintbrush", @"music.note", @"shippingbox", @"doc.text.magnifyingglass", @"info.circle"]; }
 
 - (void)buildNavItems {
     if (!_navButtons) _navButtons = [NSMutableArray array];
@@ -802,7 +803,8 @@ static void CalenorConsoleStripAnnotationLabels(UIView *root) {
         case 2: return [self buildBeautyPage];
         case 3: return [self buildMusicPage];
         case 4: return [self buildResourceInjectorPage];
-        case 5: return [self buildAboutPage];
+        case 5: return [self buildDiagPage];
+        case 6: return [self buildAboutPage];
         default: return [self buildHomePage];
     }
 }
@@ -2757,6 +2759,129 @@ static BOOL s_hudEditActive = NO;
 
     sv.contentSize = CGSizeMake(w, y + 20);
     return sv;
+}
+
+#pragma mark - R150 诊断 / 日志页（面板内直接看日志，无需电脑）
+
+- (CGFloat)diagTextHeight:(NSString *)text width:(CGFloat)w {
+    UIFont *font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    CGRect r = [text boundingRectWithSize:CGSizeMake(MAX(60.0, w - 52.0), CGFLOAT_MAX)
+                                  options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                               attributes:@{ NSFontAttributeName: font }
+                                  context:nil];
+    return MAX(24.0, ceil(r.size.height) + 8.0);
+}
+
+- (void)addDiagLabel:(NSString *)text in:(UIView *)card y:(CGFloat)y {
+    CGFloat w = CGRectGetWidth(card.bounds) - 24.0;
+    CGFloat h = MAX(20.0, CGRectGetHeight(card.bounds) - y - 8.0);
+    UILabel *lb = [[UILabel alloc] initWithFrame:CGRectMake(12.0, y, w, h)];
+    lb.numberOfLines = 0;
+    lb.lineBreakMode = NSLineBreakByCharWrapping;
+    lb.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    lb.textColor = CalenorTheme.labelColor;
+    lb.text = text ?: @"";
+    lb.userInteractionEnabled = NO;
+    [card addSubview:lb];
+}
+
+- (UIView *)buildDiagPage {
+    UIScrollView *sv = [self newPageScroll];
+    CGFloat w = sv.bounds.size.width;
+    CGFloat y = 14.0;
+    CalenorConfig *cfg = [CalenorConfig shared];
+
+    [self sectionTitle:@"客户端切换诊断" in:sv y:&y width:w];
+    NSString *vanReport = [[CalenorClientVANManager shared] diagnosticReport] ?: @"(空)";
+    if (vanReport.length > 3600) vanReport = [vanReport substringFromIndex:vanReport.length - 3600];
+    CGFloat h1 = [self diagTextHeight:vanReport width:w];
+    UIView *c1 = [self cardIn:sv y:&y width:w height:h1 + 16.0];
+    [self addDiagLabel:vanReport in:c1 y:8];
+    UIView *c1a = [self cardIn:sv y:&y width:w height:52.0];
+    [self buttonRowIn:c1a y:4 title:@"运行客户端切换自检" destructive:NO secondary:NO action:@selector(diagRunSelfTestTapped)];
+    UIView *c1b = [self cardIn:sv y:&y width:w height:52.0];
+    [self buttonRowIn:c1b y:4 title:@"刷新诊断与日志" destructive:NO secondary:YES action:@selector(diagRefreshTapped)];
+    UIView *c1c = [self cardIn:sv y:&y width:w height:52.0];
+    [self buttonRowIn:c1c y:4 title:@"清除客户端诊断日志" destructive:YES secondary:NO action:@selector(diagClearVanLogTapped)];
+
+    [self sectionTitle:@"隐身显形状态" in:sv y:&y width:w];
+    NSString *espText = [NSString stringWithFormat:@"%@\n调试全显=%d 框大小=%.1f× 隐身语音=%d",
+        [[CalenorInvisESPCenter shared] statusReport],
+        [cfg boolForKey:@"invis_esp_debug_all" default:NO] ? 1 : 0,
+        [cfg floatForKey:@"invis_box_scale" default:1.6f],
+        [cfg boolForKey:@"invis_voice_on" default:YES] ? 1 : 0];
+    CGFloat h2 = [self diagTextHeight:espText width:w];
+    UIView *c2 = [self cardIn:sv y:&y width:w height:h2 + 16.0];
+    [self addDiagLabel:espText in:c2 y:8];
+    UIView *c2a = [self cardIn:sv y:&y width:w height:52.0];
+    [self buttonRowIn:c2a y:4 title:@"清除隐身标定日志" destructive:YES secondary:NO action:@selector(diagClearESPLogTapped)];
+
+    [self sectionTitle:@"日志（最新内容）" in:sv y:&y width:w];
+    NSString *logs = CalenorDiagCombinedLog(6000);
+    if (!logs.length) logs = @"(暂无日志)";
+    if (logs.length > 6000) logs = [logs substringFromIndex:logs.length - 6000];
+    CGFloat h3 = MIN([self diagTextHeight:logs width:w], 560.0);
+    UIView *c3 = [self cardIn:sv y:&y width:w height:h3 + 16.0];
+    [self addDiagLabel:logs in:c3 y:8];
+    UIView *c3a = [self cardIn:sv y:&y width:w height:52.0];
+    [self buttonRowIn:c3a y:4 title:@"复制全部日志到剪贴板" destructive:NO secondary:NO action:@selector(diagCopyLogsTapped)];
+    UIView *c3b = [self cardIn:sv y:&y width:w height:52.0];
+    [self buttonRowIn:c3b y:4 title:@"清除全部日志" destructive:YES secondary:NO action:@selector(diagClearAllLogsTapped)];
+
+    sv.contentSize = CGSizeMake(w, y + 20.0);
+    return sv;
+}
+
+- (void)diagRefreshTapped {
+    [CalenorUISfx play:CalenorSfxClick];
+    [self rebuildCurrentPageAnimated:NO];
+}
+
+- (void)diagRunSelfTestTapped {
+    [CalenorUISfx play:CalenorSfxClick];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *st = [[CalenorClientVANManager shared] runSwitchSelfTest];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) return;
+            BOOL ok = [st[@"ok"] boolValue];
+            [CalenorUISfx play:ok ? CalenorSfxSuccess : CalenorSfxOff];
+            [CalenorToastView showToast:ok ? @"切换自检通过" : @"切换自检失败，请看诊断" isError:!ok];
+            [self2 rebuildCurrentPageAnimated:NO];
+        });
+    });
+}
+
+- (void)diagClearVanLogTapped {
+    NSString *p = [CalenorDiagDocumentsPath() stringByAppendingPathComponent:@"CalenorDiag.log"];
+    CalenorDiagClearPath(p);
+    [CalenorUISfx play:CalenorSfxSuccess];
+    [CalenorToastView showToast:@"已清除客户端诊断日志" isError:NO];
+    [self rebuildCurrentPageAnimated:NO];
+}
+
+- (void)diagClearESPLogTapped {
+    NSString *p = [CalenorDiagDocumentsPath() stringByAppendingPathComponent:@"CalenorESP.log"];
+    CalenorDiagClearPath(p);
+    [CalenorUISfx play:CalenorSfxSuccess];
+    [CalenorToastView showToast:@"已清除隐身标定日志" isError:NO];
+    [self rebuildCurrentPageAnimated:NO];
+}
+
+- (void)diagCopyLogsTapped {
+    NSString *logs = CalenorDiagCombinedLog(200000);
+    if (!logs.length) logs = @"(暂无日志)";
+    [UIPasteboard generalPasteboard].string = logs;
+    [CalenorUISfx play:CalenorSfxSuccess];
+    [CalenorToastView showToast:@"日志已复制到剪贴板" isError:NO];
+}
+
+- (void)diagClearAllLogsTapped {
+    CalenorDiagClearAll();
+    [CalenorUISfx play:CalenorSfxSuccess];
+    [CalenorToastView showToast:@"已清除全部日志" isError:NO];
+    [self rebuildCurrentPageAnimated:NO];
 }
 
 #pragma mark - R110 资源注入器一级页面（左侧导航独立选项，不再藏在视觉美化页内）

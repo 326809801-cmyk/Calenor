@@ -34,6 +34,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSDictionary<NSString *, id> *)runSwitchSelfTest;
 /// 默认客户端（vanilla_netease）资源目录（运行时探测，不写死）
 - (nullable NSString *)basePackPath;
+/// 面板诊断报告：base 路径探测过程、各候选根目录条目、active/pending、自检结果
+- (NSString *)diagnosticReport;
 @end
 
 @interface CalenorClientVANViewController : UIViewController <UIDocumentPickerDelegate>

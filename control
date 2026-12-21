@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-115-R149
+Version: 1.9.21-116-R150
 Architecture: iphoneos-arm64
-Description: Calenor R149 · 修复启动页卡在首帧图片（R143 重写时静态首帧图盖住视频未淡出）+ 修复上次启动未完成时整页被跳过（启动动画时有时无）
+Description: Calenor R150 · 新增「诊断」页（面板内看 VAN/ESP 状态与日志、复制/清除日志、运行切换自检）+ basePackPath 多根目录探测与诊断 + 客户端包后缀改 .JJS（兼容 .van）+ 继承 R149 启动页修复
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

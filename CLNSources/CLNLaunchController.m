@@ -1256,7 +1256,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     imp.backgroundColor = [UIColor colorWithRed:0.66 green:0.76 blue:1.0 alpha:0.34];
     imp.layer.borderWidth = 0.8;
     imp.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.50].CGColor;
-    [imp setTitle:@"导入 .van" forState:UIControlStateNormal];
+    [imp setTitle:@"导入 .JJS" forState:UIControlStateNormal];
     [imp setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.96] forState:UIControlStateNormal];
     imp.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
     [imp addTarget:self action:@selector(clientImportTapped) forControlEvents:UIControlEventTouchUpInside];
