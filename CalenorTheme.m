@@ -371,6 +371,7 @@ static const NSTimeInterval kGlassHealthRecheckSec  = 5.0;
 
 - (UIColor *)accentColor     { return CalenorTheme.accentPalette[(NSUInteger)self.accentIndex]; }
 - (UIColor *)accentSoftColor { return [[self accentColor] colorWithAlphaComponent:0.14]; }
+- (BOOL)prefersGlassSelectionHighlight { return self.liquidGlassEnabled && self.glassEnabled; }
 
 // A：蛋白光外发光两档可调常量。柔光档（默认）α0.18 / 半径6；强光档（备选）α0.30 / 半径10。
 static const CGFloat kCalenorAccentGlowAlphaSoft   = 0.18;

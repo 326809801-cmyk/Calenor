@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (instancetype)shared;
 @property (nonatomic, getter=isEnabled) BOOL enabled;
 - (void)updateLine:(nullable NSString *)line resetTransition:(BOOL)reset;
+- (void)setPlaybackPaused121:(BOOL)paused;
+- (void)repeatTimedLine121;
 - (void)reloadFromConfig;
 - (void)setSuppressedByMenu:(BOOL)suppressed;
 @property (nonatomic, readonly, nullable) NSString *currentLineText;

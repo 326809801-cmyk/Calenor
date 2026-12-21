@@ -91,6 +91,7 @@ typedef NS_ENUM(NSInteger, CalenorThemeMaterial) {
 #pragma mark - 强调色（6 预设，克制不堆色；含用户点名的紫色）
 - (UIColor *)accentColor;     // 当前强调色
 - (UIColor *)accentSoftColor; // 强调色浅底（导航选中/芯片）
+- (BOOL)prefersGlassSelectionHighlight; // 液态玻璃开启时：选中态用高亮半透明，不压蓝/红色
 + (NSArray<UIColor *> *)accentPalette;
 + (NSArray<NSString *> *)accentNames;
 // A：高亮白（蛋白光）外发光。柔光档默认；强光档为备选强度。常量可调，不随每帧重算。

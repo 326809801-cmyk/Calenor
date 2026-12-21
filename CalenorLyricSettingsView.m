@@ -16,6 +16,7 @@ static UILabel *settingsLabel(NSString *text, CGFloat size, UIFontWeight weight,
     label.adjustsFontForContentSizeCategory = YES;
     label.textColor = color;
     label.numberOfLines = 0;
+    label.lineBreakMode = NSLineBreakByWordWrapping;
     return label;
 }
 
@@ -416,23 +417,8 @@ typedef void (^CalenorLyricValueChange)(float value);
     [_sections addArrangedSubview:group];
 }
 
-- (UIButton *)fontPicker {
+- (UIMenu *)makeFontMenuForCurrent:(NSString *)current {
     CalenorFontManager *fonts = [CalenorFontManager shared];
-    NSString *current = fonts.currentDisplayName;
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setTitle:[NSString stringWithFormat:@"歌词字体 · %@", current] forState:UIControlStateNormal];
-    [button setImage:[UIImage systemImageNamed:@"textformat"] forState:UIControlStateNormal];
-    button.imageEdgeInsets = UIEdgeInsetsMake(0, -2, 0, 2);
-    button.titleEdgeInsets = UIEdgeInsetsMake(0, 5, 0, -5);
-    [button setTitleColor:CalenorTheme.labelColor forState:UIControlStateNormal];
-    button.tintColor = [CalenorTheme shared].accentColor;
-    button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-    button.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    button.titleLabel.adjustsFontForContentSizeCategory = YES;
-    button.accessibilityLabel = @"歌词字体";
-    button.accessibilityValue = current;
-    [button.heightAnchor constraintGreaterThanOrEqualToConstant:40].active = YES;
-    button.contentEdgeInsets = UIEdgeInsetsMake(0, 2, 0, 2);
     NSMutableArray<UIAction *> *items = [NSMutableArray array];
     for (NSString *name in CalenorFontManager.displayNames) {
         BOOL available = [fonts isDisplayAvailable:name];
@@ -446,7 +432,45 @@ typedef void (^CalenorLyricValueChange)(float value);
         action.state = [name isEqualToString:current] ? UIMenuElementStateOn : UIMenuElementStateOff;
         [items addObject:action];
     }
-    button.menu = [UIMenu menuWithTitle:@"歌词字体" children:items];
+    return [UIMenu menuWithTitle:@"歌词字体" children:items];
+}
+
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    [super willMoveToWindow:newWindow];
+    UIButton *picker = (UIButton *)[self viewWithTag:0x4C46];
+    if (!picker) return;
+    if (newWindow == nil) {
+        // 退出设置页/折壳时释放菜单，避免持有旧字体可用性与旧视图；重新挂载时按当前字体重建唯一菜单。
+        picker.menu = nil;
+        picker.showsMenuAsPrimaryAction = NO;
+    } else if (!picker.menu) {
+        NSString *current = [CalenorFontManager shared].currentDisplayName;
+        picker.menu = [self makeFontMenuForCurrent:current];
+        picker.showsMenuAsPrimaryAction = YES;
+    }
+}
+
+- (UIButton *)fontPicker {
+    CalenorFontManager *fonts = [CalenorFontManager shared];
+    NSString *current = fonts.currentDisplayName;
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.tag = 0x4C46;
+    [button setTitle:[NSString stringWithFormat:@"歌词字体 · %@", current] forState:UIControlStateNormal];
+    [button setImage:[UIImage systemImageNamed:@"textformat"] forState:UIControlStateNormal];
+    button.imageEdgeInsets = UIEdgeInsetsMake(0, -2, 0, 2);
+    button.titleEdgeInsets = UIEdgeInsetsMake(0, 5, 0, -5);
+    [button setTitleColor:CalenorTheme.labelColor forState:UIControlStateNormal];
+    button.tintColor = [CalenorTheme shared].accentColor;
+    button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    button.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    button.titleLabel.numberOfLines = 0;
+    button.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    button.accessibilityLabel = @"歌词字体";
+    button.accessibilityValue = current;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
+    button.contentEdgeInsets = UIEdgeInsetsMake(8, 2, 8, 2);
+    button.menu = [self makeFontMenuForCurrent:current];
     button.showsMenuAsPrimaryAction = YES;
     return button;
 }
@@ -463,17 +487,23 @@ typedef void (^CalenorLyricValueChange)(float value);
           format:(NSString *)format factor:(float)factor world:(BOOL)world enabled:(BOOL)enabled
           change:(CalenorLyricValueChange)change to:(UIStackView *)group {
     if (![self matches:[NSString stringWithFormat:@"%@ %@", title, keywords]]) return;
-    UIStackView *row = column(1);
+    UIStackView *row = column(6);
     row.alpha = enabled ? 1 : .45;
+    [row.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
     UILabel *name = settingsLabel(title, 13, UIFontWeightRegular, enabled ? CalenorTheme.labelColor : CalenorTheme.secondaryLabelColor);
+    name.numberOfLines = 0;
+    name.lineBreakMode = NSLineBreakByWordWrapping;
+    [name setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [name setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UILabel *number = settingsLabel(@"", 11.5, UIFontWeightMedium, [CalenorTheme shared].accentColor);
     number.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightMedium];
     number.textAlignment = NSTextAlignmentRight;
     [number setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [number setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[name, number]];
+    header.axis = UILayoutConstraintAxisHorizontal;
     header.alignment = UIStackViewAlignmentCenter;
-    header.spacing = 6;
+    header.spacing = 8;
     [row addArrangedSubview:header];
 
     UISlider *slider = [UISlider new];
@@ -485,7 +515,7 @@ typedef void (^CalenorLyricValueChange)(float value);
     slider.accessibilityLabel = title;
     number.text = [NSString stringWithFormat:format, slider.value * factor];
     slider.accessibilityValue = number.text;
-    [slider.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
+    [slider.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
     __weak CalenorLyricSettingsView *weakSelf = self;
     [slider addAction:[UIAction actionWithHandler:^(UIAction *action) {
         UISlider *sender = (UISlider *)action.sender;
@@ -499,8 +529,11 @@ typedef void (^CalenorLyricValueChange)(float value);
         [[CalenorConfig shared] saveNow];
     }] forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
 
+    // 滑杆独立成行；两侧 ± 按钮走 intrinsicContentSize + contentEdgeInsets，并以 44pt 最小触控区兜底。
     UIStackView *controls = [[UIStackView alloc] initWithArrangedSubviews:@[slider]];
-    controls.spacing = 5;
+    controls.axis = UILayoutConstraintAxisHorizontal;
+    controls.alignment = UIStackViewAlignmentCenter;
+    controls.spacing = 8;
     __weak UISlider *weakSlider = slider;
     for (NSInteger direction = -1; direction <= 1; direction += 2) {
         UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -508,12 +541,18 @@ typedef void (^CalenorLyricValueChange)(float value);
         button.alpha = enabled ? 1 : .5;
         [button setTitle:(direction < 0 ? @"−" : @"+") forState:UIControlStateNormal];
         button.tintColor = [CalenorTheme shared].accentColor;
-        button.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        button.titleLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
+        button.titleLabel.adjustsFontForContentSizeCategory = YES;
         button.backgroundColor = [CalenorTheme shared].accentSoftColor;
         button.layer.cornerRadius = 8;
+        button.contentEdgeInsets = UIEdgeInsetsMake(10, 10, 10, 10);
+        [button setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [button setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [button setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+        [button setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+        [button.widthAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
+        [button.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
         button.accessibilityLabel = [NSString stringWithFormat:@"%@%@", direction < 0 ? @"减小" : @"增大", title];
-        [button.widthAnchor constraintEqualToConstant:32].active = YES;
-        [button.heightAnchor constraintEqualToConstant:30].active = YES;
         [button addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
             UISlider *target = weakSlider;
             target.value += step * direction;
@@ -530,20 +569,24 @@ typedef void (^CalenorLyricValueChange)(float value);
        appearance:(BOOL)appearance change:(CalenorLyricValueChange)change to:(UIStackView *)group {
     if (![self matches:[NSString stringWithFormat:@"%@ %@", title, keywords]]) return;
     UILabel *name = settingsLabel(title, 13, UIFontWeightRegular, CalenorTheme.labelColor);
+    name.numberOfLines = 0;
+    name.lineBreakMode = NSLineBreakByWordWrapping;
+    [name setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [name setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UISwitch *toggle = [UISwitch new];
     toggle.on = on;
     toggle.onTintColor = [CalenorTheme shared].accentColor;
     toggle.accessibilityLabel = title;
+    // 开关保持系统尺寸与固有比例，横纵轴都高 hugging / 高 compression resistance，避免被标题挤压变形。
+    [toggle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    [name setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    [name setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [toggle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[name, toggle]];
     row.alignment = UIStackViewAlignmentCenter;
     row.distribution = UIStackViewDistributionFill;
     row.spacing = 12;
     [row.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
-    // R110：UISwitch 使用系统 intrinsic size（51x31），不再硬压成 44x27 导致开关穿模/越界。
-    [toggle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [group addArrangedSubview:row];
     __weak CalenorLyricSettingsView *weakSelf = self;
     [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
@@ -610,6 +653,17 @@ typedef void (^CalenorLyricValueChange)(float value);
               change:^(float v) { [cfg setBool:v != 0 forKey:@"wl_fx_bounce"]; } to:motion];
     [self addToggle:@"刷新微粒" keywords:@"F 线 歌词 粒子 微粒 burst" on:[cfg boolForKey:@"wl_fx_burst" default:NO] world:YES appearance:NO
               change:^(float v) { [cfg setBool:v != 0 forKey:@"wl_fx_burst"]; } to:motion];
+    [self addToggle:@"流光拖尾" keywords:@"星屑 位移" on:[cfg boolForKey:@"wl_trail121" default:YES] world:YES appearance:NO
+        change:^(float v){ [cfg setBool:v!=0 forKey:@"wl_trail121"]; } to:motion];
+    NSArray *names121=@[@"色相",@"亮度",@"透明度",@"长度",@"星屑数量"];
+    NSArray *keys121=@[@"wl_trailHue",@"wl_trailPower",@"wl_trailAlpha",@"wl_trailLength",@"wl_trailStars"];
+    const float lo121[]={0,.25,.1,.15,0}, hi121[]={1,1.5,1,1,28}, def121[]={.56,1,.92,.72,24};
+    for(NSUInteger i=0;i<5;i++) {
+        NSString *key=keys121[i];
+        [self addSlider:names121[i] keywords:@"3D 拖尾 星屑" value:[cfg floatForKey:key default:def121[i]]
+            min:lo121[i] max:hi121[i] step:i==4?1:.01 format:i==4?@"%.0f":@"%.0f%%" factor:i==4?1:100 world:YES enabled:YES
+            change:^(float v){ [cfg setFloat:v forKey:key]; } to:motion];
+    }
     [self addGroup:motion title:@"3D · 动效"];
 }
 
@@ -657,11 +711,13 @@ typedef void (^CalenorLyricValueChange)(float value);
         UIStackView *mc = card();
         UIButton *row = [UIButton buttonWithType:UIButtonTypeSystem];
         row.translatesAutoresizingMaskIntoConstraints = NO;
-        [row.heightAnchor constraintEqualToConstant:44].active = YES;
+        [row.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
         [row setTitle:@"音乐面板设置" forState:UIControlStateNormal];
         [row setTitleColor:CalenorTheme.labelColor forState:UIControlStateNormal];
         row.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        row.titleEdgeInsets = UIEdgeInsetsMake(0, 14, 0, 0);
+        row.contentEdgeInsets = UIEdgeInsetsMake(8, 14, 8, 14);
+        row.titleLabel.numberOfLines = 0;
+        row.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
         row.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
         [row addTarget:self action:@selector(openMusicPanelRow) forControlEvents:UIControlEventTouchUpInside];
         [mc addArrangedSubview:row];
@@ -683,10 +739,13 @@ typedef void (^CalenorLyricValueChange)(float value);
         reset.tintColor = [CalenorTheme shared].accentColor;
         reset.backgroundColor = UIColor.clearColor;
         reset.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        reset.titleLabel.numberOfLines = 0;
+        reset.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
         reset.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+        reset.contentEdgeInsets = UIEdgeInsetsMake(8, 8, 8, 8);
         reset.accessibilityIdentifier = @"calenor.lyrics.reset";
         reset.accessibilityHint = @"恢复排版和外观，保留当前显示模式";
-        [reset.heightAnchor constraintEqualToConstant:42].active = YES;
+        [reset.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
         [reset addTarget:self action:@selector(resetDisplay) forControlEvents:UIControlEventTouchUpInside];
         [resetCard addArrangedSubview:reset];
         [_sections addArrangedSubview:resetCard];

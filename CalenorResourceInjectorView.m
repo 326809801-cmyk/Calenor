@@ -5,6 +5,14 @@
 #import "CalenorResourceInjector.h"
 #import "CalenorTheme.h"
 #import "CalenorUISfx.h"
+#import <ImageIO/ImageIO.h>
+@interface CalenorResourceInjector (RISnapshot121)
+- (void)riSync121:(NSArray<NSDictionary<NSString *,id> *> *)packs;
+@end
+static dispatch_queue_t RIWork121(void) {
+    static dispatch_queue_t q; static dispatch_once_t once;
+    dispatch_once(&once,^{q=dispatch_queue_create("calenor.pack.work",DISPATCH_QUEUE_SERIAL);});return q;
+}
 
 // CalenorToastView 实现在 Calenor.m（同一 dylib），补声明即可链接。
 @interface CalenorToastView : UIView
@@ -70,6 +78,7 @@ static BOOL RIDirExists(NSString *path) {
     NSArray<NSString *> *_pNames;
     NSArray<NSString *> *_pPaths;
     NSArray<NSString *> *_candidates;
+    NSDictionary<NSString *, UIImage *> *_icons121;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -133,7 +142,9 @@ static BOOL RIDirExists(NSString *path) {
     [_tabs setBackgroundImage:[UIImage new] forState:UIControlStateNormal barMetrics:UIBarMetricsDefault];
     [_tabs setBackgroundImage:[UIImage new] forState:UIControlStateSelected barMetrics:UIBarMetricsDefault];
     [_tabs setBackgroundImage:[UIImage new] forState:UIControlStateHighlighted barMetrics:UIBarMetricsDefault];
-    _tabs.selectedSegmentTintColor = [[CalenorTheme shared].accentColor colorWithAlphaComponent:0.78];
+    BOOL glassSel = [[CalenorTheme shared] prefersGlassSelectionHighlight];
+    _tabs.selectedSegmentTintColor = glassSel ? [UIColor colorWithWhite:1.0 alpha:0.22]
+                                              : [[CalenorTheme shared].accentColor colorWithAlphaComponent:0.78];
     _tabs.tintColor = CalenorTheme.secondaryLabelColor;
     _tabs.layer.cornerRadius = 10.0;
     if ([_tabs.layer respondsToSelector:@selector(setCornerCurve:)]) _tabs.layer.cornerCurve = kCACornerCurveContinuous;
@@ -143,7 +154,7 @@ static BOOL RIDirExists(NSString *path) {
     [_tabs setTitleTextAttributes:@{NSForegroundColorAttributeName: CalenorTheme.secondaryLabelColor,
                                     NSFontAttributeName: tabFont}
                          forState:UIControlStateNormal];
-    [_tabs setTitleTextAttributes:@{NSForegroundColorAttributeName: UIColor.whiteColor,
+    [_tabs setTitleTextAttributes:@{NSForegroundColorAttributeName: glassSel ? CalenorTheme.labelColor : UIColor.whiteColor,
                                     NSFontAttributeName: tabFont}
                          forState:UIControlStateSelected];
     [_tabs addAction:[UIAction actionWithHandler:^(UIAction *a) {
@@ -169,16 +180,36 @@ static BOOL RIDirExists(NSString *path) {
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
     if (w <= 1 || h <= 1) return;
+    // A1：安全区内排版；标题行 48、返回/刷新 44×44、分段 44，横向页边距 14，禁止按钮伸出安全区。
+    UIEdgeInsets safe = self.safeAreaInsets;
+    CGFloat safeL = MAX(0.0, safe.left);
+    CGFloat safeR = MAX(0.0, safe.right);
+    CGFloat safeB = MAX(0.0, safe.bottom);
+    CGFloat contentW = MAX(1.0, w - safeL - safeR);
+    CGFloat pageInset = 14.0;
+    CGFloat touchSize = 44.0;
+    CGFloat titleRowH = 48.0;
     BOOL standalone = (self.onClose == nil);
     _backButton.hidden = standalone;
-    _backButton.frame = CGRectMake(16, 4, 104, 40);
+    _backButton.frame = CGRectMake(safeL + pageInset, 2.0, 104.0, touchSize);
     _titleLabel.textAlignment = standalone ? NSTextAlignmentLeft : NSTextAlignmentCenter;
-    _titleLabel.frame = standalone ? CGRectMake(18, 4, 220, 40) : CGRectMake(MAX(124, w / 2.0 - 70), 4, 140, 40);
     _titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-    _refreshButton.frame = CGRectMake(w - 50, 6, 38, 36);
-    _spinner.center = CGPointMake(w - 34, 24);
-    _tabs.frame = CGRectMake(14, 46, w - 28, 32);
-    _scroll.frame = CGRectMake(0, 84, w, MAX(1, h - 84));
+    _titleLabel.adjustsFontSizeToFitWidth = YES;
+    _titleLabel.minimumScaleFactor = 0.76;
+    CGFloat rightReserve = pageInset + touchSize + 6.0;
+    if (standalone) {
+        CGFloat titleW = MAX(1.0, contentW - pageInset - 4.0 - rightReserve);
+        _titleLabel.frame = CGRectMake(safeL + pageInset + 4.0, 2.0, titleW, touchSize);
+    } else {
+        CGFloat leftReserve = pageInset + 104.0 + 6.0;
+        CGFloat titleW = MAX(1.0, contentW - leftReserve - rightReserve);
+        _titleLabel.frame = CGRectMake(safeL + leftReserve, 2.0, titleW, touchSize);
+    }
+    _refreshButton.frame = CGRectMake(w - safeR - pageInset - touchSize, 2.0, touchSize, touchSize);
+    _spinner.center = CGPointMake(CGRectGetMidX(_refreshButton.frame), CGRectGetMidY(_refreshButton.frame));
+    _tabs.frame = CGRectMake(safeL + pageInset, titleRowH, MAX(1.0, contentW - pageInset * 2.0), touchSize);
+    CGFloat scrollY = titleRowH + touchSize + 8.0;
+    _scroll.frame = CGRectMake(safeL, scrollY, contentW, MAX(1.0, h - scrollY - safeB));
     if (fabs(_scroll.bounds.size.width - _builtWidth) > 0.5 && _scroll.bounds.size.width > 1) {
         _builtWidth = _scroll.bounds.size.width;
         if (!_rebuilding) {
@@ -196,27 +227,41 @@ static BOOL RIDirExists(NSString *path) {
 
 - (void)setBusy:(BOOL)busy {
     _busy = busy;
+    _scroll.userInteractionEnabled=!busy; _refreshButton.hidden=busy;
     _tabs.enabled = !busy;
     _refreshButton.enabled = !busy;
     if (busy) [_spinner startAnimating]; else [_spinner stopAnimating];
 }
 
 - (void)reloadData {
-    CalenorResourceInjector *e = [CalenorResourceInjector shared];
-    [e syncResourceQueueWithScannedPacks]; // R117：MCPacks 里所有资源包自动进入优先级列表
-    _packs = [e scanResourcePacks];
-    _plugins = [e scanPluginNames];
-    _skins = [e scanSkins];
-    _rNames = [e resourceQueueNames];
-    _rPaths = [e resourceQueuePaths];
-    _pNames = [e pluginQueueNames];
-    _pPaths = [e pluginQueuePaths];
-    _candidates = [e resourcePackCandidates];
+    if(_busy)return;
+    [self setBusy:YES];
+    __weak typeof(self) weak=self;
+    dispatch_async(RIWork121(), ^{ @autoreleasepool {
+        CalenorResourceInjector *e=CalenorResourceInjector.shared;
+        NSArray *packs=[e scanResourcePacks]; [e riSync121:packs];
+        NSArray *plugins=[e scanPluginNames], *skins=[e scanSkins], *candidates=[e resourcePackCandidates];
+        NSMutableDictionary *icons=[NSMutableDictionary dictionary];
+        for(NSDictionary *p in packs) @autoreleasepool {
+            NSString *path=p[@"iconPath"]; if(!path.length)continue;
+            CGImageSourceRef src=CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],NULL);
+            if(!src)continue;
+            NSDictionary *opts=@{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,(id)kCGImageSourceShouldCacheImmediately:@YES,(id)kCGImageSourceThumbnailMaxPixelSize:@132,(id)kCGImageSourceCreateThumbnailWithTransform:@YES};
+            CGImageRef image=CGImageSourceCreateThumbnailAtIndex(src,0,(__bridge CFDictionaryRef)opts);
+            if(image){icons[p[@"path"]]=[UIImage imageWithCGImage:image]; CGImageRelease(image);} CFRelease(src);
+        }
+        dispatch_async(dispatch_get_main_queue(),^{
+            __strong typeof(weak) owner=weak; if(!owner)return;
+            owner->_packs=packs; owner->_icons121=icons; owner->_plugins=plugins; owner->_skins=skins;
+            owner->_rNames=e.resourceQueueNames; owner->_rPaths=e.resourceQueuePaths;
+            owner->_pNames=e.pluginQueueNames; owner->_pPaths=e.pluginQueuePaths; owner->_candidates=candidates;
+            [owner setBusy:NO]; [owner rebuildContent];
+        });
+    }});
 }
 
 - (void)reloadAll {
     [self reloadData];
-    [self rebuildContent];
 }
 
 #pragma mark - 基础控件工厂
@@ -234,24 +279,39 @@ static BOOL RIDirExists(NSString *path) {
 - (UIButton *)riButton:(NSString *)title style:(RIBtnStyle)style frame:(CGRect)frame handler:(void (^)(void))handler {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.frame = frame;
+    b.exclusiveTouch = YES;
     b.layer.cornerRadius = MIN(10.0, frame.size.height / 2.0);
     if ([b.layer respondsToSelector:@selector(setCornerCurve:)]) b.layer.cornerCurve = kCACornerCurveContinuous;
     b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
     b.titleLabel.minimumScaleFactor = 0.78;
-    if (style == RIBtnStylePrimary) {
-        b.backgroundColor = [[CalenorTheme shared] accentSoftColor];
-        [b setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
-    } else if (style == RIBtnStyleDanger) {
-        b.backgroundColor = [[CalenorTheme dangerColor] colorWithAlphaComponent:0.12];
-        [b setTitleColor:[CalenorTheme dangerColor] forState:UIControlStateNormal];
+    // 资源页操作按钮：玻璃开启时统一走液态玻璃材质（不再做蓝色填充/透明描边两套风格）；
+    // 玻璃关闭/液态玻璃关闭时按旧样式回退，避免“玻璃关但仍白实底/失去危险语义”的四象限分裂。
+    BOOL glassOn = [[CalenorTheme shared] glassEnabled];
+    BOOL glassMode = [[CalenorTheme shared] prefersGlassSelectionHighlight];
+    b.backgroundColor = UIColor.clearColor;
+    b.layer.borderWidth = 0.0;
+    b.layer.borderColor = nil;
+    if (!glassOn) {
+        if (style == RIBtnStylePrimary) {
+            b.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+            [b setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+        } else if (style == RIBtnStyleDanger) {
+            b.backgroundColor = [[CalenorTheme dangerColor] colorWithAlphaComponent:0.12];
+            [b setTitleColor:[CalenorTheme dangerColor] forState:UIControlStateNormal];
+        } else {
+            b.layer.borderWidth = 1.0;
+            b.layer.borderColor = CalenorTheme.hairlineColor.CGColor;
+            [b setTitleColor:CalenorTheme.secondaryLabelColor forState:UIControlStateNormal];
+        }
     } else {
-        b.backgroundColor = UIColor.clearColor;
-        b.layer.borderWidth = 1.0;
-        b.layer.borderColor = CalenorTheme.hairlineColor.CGColor;
-        [b setTitleColor:CalenorTheme.secondaryLabelColor forState:UIControlStateNormal];
+        [b setTitleColor:(glassMode ? CalenorTheme.labelColor : [[CalenorTheme shared] accentColor]) forState:UIControlStateNormal];
     }
     [b setTitle:title forState:UIControlStateNormal];
+    if (glassOn) {
+        // 在按钮挂到父视图前先挂好玻璃层；applyGlassToPanel 会在 index 0 插入玻璃，文字保持在上层。
+        [[CalenorTheme shared] applyGlassToPanel:b material:CalenorThemeMaterialSettingsBlock];
+    }
     __weak typeof(self) wself = self;
     [b addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
         __strong typeof(wself) s = wself;
@@ -341,31 +401,36 @@ static BOOL RIDirExists(NSString *path) {
     _scroll.contentOffset = CGPointMake(0, 0);
 }
 
-- (CGFloat)riCardWidthForContentWidth:(CGFloat)w { return w - 28.0; }
+- (CGFloat)riCardWidthForContentWidth:(CGFloat)w { return MAX(1.0, w - 28.0); }
 
 #pragma mark 资源包 / 注入队列
 
 - (void)buildResourceTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr {
-    CGFloat cw = [self riCardWidthForContentWidth:w];
-    CalenorResourceInjector *e = [CalenorResourceInjector shared];
-    NSString *target = [e detectedResourcePackDir];
+    CGFloat cw = MAX(1.0, [self riCardWidthForContentWidth:w]);
+    CGFloat cardPad = 12.0;
+    NSString *target = _candidates.firstObject;
 
-    // 目标材质包
-    UIView *status = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:56];
+    // 目标材质包：状态卡高度 60，切换按钮 56×44。
+    UIView *status = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:60];
     UILabel *t = [self riLabel:@"目标材质包" size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
-    t.frame = CGRectMake(14, 8, cw - 28, 20);
+    t.frame = CGRectMake(cardPad, 7, MAX(1.0, cw - cardPad * 2.0), 20);
     [status addSubview:t];
-    UILabel *pathL = [self riLabel:target.length ? target.lastPathComponent : @"未找到游戏材质包目录" size:13 weight:UIFontWeightMedium
+    BOOL hasSwitch = (_candidates.count > 1);
+    CGFloat switchW = 56.0;
+    CGFloat pathRight = cardPad + (hasSwitch ? switchW + 8.0 : 0.0);
+    UILabel *pathL = [self riLabel:target.length ? target.lastPathComponent : @"未找到游戏材质包目录"
+                              size:13 weight:UIFontWeightMedium
                              color:target.length ? CalenorTheme.secondaryLabelColor : [CalenorTheme dangerColor]];
     pathL.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    CGFloat pathW = cw - 28.0 - (_candidates.count > 1 ? 66.0 : 0.0);
-    pathL.frame = CGRectMake(14, 29, pathW, 20);
+    pathL.frame = CGRectMake(cardPad, 30, MAX(1.0, cw - cardPad - pathRight), 20);
     [status addSubview:pathL];
-    if (_candidates.count > 1) {
+    if (hasSwitch) {
         __weak typeof(self) wself = self;
-        UIButton *switchBtn = [self riButton:@"切换" style:RIBtnStyleSecondary frame:CGRectMake(cw - 14 - 60, 13, 60, 30) handler:^{
+        UIButton *switchBtn = [self riButton:@"切换" style:RIBtnStyleSecondary
+                                       frame:CGRectMake(cw - cardPad - switchW, 8, switchW, 44)
+                                     handler:^{
             __strong typeof(wself) s = wself;
-            if (!s) return;
+            if (!s || s->_busy) return;
             NSString *next = [[CalenorResourceInjector shared] cyclePreferredResourcePackDir];
             if (!next.length) return;
             [s reloadAll];
@@ -373,46 +438,60 @@ static BOOL RIDirExists(NSString *path) {
         }];
         [status addSubview:switchBtn];
     }
-    *yPtr += 56.0 + 12.0;
+    *yPtr += 60.0 + 12.0;
 
-    // 优先级标题（越靠上优先级越高）
+    // 优先级标题（越靠上优先级越高；极窄时隐藏右侧提示，避免与标题重叠）。
     {
         UILabel *h = [self riLabel:@"注入优先级" size:14 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
-        h.frame = CGRectMake(16, *yPtr, 120, 20);
+        CGFloat hW = MIN(120.0, MAX(1.0, cw * 0.45));
+        h.frame = CGRectMake(14, *yPtr, hW, 20);
         [_contentView addSubview:h];
         UILabel *hint = [self riLabel:@"越靠上优先级越高" size:12 weight:UIFontWeightRegular color:CalenorTheme.tertiaryLabelColor];
         hint.textAlignment = NSTextAlignmentRight;
-        hint.frame = CGRectMake(14.0 + cw - 176.0, *yPtr, 176, 20);
+        CGFloat hintW = cw - 14.0 - (14.0 + hW) - 6.0;
+        hint.hidden = (hintW < 72.0);
+        hint.frame = CGRectMake(cw - 14.0 - MAX(0.0, hintW), *yPtr, MAX(0.0, hintW), 20);
         [_contentView addSubview:hint];
         *yPtr += 28.0;
     }
 
-    // 资源包优先级列表（自动包含 MCPacks 全部包；显示封面 + 名称 + 上下调整）
+    // 资源包优先级列表：常规行 64（封面 40、左距 12、文案起点 62、右侧预留 100）；
+    // 极窄时改为“内容行 + 操作行”两行展示，避免文本用 MAX(60,…) 硬撑到按钮下方。
     NSInteger rows = (NSInteger)_rPaths.count;
-    CGFloat rowH = 68.0;
-    CGFloat listH = rows > 0 ? (10.0 + rows * rowH) : 70.0;
+    CGFloat textStart = 62.0;
+    CGFloat trailingReserve = 100.0; // 44 + 4 + 44 + 8
+    CGFloat textW = cw - textStart - trailingReserve;
+    BOOL narrow = (textW < 68.0);
+    CGFloat rowH = narrow ? 112.0 : 64.0;
+    CGFloat listH = rows > 0 ? (CGFloat)rows * rowH : 64.0;
     UIView *list = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:listH];
     if (rows == 0) {
-        UILabel *empty = [self riLabel:@"Documents/MCPacks 里还没有资源包" size:13 weight:UIFontWeightMedium color:CalenorTheme.secondaryLabelColor];
+        UILabel *empty = [self riLabel:@"把资源包放入 MCPacks 后刷新" size:13 weight:UIFontWeightMedium color:CalenorTheme.secondaryLabelColor];
         empty.textAlignment = NSTextAlignmentCenter;
-        empty.frame = CGRectMake(10, 0, cw - 20, listH);
+        empty.numberOfLines = narrow ? 2 : 1;
+        empty.lineBreakMode = narrow ? NSLineBreakByWordWrapping : NSLineBreakByTruncatingTail;
+        empty.frame = CGRectMake(cardPad, 0, MAX(1.0, cw - cardPad * 2.0), listH);
         [list addSubview:empty];
     } else {
+        CGFloat coverSide = 40.0;
+        CGFloat btnSide = 44.0;
+        CGFloat btnGap = 4.0;
+        CGFloat tail = 8.0;
+        CGFloat downX = cw - tail - btnSide;
+        CGFloat upX = downX - btnGap - btnSide;
+        CGFloat btnY = narrow ? 66.0 : ((rowH - btnSide) / 2.0);
         for (NSInteger j = 0; j < rows; j++) {
-            // 队列数组 0=最低 → 末位=最高；UI 顶部=最高
+            // 队列数组 0=最低 → 末位=最高；UI 顶部=最高，↑ = qi+1。
             NSInteger qi = rows - 1 - j;
             NSString *path = qi < (NSInteger)_rPaths.count ? _rPaths[(NSUInteger)qi] : @"";
             NSString *name = qi < (NSInteger)_rNames.count ? _rNames[(NSUInteger)qi] : path.lastPathComponent;
-            NSDictionary *packInfo = nil;
-            for (NSDictionary *p in _packs) if ([p[@"path"] isEqual:path]) { packInfo = p; break; }
-            NSString *iconPath = [packInfo[@"iconPath"] isKindOfClass:[NSString class]] ? packInfo[@"iconPath"] : [e coverIconPathForPackPath:path];
-            UIImage *icon = iconPath.length ? [UIImage imageWithContentsOfFile:iconPath] : nil;
+            UIImage *icon = _icons121[path];
 
-            CGFloat y = 5.0 + j * rowH;
-            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(14, y + 11, 44, 44)];
+            CGFloat y = (CGFloat)j * rowH;
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(cardPad, y + (narrow ? 12.0 : (rowH - coverSide) / 2.0), coverSide, coverSide)];
             iv.contentMode = icon ? UIViewContentModeScaleAspectFill : UIViewContentModeCenter;
             iv.clipsToBounds = YES;
-            iv.layer.cornerRadius = 11.0;
+            iv.layer.cornerRadius = 10.0;
             if ([iv.layer respondsToSelector:@selector(setCornerCurve:)]) iv.layer.cornerCurve = kCACornerCurveContinuous;
             if (icon) {
                 iv.image = icon;
@@ -423,108 +502,161 @@ static BOOL RIDirExists(NSString *path) {
             }
             [list addSubview:iv];
 
-            CGFloat btnArea = 84.0;
+            CGFloat labelW = narrow ? MAX(1.0, cw - textStart - cardPad)
+                                    : MAX(1.0, cw - textStart - trailingReserve);
             UILabel *nameL = [self riLabel:name size:14.5 weight:UIFontWeightSemibold color:CalenorTheme.labelColor];
             nameL.lineBreakMode = NSLineBreakByTruncatingMiddle;
-            nameL.frame = CGRectMake(70.0, y + 10.0, MAX(60.0, cw - 70.0 - btnArea - 8.0), 24.0);
+            nameL.frame = CGRectMake(textStart, y + 10.0, labelW, 24.0);
             [list addSubview:nameL];
 
             NSString *priText = [NSString stringWithFormat:@"优先级 %ld", (long)(j + 1)];
             if (j == 0) priText = [priText stringByAppendingString:@" · 最高"];
             else if (j == rows - 1) priText = [priText stringByAppendingString:@" · 最低"];
             UILabel *priL = [self riLabel:priText size:12.5 weight:UIFontWeightMedium color:CalenorTheme.secondaryLabelColor];
-            priL.frame = CGRectMake(70.0, y + 36.0, MAX(60.0, cw - 70.0 - btnArea - 8.0), 18.0);
+            priL.lineBreakMode = NSLineBreakByTruncatingTail;
+            priL.frame = CGRectMake(textStart, y + 36.0, labelW, 18.0);
             [list addSubview:priL];
 
             __weak typeof(self) wself = self;
             UIButton *up = [UIButton buttonWithType:UIButtonTypeSystem];
-            up.frame = CGRectMake(cw - 78.0, y + 17.0, 32.0, 34.0);
+            up.frame = CGRectMake(upX, y + btnY, btnSide, btnSide);
             [up setImage:[UIImage systemImageNamed:@"chevron.up"] forState:UIControlStateNormal];
             up.tintColor = j == 0 ? CalenorTheme.tertiaryLabelColor : [[CalenorTheme shared] accentColor];
             up.backgroundColor = j == 0 ? UIColor.clearColor : [[CalenorTheme shared] accentSoftColor];
-            up.layer.cornerRadius = 9.0;
+            up.layer.cornerRadius = 10.0;
+            if ([up.layer respondsToSelector:@selector(setCornerCurve:)]) up.layer.cornerCurve = kCACornerCurveContinuous;
             up.enabled = (j != 0);
+            up.exclusiveTouch = YES;
             up.accessibilityLabel = @"提高优先级";
             [up addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
                 __strong typeof(wself) s = wself;
-                if (!s) return;
+                if (!s || s->_busy) return;
+                if (qi + 1 >= (NSInteger)s->_rPaths.count) return;
                 [CalenorUISfx play:CalenorSfxClick];
+                CGPoint saved = s->_scroll.contentOffset;
                 [[CalenorResourceInjector shared] moveResourceQueueItemFromIndex:qi toIndex:qi + 1];
-                [s reloadAll];
+                s->_rNames = CalenorResourceInjector.shared.resourceQueueNames;
+                s->_rPaths = CalenorResourceInjector.shared.resourceQueuePaths;
+                [s rebuildContent];
+                CGFloat maxY = MAX(0.0, s->_scroll.contentSize.height - s->_scroll.bounds.size.height);
+                saved.y = MIN(MAX(0.0, saved.y), maxY);
+                s->_scroll.contentOffset = saved;
             }] forControlEvents:UIControlEventTouchUpInside];
             [list addSubview:up];
 
             UIButton *down = [UIButton buttonWithType:UIButtonTypeSystem];
-            down.frame = CGRectMake(cw - 42.0, y + 17.0, 32.0, 34.0);
+            down.frame = CGRectMake(downX, y + btnY, btnSide, btnSide);
             [down setImage:[UIImage systemImageNamed:@"chevron.down"] forState:UIControlStateNormal];
             down.tintColor = (j == rows - 1) ? CalenorTheme.tertiaryLabelColor : [[CalenorTheme shared] accentColor];
             down.backgroundColor = (j == rows - 1) ? UIColor.clearColor : [[CalenorTheme shared] accentSoftColor];
-            down.layer.cornerRadius = 9.0;
+            down.layer.cornerRadius = 10.0;
+            if ([down.layer respondsToSelector:@selector(setCornerCurve:)]) down.layer.cornerCurve = kCACornerCurveContinuous;
             down.enabled = (j != rows - 1);
+            down.exclusiveTouch = YES;
             down.accessibilityLabel = @"降低优先级";
             [down addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
                 __strong typeof(wself) s = wself;
-                if (!s) return;
+                if (!s || s->_busy) return;
+                if (qi <= 0 || qi >= (NSInteger)s->_rPaths.count) return;
                 [CalenorUISfx play:CalenorSfxClick];
+                CGPoint saved = s->_scroll.contentOffset;
                 [[CalenorResourceInjector shared] moveResourceQueueItemFromIndex:qi toIndex:qi - 1];
-                [s reloadAll];
+                s->_rNames = CalenorResourceInjector.shared.resourceQueueNames;
+                s->_rPaths = CalenorResourceInjector.shared.resourceQueuePaths;
+                [s rebuildContent];
+                CGFloat maxY = MAX(0.0, s->_scroll.contentSize.height - s->_scroll.bounds.size.height);
+                saved.y = MIN(MAX(0.0, saved.y), maxY);
+                s->_scroll.contentOffset = saved;
             }] forControlEvents:UIControlEventTouchUpInside];
             [list addSubview:down];
 
-            if (j < rows - 1) [self riAddSeparatorTo:list x:70.0 y:5.0 + (j + 1) * rowH - 0.5 width:cw - 84.0];
+            if (j < rows - 1) {
+                [self riAddSeparatorTo:list x:textStart y:y + rowH - 0.5 width:MAX(1.0, cw - textStart - cardPad)];
+            }
         }
     }
     *yPtr += listH + 12.0;
 
-    // 一键注入（全部资源包自动整合）+ 撤销 / 全部还原 / 原版恢复 / 清理缓存
-    UIView *actions = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:150];
+    // 主操作 48；后三项：有效宽 ≥250 双列各 44，否则单列各 44；卡片高度随行数计算。
+    CGFloat innerW = MAX(1.0, cw - cardPad * 2.0);
+    BOOL singleCol = (innerW < 250.0);
+    CGFloat primaryH = 48.0;
+    CGFloat gridBtnH = 44.0;
+    CGFloat gridGap = 10.0;
+    NSInteger gridRows = singleCol ? 3 : 2;
+    CGFloat gridH = gridRows * gridBtnH + (gridRows - 1) * gridGap;
+    CGFloat actionsH = cardPad + primaryH + gridGap + gridH + cardPad;
+    UIView *actions = [self riCardIn:_contentView x:14 y:*yPtr width:cw height:actionsH];
     __weak typeof(self) wself = self;
-    UIButton *inject = [self riButton:@"开始注入" style:RIBtnStylePrimary frame:CGRectMake(14, 10, cw - 28, 42) handler:^{
+    UIButton *inject = [self riButton:@"开始注入" style:RIBtnStylePrimary
+                                frame:CGRectMake(cardPad, cardPad, innerW, primaryH)
+                              handler:^{
         __strong typeof(wself) s = wself;
-        if (!s) return;
-        [s runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] injectResourceQueue]; }];
+        if (!s || s->_busy) return;
+        if (s->_rPaths.count == 0) {
+            [CalenorToastView showToast:@"请先把资源包放入 MCPacks 后刷新" isError:YES];
+            return;
+        }
+        [s runResultAction:^NSDictionary<NSString *, id> *{
+            return [[CalenorResourceInjector shared] injectResourceQueue];
+        }];
     }];
     inject.titleLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+    inject.exclusiveTouch = YES;
     [actions addSubview:inject];
-    CGFloat gap = 8.0;
-    CGFloat bw = (cw - 28.0 - gap) / 2.0;
-    UIButton *undo = [self riButton:@"撤销上次" style:RIBtnStyleSecondary frame:CGRectMake(14, 60, bw, 34) handler:^{
+
+    CGFloat gridTop = cardPad + primaryH + gridGap;
+    CGFloat bw = singleCol ? innerW : (innerW - gridGap) / 2.0;
+    CGFloat x0 = cardPad;
+    CGFloat x1 = singleCol ? cardPad : cardPad + bw + gridGap;
+    CGFloat y0 = gridTop;
+    CGFloat y1 = gridTop + gridBtnH + gridGap;
+    CGFloat y2 = singleCol ? y1 + gridBtnH + gridGap : y1;
+
+    UIButton *undo = [self riButton:@"撤销上次" style:RIBtnStyleSecondary
+                              frame:CGRectMake(x0, y0, bw, gridBtnH) handler:^{
         __strong typeof(wself) s = wself;
-        if (!s) return;
-        [s runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] undoLastResourceInjection]; }];
-    }];
-    UIButton *restoreAll = [self riButton:@"全部还原" style:RIBtnStyleSecondary frame:CGRectMake(14 + bw + gap, 60, bw, 34) handler:^{
-        __strong typeof(wself) s = wself;
-        if (!s) return;
-        [s confirmTitle:@"全部还原" message:@"会把所有注入和清理缓存的备份恢复回原始状态（含以前旧备份），确定？" actionTitle:@"全部还原" handler:^{
-            __strong typeof(wself) s2 = wself;
-            if (!s2) return;
-            [s2 runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] restoreAllInjections]; }];
+        if (!s || s->_busy) return;
+        [s runResultAction:^NSDictionary<NSString *, id> *{
+            return [[CalenorResourceInjector shared] undoLastResourceInjection];
         }];
     }];
-    UIButton *vanillaRestore = [self riButton:@"恢复原版资源" style:RIBtnStyleDanger frame:CGRectMake(14, 102, bw, 34) handler:^{
+    UIButton *restoreAll = [self riButton:@"全部还原" style:RIBtnStyleSecondary
+                                    frame:CGRectMake(singleCol ? x0 : x1, singleCol ? y1 : y0, bw, gridBtnH)
+                                  handler:^{
         __strong typeof(wself) s = wself;
-        if (!s) return;
-        [s confirmTitle:@"恢复原版资源" message:@"会用游戏内置原版 UI/贴图覆盖当前基础材质包（清掉注入修改），不删游戏数据/键位，确定？" actionTitle:@"恢复原版" handler:^{
+        if (!s || s->_busy) return;
+        [s confirmTitle:@"全部还原"
+                 message:@"会恢复当前目标及历史目标的所有注入与清理缓存备份（含以前旧备份），确定？"
+             actionTitle:@"全部还原" handler:^{
             __strong typeof(wself) s2 = wself;
-            if (!s2) return;
-            [s2 runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] restoreOriginalVanillaResources]; }];
+            if (!s2 || s2->_busy) return;
+            [s2 runResultAction:^NSDictionary<NSString *, id> *{
+                return [[CalenorResourceInjector shared] restoreAllInjections];
+            }];
         }];
     }];
-    UIButton *clean = [self riButton:@"清理游戏缓存" style:RIBtnStyleSecondary frame:CGRectMake(14 + bw + gap, 102, bw, 34) handler:^{
+    UIButton *clean = [self riButton:@"清理游戏缓存" style:RIBtnStyleSecondary
+                               frame:CGRectMake(x0, singleCol ? y2 : y1, bw, gridBtnH) handler:^{
         __strong typeof(wself) s = wself;
-        if (!s) return;
-        [s confirmTitle:@"清理游戏缓存" message:@"会把匹配到的缓存文件移到备份目录（可用“全部还原”恢复），确定继续？" actionTitle:@"清理" handler:^{
+        if (!s || s->_busy) return;
+        [s confirmTitle:@"清理游戏缓存"
+                 message:@"会把匹配到的缓存文件移到备份目录（可用“全部还原”恢复），确定继续？"
+             actionTitle:@"清理" handler:^{
             __strong typeof(wself) s2 = wself;
-            if (!s2) return;
-            [s2 runResultAction:^NSDictionary<NSString *, id> *{ return [[CalenorResourceInjector shared] cleanGameCache]; }];
+            if (!s2 || s2->_busy) return;
+            [s2 runResultAction:^NSDictionary<NSString *, id> *{
+                return [[CalenorResourceInjector shared] cleanGameCache];
+            }];
         }];
     }];
+    undo.exclusiveTouch = YES;
+    restoreAll.exclusiveTouch = YES;
+    clean.exclusiveTouch = YES;
     [actions addSubview:undo];
     [actions addSubview:restoreAll];
-    [actions addSubview:vanillaRestore];
     [actions addSubview:clean];
-    *yPtr += 150.0 + 12.0;
+    *yPtr += actionsH + 12.0;
 }
 
 - (void)buildResourceQueueTabWithWidth:(CGFloat)w y:(CGFloat *)yPtr {
@@ -792,7 +924,7 @@ static BOOL RIDirExists(NSString *path) {
 - (void)runResultAction:(NSDictionary<NSString *, id> *(^)(void))work {
     if (_busy || !work) return;
     [self setBusy:YES];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    dispatch_async(RIWork121(), ^{
         NSDictionary<NSString *, id> *res = work();
         NSString *msg = [res[@"message"] isKindOfClass:[NSString class]] ? res[@"message"] : @"";
         BOOL ok = [res[@"ok"] boolValue];

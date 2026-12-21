@@ -963,8 +963,10 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
             break;
         }
         case DgPageCHARTS: {
+            CFTimeInterval chartBegin121=CACurrentMediaTime();
             NSArray<DgPlaylist *> *c = [DgLibrary shared].charts ?: @[];
             [self.grid draw:body title:DgI18nText(@"Charts") sub:DgI18nFormat(@"%d charts", (int)c.count) items:c loading:[DgLibrary shared].chartsLoading];
+            CalenorPerfAreaRecord(CalenorPerfAreaChartsBuild,"grid.build",(CACurrentMediaTime()-chartBegin121)*1000);
             break;
         }
         case DgPagePARTY: {
@@ -1274,6 +1276,7 @@ static CGPoint DgViewToLogical(CGPoint p, DgScreen *sc) {
     NSTimeInterval t0 = CACurrentMediaTime(); // -43 R20：µs 级单 pass 绘制耗时取证
     [host drawPass:self.pass context:UIGraphicsGetCurrentContext()];
     double us = (CACurrentMediaTime() - t0) * 1000000.0;
+    CalenorPerfAreaRecord(CalenorPerfAreaUIKitDraw,"drawRect.inclusive",us*.001);
     [host recordDrawPass:self.pass us:us];
 }
 @end
@@ -1353,6 +1356,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
 
 @interface CalenorDangoMusicView ()
 @property (nonatomic) uint64_t lastSigC, lastSigB, lastHoverSig;
+@property (nonatomic) NSUInteger lastTextNeedC, lastTextNeedB;
 @property (nonatomic) CGRect lastDirtyRect;
 @property (nonatomic) NSInteger lastHoverRow;
 @property (nonatomic) uint64_t lastSlotHashA, lastSlotHashB;
@@ -1710,7 +1714,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     DgSpringActiveCountReset();
     self.lastFrameTickMs = (CACurrentMediaTime() - frameNow) * 1000.0;
     if (self.scrollSessionActive) self.scrollMainThreadMaxMs = MAX(self.scrollMainThreadMaxMs, self.lastFrameTickMs);
-    CalenorPerfFrameMs(self.lastFrameTickMs); // DeepDiag：帧时长入直方图
+    if (interval>0 && isfinite(interval)) CalenorPerfFrameMs(interval*1000.0);
+    if (self.link.paused) self.lastFrameTime=0;
     if (self.scrollSessionActive) CalenorPerfScrollFrameMs(self.lastFrameTickMs); // DeepDiag：滚动期最大单帧
     if ([self.screen.bar isVolumeDragging]) { // R107：音量拖动会话逐帧取证
         CalenorPerfVolumeDragFrame(self.lastFrameTickMs, (float)DgPlayer.shared.volume,
@@ -1800,7 +1805,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(ws) s2 = ws;
             if (!s2 || !s2.textPoolGrowing) return;
-            s2.lastSigC = 0;
+            if (bar) s2.lastSigB = 0; else s2.lastSigC = 0;
             if (s2.link.paused && !s2.hidden && !s2.panelSuspended) s2.link.paused = NO;
         });
     }
@@ -1810,10 +1815,16 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     // 避免切排行榜/歌单时一帧内几十上百个 UILabel 同时排版造成 190–232ms 死停。
     NSUInteger updatedThisFrame = 0;
     BOOL deferredText = NO;
-    const NSUInteger kTextUpdateBudget = 12;
-    for (NSUInteger i = 0; i < pool.count; i++) {
+    const NSUInteger kTextUpdateBudget = self.scrollSessionActive ? 5 : 12;
+    CFAbsoluteTime textBudgetStart = CACurrentMediaTime();
+    NSUInteger oldNeed = bar ? self.lastTextNeedB : self.lastTextNeedC;
+    if (need < oldNeed) {
+        NSUInteger hideEnd = MIN(oldNeed, pool.count);
+        for (NSUInteger i = need; i < hideEnd; i++) pool[i].hidden = YES;
+    }
+    if (bar) self.lastTextNeedB = need; else self.lastTextNeedC = need;
+    for (NSUInteger i = 0; i < pool.count && i < need; i++) {
         UILabel *lb = pool[i];
-        if (i >= need) { lb.hidden = YES; continue; }
         DgTextSpec *sp = specs[i];
         // R47：把“内容键”和“位置更新”拆开。滚动期每帧只有坐标变、文本/字体不变：
         // 内容键不变时不再 lb.text= / 重建 UIFont / sizeToFit，只移动 frame；减少滚动 pass1 峰值与 UILabel 重排。
@@ -1832,7 +1843,8 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         BOOL contentChanged = (prevH != h);
         CGFloat alphaTarget = MAX(0.0, MIN(1.0, sp.opacity));
         if (contentChanged) {
-            if (updatedThisFrame >= kTextUpdateBudget) {
+            BOOL timeBudgetOut = (updatedThisFrame > 0 && CACurrentMediaTime() - textBudgetStart > 0.003);
+            if (updatedThisFrame >= kTextUpdateBudget || timeBudgetOut) {
                 lb.hidden = YES; // 本帧先隐藏旧文字，下一帧继续排版（避免显示上一页残留文字）
                 deferredText = YES;
                 continue;
@@ -1856,8 +1868,21 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
             // 用它设 frame 会把所有标签压成 1pt，导致音乐面板文字全部消失。恢复 sizeToFit。
             CGRect lr = DgB(sp.logical.origin.x, sp.logical.origin.y - lh * ascR,
                             sp.logical.size.width, lh * (ascR + descR));
-            lb.frame = [self viewRectFromLogical:lr];
-            [lb sizeToFit];
+            // Cache only UIKit-measured dimensions. Width in the spec is not a measured width.
+            static NSCache<NSArray *,NSValue *> *labelSizes121;
+            static dispatch_once_t labelSizesOnce;
+            dispatch_once(&labelSizesOnce, ^{ labelSizes121=[NSCache new]; labelSizes121.countLimit=1200; });
+            NSArray *metricKey=@[sp.text ?: @"",lf.fontDescriptor,@(lf.pointSize),@(lb.contentScaleFactor)];
+            NSValue *known=[labelSizes121 objectForKey:metricKey];
+            CGRect layout=[self viewRectFromLogical:lr];
+            if (known && known.CGSizeValue.width>0 && known.CGSizeValue.height>0) {
+                layout.size=known.CGSizeValue; lb.frame=layout;
+            } else {
+                lb.frame=layout; [lb sizeToFit];
+                CGSize actual=lb.bounds.size;
+                if (actual.width>0 && actual.height>0 && sp.text.length<512)
+                    [labelSizes121 setObject:[NSValue valueWithCGSize:actual] forKey:metricKey];
+            }
             hashes[i] = @(h);
         } else {
             if (fabs(lb.alpha - alphaTarget) > 0.002f) lb.alpha = alphaTarget;
@@ -1895,7 +1920,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(ws) s2 = ws;
             if (!s2) return;
-            s2.lastSigC = 0;
+            if (bar) s2.lastSigB = 0; else s2.lastSigC = 0;
             if (s2.link.paused && !s2.hidden && !s2.panelSuspended) s2.link.paused = NO;
         });
     }
@@ -2415,7 +2440,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     }
     return out;
 }
-- (void)wake { if (!self.hidden && !self.panelSuspended && self.link.paused) self.link.paused = NO; }
+- (void)wake { if (!self.hidden && !self.panelSuspended && self.link.paused) { self.lastFrameTime=0; self.link.paused=NO; } }
 
 // R68：关闭面板后零后台开销——暂停帧循环与心跳；下次打开立即恢复。
 - (void)suspendForPanelHidden {
@@ -2624,11 +2649,15 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
         // -35 B9：D-CLOSE 角上白点移除（用户显式）；关闭面板由控制台音乐开关承担
     }
     [ctx end];
-    CFAbsoluteTime tAfterRender = CFAbsoluteTimeGetCurrent();
     if (pass == 1) self.hitsAfterPass1 = self.screen.ui.hits.count; // R25 修②：记录 pass1 命中边界
-    [self syncTextLabelsForPass:pass]; // P0 第五轮：帧末把文字规格 diff 同步到 UILabel 覆盖层（按绘制区域分池）
+    BOOL charts121 = DgScreenState.shared.page==DgPageCHARTS && pass==1;
+    CFTimeInterval tx121=CACurrentMediaTime();
+    [self syncTextLabelsForPass:pass];
+    CFTimeInterval glass121=CACurrentMediaTime();
+    CalenorPerfAreaRecord(charts121?CalenorPerfAreaChartsText:CalenorPerfAreaGridText,"labels",(glass121-tx121)*1000);
     [self syncGlass:(pass == 1 ? self.glassHostA : self.glassHostB) slots:ctx.glassSlots];
-    self.drawGlassUsLast = (CGFloat)((CFAbsoluteTimeGetCurrent() - tAfterRender) * 1000000.0);
+    self.drawGlassUsLast=(CGFloat)((CACurrentMediaTime()-glass121)*1e6);
+    if(charts121) CalenorPerfAreaRecord(CalenorPerfAreaChartsGlass,"slots",self.drawGlassUsLast*.001);
     // 【B4/B8 帧预算埋点】每 120 帧输出均值（prepare/pass1/pass2 含 syncGlass）；真机帧率未验证，仅埋点
     double ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0;
     if (pass == 1) { self.perfPass1 += ms; self.perfFramesPass1++; } // -37 J9
@@ -2731,6 +2760,7 @@ extern NSString *const CalenorDangoSidebarQuickActionNotification; // -35 A27（
     CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     CGFloat scale = self.screen.ui.scale;
     if (!host) return; // R25：宿主为空直接返回（原实现会在 host.subviews 上崩溃）
+    if (host.window == nil) return; // 未入窗时不写 last* 缓存，待 didMoveToWindow/layoutSubviews 重试时完整 apply
     // R25 修「玻璃槽数量没有上限」：单遍正常只有 3~10 个槽；一旦某遍出现异常多的槽，
     // 下面 while(pool.count < slots.count) 会无上限新建 UIVisualEffectView → 内存暴涨 → 大退。
     // 硬上限 24：超出部分本帧不登记（只是少一层玻璃，不会崩）。

@@ -163,6 +163,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     UIVisualEffectView *_revealFrostView; // R64：点击启动游戏后铺开全屏的可见毛玻璃层
     UIView *_revealFrostTint;
     BOOL _revealFrostUsesSystemGlass;     // R88：铺开毛玻璃优先 iOS 26 Clear 液态玻璃，低版本才退回薄模糊
+    CGPoint _revealOriginCenter;          // 点击瞬间胶囊/按钮的屏幕中心（铺开必须从这里开始）
     CALayer *_expandRing1;               // R71：铺开时的液态玻璃波前环（两道错开）
     CALayer *_expandRing2;
     BOOL _mediaPanelClosing;             // R74：弹窗收合动画中防重入
@@ -238,15 +239,15 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     // R56：启动页期间隐藏灵动岛 + 标记启动中（阻止悬浮球启动补显），避免加载页上同时挂着悬浮头像/岛，画面更干净。
     [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"calenor_launch_active"];
     [[CalenorIslandHUD shared] setSuppressedByMenu:YES];
-    [self beginPhaseClock];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    if (_laidOutSize.width <= 0) { [self.view layoutIfNeeded]; }
+    // 阶段时钟从首次布局/动画真正开始时计时，避免首次布局卡顿吃掉 1.8s 动画时长造成“每次不一样”。
     [self beginPhaseClock];
     if (_didStart) { return; }
     _didStart = YES;
-    if (_laidOutSize.width <= 0) { [self.view layoutIfNeeded]; }
 
     // 进度条：关键帧 0→accelerateEnd 线性、accelerateEnd→1 加速；一次动画走完，不做逐帧计算
     if (_cfg.progressHeadEnabled) {
@@ -310,9 +311,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     maskUp.fillMode = kCAFillModeBackwards;
     // easeOutQuint (0.22, 1, 0.36, 1)：长尾缓停，像舞台幕布缓缓升起
     maskUp.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
-    [mask addAnimation:maskUp forKey:@"clnGrowUp"];
 
-    // 最终值显式落定，去掉 mask，不依赖动画保持态
+    // 最终值显式落定，去掉 mask，不依赖动画保持态；动画必须放在带 completion 的同一事务内。
     NSInteger token = _teardownToken;
     __weak typeof(self) weakSelf = self;
     [CATransaction begin];
@@ -323,6 +323,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         self->_wordmarkBig.layer.mask = nil;
         self->_assemblyMask = nil;
     }];
+    [mask addAnimation:maskUp forKey:@"clnGrowUp"];
     [CATransaction commit];
 }
 
@@ -341,8 +342,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     if (_buttonSkin && !_buttonSkin.hidden) [self layoutButtonSkin];
-    // 视图挂上窗口后也尝试启动阶段时钟（覆盖 didAppear 因场景/宿主时序没走到的情况）
-    if (self.view.window != nil) { [self beginPhaseClock]; }
+    // 阶段时钟只在 viewDidAppear 首次布局完成后启动；这里不再提前计时。
     CGSize size = self.view.bounds.size;
     if (size.width <= 0 || size.height <= 0) { return; }
     if (CGSizeEqualToSize(size, _laidOutSize)) { return; }
@@ -535,9 +535,11 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     // R88：点击启动游戏后铺开的那层“毛玻璃”改成真正通透的液态玻璃：
     // iOS 26 用 Clear 档原生玻璃（只折射/提亮，不把背景糊没）；低版本退回极薄模糊 + 低透明度。
     // 之前 SystemUltraThinMaterialLight 以 0.72 不透明度盖满全屏，背景几乎被糊掉，用户明确否决。
-    UIVisualEffect *revealGlass = CLNMakeSystemGlassEffectInteractive(YES, NO);
-    _revealFrostUsesSystemGlass = revealGlass != nil;
-    UIVisualEffect *revealEffect = revealGlass ?: [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
+    // 铺开毛玻璃层固定使用系统薄模糊（而非依赖 UIGlassEffect 动态材质）：
+    // 全屏动画期间 UIGlassEffect 在部分设备/首次 materialize 时可能不出图，导致“没有毛玻璃铺开”；
+    // UIBlurEffect 稳定可见，胶囊本体仍保留 UIGlassEffect 液态玻璃。
+    _revealFrostUsesSystemGlass = NO;
+    UIVisualEffect *revealEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
     _revealFrostView = [[UIVisualEffectView alloc] initWithEffect:revealEffect];
     _revealFrostView.frame = self.view.bounds;
     _revealFrostView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -2274,7 +2276,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     // 4.2s 看门狗强制 finish，绝不要求用户再点一下屏幕才能进游戏。
     NSInteger autoToken = _teardownToken;
     __weak typeof(self) autoWeak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.2 * NSEC_PER_SEC)),
+    NSTimeInterval revealWatchdog = MAX(6.0, _cfg.revealExpandDuration + 3.0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(revealWatchdog * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         __strong typeof(autoWeak) self2 = autoWeak;
         if (!self2 || autoToken != self2->_teardownToken) return;
@@ -2324,6 +2327,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     // 先原子地换成「全屏 bounds + 反向缩放」，视觉上和原来一模一样。
     // 之后整段动画只改 transform：UIVisualEffectView 只模糊这一次，
     // 不会像之前那样每帧都重做一遍全屏高斯模糊（那才是卡成一帧一帧的原因）。
+    _revealOriginCenter = _capsule.center; // 保存按钮位置：铺开必须从按钮处开始，不能瞬移到屏幕中心
     [_capsule beginMorph];
     [_capsule adoptFullBounds:full keepingVisual:visual visualRadius:visualRadius];
     _capsule.glassStrength = 1;
@@ -2332,7 +2336,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     _revealFrostView.hidden = NO;
     _revealFrostView.alpha = 0.0;
     _revealFrostView.transform = CGAffineTransformMakeScale(0.78, 0.78);
-    _revealFrostView.center = CGPointMake(CGRectGetMidX(_capsule.frame), CGRectGetMidY(_capsule.frame));
+    _revealFrostView.center = _revealOriginCenter;
     [self startExpandGlassRings];
 
     // 铺开：R71 时长 +0.54s（0.64→1.18s），先快后慢；画面压近与波前环同步
@@ -2341,9 +2345,10 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         __strong typeof(weakSelf) self = weakSelf;
         if (!self) { return; }
         self->_capsule.transform = CGAffineTransformIdentity;
+        self->_capsule.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         self->_capsule.cornerRadius = 32;
         // R88：系统 Clear 玻璃可到 0.86 仍保持背景清楚；低版本薄模糊只到 0.30，绝不糊住画面。
-        self->_revealFrostView.alpha = 0.42; // R110：不再两档深浅，统一最通透薄玻璃
+        self->_revealFrostView.alpha = 0.55; // 铺开时保证可见毛玻璃（固定 UIBlurEffect，避免动态材质漏画）
         self->_revealFrostView.transform = CGAffineTransformIdentity;
         self->_revealFrostView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感
@@ -2383,9 +2388,10 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [_expandRing1 removeFromSuperlayer];
     [_expandRing2 removeFromSuperlayer];
     CGRect full = CGRectInset(self.view.bounds, -60.0, -60.0);
-    CGPoint startCenter = CGPointMake(CGRectGetMidX(_capsule.frame), CGRectGetMidY(_capsule.frame));
+    CGPoint startCenter = (_revealOriginCenter.x > 0.0 || _revealOriginCenter.y > 0.0)
+        ? _revealOriginCenter : CGPointMake(CGRectGetMidX(_capsule.frame), CGRectGetMidY(_capsule.frame));
     CGPoint endCenter = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
-    CGFloat startScale = MAX(0.05, MIN(0.9, CGRectGetWidth(_capsule.frame) / MAX(1.0, CGRectGetWidth(full))));
+    CGFloat startScale = MAX(0.05, MIN(0.9, CGRectGetWidth(_capsule.bounds) / MAX(1.0, CGRectGetWidth(full))));
     CGFloat dur = _cfg.revealExpandDuration + 0.16;
     for (NSInteger i = 0; i < 2; i++) {
         CALayer *ring = [CALayer layer];

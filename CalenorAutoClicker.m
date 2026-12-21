@@ -455,8 +455,10 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
 @property (nonatomic, strong, nullable) CalenorClickerEditBarWindow *editBar;
 @property (nonatomic, strong) NSMutableArray<CalenorClickerButtonView *> *buttons;
 @property (nonatomic, assign) NSInteger editIdx;   // 当前编辑按钮序号（1 起；0 无）
-@property (nonatomic, assign) BOOL suppressed;
-@property (nonatomic, assign) BOOL keyboardCovered; // [r6] 输入键盘弹出期间自动隐藏
+@property (nonatomic, assign) BOOL suppressed;      // 菜单/面板打开期间抑制
+@property (nonatomic, assign) BOOL hudEditHidden;     // A4：HUD 编辑会话专用隐藏
+@property (nonatomic, assign) BOOL keyboardCovered;   // [r6] 输入键盘实际遮挡屏幕期间自动隐藏
+@property (nonatomic, assign) CGRect keyboardEndFrame;
 // [r6] CPS 帧同步调度：NSTimer 链（主线程拥塞即顺延、~12CPS 天花板）改为 CADisplayLink 帧驱动。
 @property (nonatomic, strong, nullable) CADisplayLink *link;
 @property (nonatomic, assign) CFTimeInterval nextDueTime;   // 下一拍到时时刻（绝对网格 + 逐拍抖动）
@@ -507,37 +509,57 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
         // [修复-AC] 退后台/失去活动状态立即收尾，杜绝后台幽灵点击。
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         [nc addObserver:self selector:@selector(stopPressIfNeeded) name:UIApplicationWillResignActiveNotification object:nil];
-        [nc addObserver:self selector:@selector(stopPressIfNeeded) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [nc addObserver:self selector:@selector(applicationDidEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
         [nc addObserver:self selector:@selector(applicationDidBecomeActive) name:UIApplicationDidBecomeActiveNotification object:nil];
         [nc addObserver:self selector:@selector(hostWindowDidChange:) name:UIWindowDidBecomeKeyNotification object:nil];
         // [r6] 聊天/输入键盘弹起自动隐藏按钮（防挡输入、防误触），收起键盘自动恢复。
         [nc addObserver:self selector:@selector(yx_keyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
+        [nc addObserver:self selector:@selector(yx_keyboardWillChangeFrame:) name:UIKeyboardWillChangeFrameNotification object:nil];
         [nc addObserver:self selector:@selector(yx_keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
     }
     return self;
 }
 
+- (void)applicationDidEnterBackground {
+    // 后台只停当前按压；不要清键盘遮挡后刷新窗口，否则可能把连点器窗体重新建/显示在后台。
+    [self stopPressIfNeeded];
+}
+
 - (void)yx_keyboardWillShow:(NSNotification *)n {
     [self stopPressIfNeeded];
     _keyboardCovered = YES;
+    if ([n.userInfo[UIKeyboardFrameEndUserInfoKey] respondsToSelector:@selector(CGRectValue)]) {
+        _keyboardEndFrame = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    }
     [self refreshWindowHidden];
+}
+
+- (void)yx_keyboardWillChangeFrame:(NSNotification *)n {
+    NSValue *value = n.userInfo[UIKeyboardFrameEndUserInfoKey];
+    CGRect frame = [value isKindOfClass:[NSValue class]] ? [value CGRectValue] : CGRectZero;
+    _keyboardEndFrame = frame;
+    CGRect screen = [UIScreen mainScreen].bounds;
+    BOOL intersects = !CGRectIsNull(frame) && !CGRectIsEmpty(frame) &&
+                      frame.size.width > 1.0 && frame.size.height > 1.0 &&
+                      CGRectIntersectsRect(frame, screen);
+    if (_keyboardCovered != intersects) {
+        if (intersects) [self stopPressIfNeeded];
+        _keyboardCovered = intersects;
+        [self refreshWindowHidden];
+    }
 }
 
 - (void)yx_keyboardWillHide:(NSNotification *)n {
     _keyboardCovered = NO;
+    _keyboardEndFrame = CGRectZero;
     [self refreshWindowHidden];
 }
 
 // R120：面板/编辑会话异常退出时兜底恢复（外部可主动调）
 - (void)recoverVisibilityIfNeeded {
-    if (![self masterEnabled] || [self.class savedButtonDicts].count == 0) return;
-    // 如果当前没有任何菜单/编辑会话，清掉可能残留的临时隐藏
-    if (![CalenorMenuPanel isShowing] && _editIdx == 0) {
-        _temporarilyHidden = NO;
-        _suppressed = NO;
-        _keyboardCovered = NO;
-        [self refreshWindowHidden];
-    }
+    // A4：只校正菜单抑制状态；用户临时隐藏、HUD 编辑隐藏、键盘遮挡各有独立生命周期，不能一并清掉。
+    if (![CalenorMenuPanel isShowing] && _suppressed) _suppressed = NO;
+    [self refreshWindowHidden];
 }
 
 #pragma mark 配置读写
@@ -628,14 +650,19 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
     CalenorACTrace([NSString stringWithFormat:@"buttons=%ld", (long)_buttons.count]);
 }
 
+- (BOOL)visibilityBlocked {
+    return _suppressed || _temporarilyHidden || _hudEditHidden || _keyboardCovered;
+}
+
 - (void)refreshWindowHidden {
     // R120：自愈——配置里有按钮、总开关开、当前无任何抑制时，即使窗口/画布丢了也重建，避免“连点器不见了”
-    BOOL wantShow = (!_suppressed && !_temporarilyHidden && !_keyboardCovered && [self masterEnabled] && [self.class savedButtonDicts].count > 0);
+    BOOL blocked = [self visibilityBlocked];
+    BOOL wantShow = (!blocked && [self masterEnabled] && [self.class savedButtonDicts].count > 0);
     if (wantShow) {
         if (!_window || !_canvas || !_canvas.window) [self ensureWindow];
         if (_buttons.count == 0 && _canvas && _canvas.window) [self rebuildButtonsFromConfig];
     }
-    BOOL hidden = (_suppressed || _temporarilyHidden || _keyboardCovered || _buttons.count == 0);
+    BOOL hidden = (blocked || _buttons.count == 0);
     if (!_canvas || !_window) { _canvas.hidden = YES; _window.hidden = YES; return; }
     _canvas.hidden = hidden;
     _window.hidden = hidden; // [修复-AC] 面板打开或无按钮时，整个插件窗退出触摸路由。
@@ -655,6 +682,12 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
 - (void)setTemporarilyHidden:(BOOL)on {
     if (on) [self stopPressIfNeeded];
     _temporarilyHidden = on;
+    [self refreshWindowHidden];
+}
+
+- (void)setHUDEditingHidden:(BOOL)on {
+    if (on) [self stopPressIfNeeded];
+    _hudEditHidden = on;
     [self refreshWindowHidden];
 }
 
@@ -868,8 +901,10 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
         _gridAnchor = _pressStart;
         _gridTicks = 0; // 首击即将发出（fireClick 内 +1）
         _nextDueTime = _pressStart + (b.cps > 0 ? (1.0 / (double)MAX(1, b.cps)) : 1.0e9);
-        if (b.cps > 0) [self fireClickForButton:b]; // r10：0.10 秒长按成立后立即打第一击；R115：CPS=0 不点击
-        [self startDisplayLinkIfNeeded];
+        if (b.cps > 0) {
+            [self fireClickForButton:b]; // r10：0.10 秒长按成立后立即打第一击；R115：CPS=0 不点击
+            [self startDisplayLinkIfNeeded];
+        }
     } else {
         if (_activeButton != b) return;
         [self stopPressIfNeeded];
@@ -977,11 +1012,12 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
 // 28 CPS 时抬起定时 24~35ms 与点击间隔 36ms 几乎串联，主线程稍忙即连环跳拍。
 // 新策略：点击时刻到达就先把上一击抬起（强制结束合成按下），再发下一击；会话永不因互斥跳拍。
 - (void)fireClickForButton:(CalenorClickerButtonView *)b {
+    if (!b || b.cps <= 0) return; // R115：CPS=0 绝不发点击
     if (_syntheticDown) {
         [self endSyntheticTouchImmediately]; // 强制抬起上一击（同步补抬起，不丢拍不叠加手指）
     }
     UIWindow *game = mainAppWindow();
-    if (!game || !_canvas.superview || _canvas.hidden || _suppressed || ![self masterEnabled]) {
+    if (!game || !_canvas.superview || _canvas.hidden || [self visibilityBlocked] || ![self masterEnabled]) {
         [self stopPressIfNeeded];
         return;
     }
@@ -1036,8 +1072,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { re
 - (void)synthesizeTapAtButton:(CalenorClickerButtonView *)b {
     if (_activeButton || _syntheticDown) return; // 会话进行中不转投
     UIWindow *game = mainAppWindow();
-    if (!game || !_canvas.superview || _canvas.hidden || _suppressed || ![self masterEnabled]) return;
-    if (_temporarilyHidden) return; // 手动/界面隐藏期间按钮不可见，不转投
+    if (!game || !_canvas.superview || _canvas.hidden || [self visibilityBlocked] || ![self masterEnabled]) return;
     CGRect sb = CalenorScreenBounds(_window);
     if (game.bounds.size.width < 16.0 || game.bounds.size.height < 16.0 || sb.size.width < 16.0 || sb.size.height < 16.0) return;
 

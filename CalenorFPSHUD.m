@@ -138,15 +138,12 @@ static NSDictionary<NSString *, id> *CalenorFPSNullLayerActions(void) {
     CalenorConfig *cfg = [CalenorConfig shared];
     if (cfg.fpsX >= 0 && cfg.fpsY >= 0) {
         _window.center = CGPointMake(cfg.fpsX, cfg.fpsY);
+        [_container clampWindowToVisibleArea];
         return;
     }
-    CGRect b = CalenorScreenBounds(_window);
-    CGFloat topInset = 18.0;
-    if (@available(iOS 13.0, *)) {
-        CGFloat sb = _window.windowScene.statusBarManager.statusBarFrame.size.height;
-        if (sb > 1) topInset = sb + 6.0;
-    }
-    _window.center = CGPointMake(b.size.width / 2.0, topInset + _window.bounds.size.height / 2.0);
+    CGRect b = CalenorHUDVisibleBounds(_container);
+    _window.center = CGPointMake(CGRectGetMidX(b), CGRectGetMinY(b) + 6.0 + _window.bounds.size.height / 2.0);
+    [_container clampWindowToVisibleArea];
 }
 
 - (void)setEnabled:(BOOL)enabled {

@@ -38,7 +38,7 @@ extern void FHSaveSettings(void);
 
 // F0 宽相搜索盒：宽（X/Z 半宽）+ 高（Y 半高）两个独立参数（格/block）。
 // 盒心不动，三轴半边长取「原半边长」与「宽/高」的较大值；默认近身走位难躲档位。
-#define FH_F0_W_MIN       1.0f
+#define FH_F0_W_MIN       0.5f
 #define FH_F0_W_MAX       4.0f
 #define FH_F0_W_DEFAULT   3.0f
 #define FH_F0_H_MIN       0.5f

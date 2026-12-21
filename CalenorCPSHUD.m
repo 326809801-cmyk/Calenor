@@ -10,6 +10,7 @@
 #import "CalenorTheme.h"
 #import "CalenorPerfLog.h"
 #import "CalenorTouchDiag.h"     // r6：sendEvent 旁路耗时上报性能日志
+#import "CalenorAutoClicker.h"   // A4：检测浮标编辑结束恢复连点器 HUD 编辑隐藏
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -531,6 +532,51 @@ static void CalenorUninstallTouchTapIfUnused(void) {
     return inst;
 }
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(yx_orientationDidChange)
+                                                     name:UIDeviceOrientationDidChangeNotification object:nil];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)yx_orientationDidChange {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self yx_orientationDidChange]; });
+        return;
+    }
+    __weak typeof(self) wself = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(wself) s = wself;
+        if (!s) return;
+        // 浮标本来就用归一化配置保存：无论是否在编辑态，旋转后都按新可见区重排并 clamp 在屏内。
+        if (s->_probeEditing) {
+            CGRect b = CalenorScreenBounds(nil);
+            if (s->_probeWindow) {
+                s->_probeWindow.frame = b;
+                s->_probeWindow.rootViewController.view.frame = b;
+            }
+            if (s->_probeA) s->_probeA.frame = CalenorCPSProbeRect(0, b);
+            if (s->_probeB) s->_probeB.frame = CalenorCPSProbeRect(1, b);
+            if (s->_probeDoneButton) {
+                s->_probeDoneButton.frame = CGRectMake((b.size.width - 132.0) / 2.0, MAX(12.0, b.size.height * 0.06), 132, 36);
+            }
+        } else if (s->_probeWindow) {
+            CGRect b = CalenorScreenBounds(nil);
+            s->_probeWindow.frame = b;
+            s->_probeWindow.rootViewController.view.frame = b;
+            if (s->_probeA) s->_probeA.frame = CalenorCPSProbeRect(0, b);
+            if (s->_probeB) s->_probeB.frame = CalenorCPSProbeRect(1, b);
+        }
+    });
+}
+
 // v1.6.0-lyrics3d：拖动观测（3D 歌词惯性阻尼数据源；g_yxDragObserver 已下沉到文件头供 C 热路径直读）
 
 + (void)yx_ensureTouchTapInstalled {
@@ -644,15 +690,12 @@ static void CalenorUninstallTouchTapIfUnused(void) {
     CalenorConfig *cfg = [CalenorConfig shared];
     if (cfg.cpsX >= 0 && cfg.cpsY >= 0) {
         _window.center = CGPointMake(cfg.cpsX, cfg.cpsY);
+        [_container clampWindowToVisibleArea];
         return;
     }
-    CGRect b = CalenorScreenBounds(_window);
-    CGFloat topInset = 46.0; // 默认位于 FPS 下方，避免重叠
-    if (@available(iOS 13.0, *)) {
-        CGFloat sb = _window.windowScene.statusBarManager.statusBarFrame.size.height;
-        if (sb > 1) topInset = sb + 40.0;
-    }
-    _window.center = CGPointMake(b.size.width / 2.0, topInset);
+    CGRect b = CalenorHUDVisibleBounds(_container);
+    _window.center = CGPointMake(CGRectGetMidX(b), CGRectGetMinY(b) + 44.0 + _window.bounds.size.height / 2.0);
+    [_container clampWindowToVisibleArea];
 }
 
 - (void)setEnabled:(BOOL)enabled {
@@ -808,12 +851,14 @@ static void CalenorUninstallTouchTapIfUnused(void) {
 }
 
 - (void)teardownProbeWindow {
+    BOOL wasEditing = _probeEditing;
     [_probeA removeFromSuperview]; _probeA = nil;
     [_probeB removeFromSuperview]; _probeB = nil;
     [_probeDoneButton removeFromSuperview]; _probeDoneButton = nil;
     if (_probeWindow) { [_probeWindow hide]; _probeWindow = nil; }
     _probeEditing = NO;
     [CalenorCPSMonitor shared].calibrating = NO;
+    if (wasEditing) [[CalenorAutoClicker shared] setHUDEditingHidden:NO];
 }
 
 // 进入调整：浮标加拖动把手视觉 + 顶部「完成」按钮；期间暂停计数（松手点按不计入 CPS）
@@ -865,6 +910,7 @@ static void CalenorUninstallTouchTapIfUnused(void) {
     [_probeDoneButton removeFromSuperview];
     _probeDoneButton = nil;
     _probeWindow.editing = NO;
+    [[CalenorAutoClicker shared] setHUDEditingHidden:NO];
     [self refreshProbesFromConfig];
 }
 

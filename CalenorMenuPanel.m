@@ -164,9 +164,11 @@ static const NSInteger kCalenorPanelBgScrim = 0x619A;
         CFTimeInterval yxKeyT0 = CACurrentMediaTime();
         [p.window makeKeyAndVisible];  // 模态菜单需要可靠 UIControl；关闭后把 key 还给游戏
         CalenorMenuPanelSetDangoSuspended(p.window, NO);
-        // makeKey 后窗口 bounds 可能才完成旋转/分屏提交；再做一次最终钳制，杜绝负原点上屏。
+        // A5：makeKey 后 safeAreaInsets 才可靠；按当前安全区重算一次 frame，再做最终钳制，杜绝刘海/负原点上屏。
         CGRect visibleBounds = CalenorScreenBounds(p.window);
         p.lastWindowGeometry = visibleBounds;
+        CGRect safeTarget = [p cardFrameForBounds:visibleBounds];
+        if (!CGRectEqualToRect(safeTarget, p.card.frame)) [p applyCardFrame:safeTarget];
         CGRect finalFrame = [p clampedCardFrame:p.card.frame];
         if (!CGRectEqualToRect(finalFrame, p.card.frame)) [p applyCardFrame:finalFrame];
         if (p.musicMode && [p r10MusicLandscapeForBounds:visibleBounds]) CalenorThemeAnimateMusicWindowOpen(p.card);
@@ -258,6 +260,8 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
         CalenorPerfScopeExit(CalenorPerfModulePanel, "menuPanel.dismiss");
         [CalenorPerfLog markSlow:"MenuPanel.dismiss.hide" from:yxDismissT0];
         dispatch_async(dispatch_get_main_queue(), ^{
+            // 若关闭动画期间用户已重新打开面板，不能用迟到的 dismiss 收尾把新会话的抑制标志清掉。
+            if ([CalenorMenuPanel isShowing]) return;
             CFTimeInterval restoreT0 = CACurrentMediaTime();
             [[CalenorChatLyricsManager shared] setSuppressedByMenu:NO];
             [[CalenorIslandHUD shared] setSuppressedByMenu:NO];
@@ -391,13 +395,17 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
     if (!DgIsPhone() || f.size.width <= 1.0 || f.size.height <= 1.0) return f;
     CGRect vb = _window.rootViewController.view.bounds;
     if (vb.size.width <= 1.0 || vb.size.height <= 1.0) return f;
+    UIEdgeInsets sa = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) sa = _window.safeAreaInsets;
+    CGRect safe = UIEdgeInsetsInsetRect(vb, sa);
+    if (safe.size.width < 1.0 || safe.size.height < 1.0) safe = vb;
     const CGFloat k = 1.05f;
-    CGFloat w = MIN(f.size.width * k, vb.size.width);
-    CGFloat h = MIN(f.size.height * k, vb.size.height);
+    CGFloat w = MIN(f.size.width * k, safe.size.width);
+    CGFloat h = MIN(f.size.height * k, safe.size.height);
     CGFloat cx = f.origin.x + f.size.width * 0.5f;
     CGFloat cy = f.origin.y + f.size.height * 0.5f;
-    CGFloat x = MIN(MAX(cx - w * 0.5f, 0.0f), vb.size.width - w);
-    CGFloat y = MIN(MAX(cy - h * 0.5f, 0.0f), vb.size.height - h);
+    CGFloat x = MIN(MAX(cx - w * 0.5f, safe.origin.x), CGRectGetMaxX(safe) - w);
+    CGFloat y = MIN(MAX(cy - h * 0.5f, safe.origin.y), CGRectGetMaxY(safe) - h);
     return CGRectMake(x, y, w, h);
 }
 
@@ -442,15 +450,17 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
 }
 
 - (CGRect)clampedCardFrame:(CGRect)f {
-    // 截图文件本身可能是竖屏照片，因此所有 iPad 方向都钳制；音乐 UI 规则仍只在横屏启用。
-    if ([UIDevice currentDevice].userInterfaceIdiom != UIUserInterfaceIdiomPad) return f;
-    // 所有 show/旋转/分屏/退出音乐模式路径最终都经过这里，禁止卡片以负原点或超宽尺寸上屏。
+    // A5：所有设备/方向统一钳制到安全区可见范围，禁止卡片落入刘海/负原点/越界。
     CGRect vb = _window.rootViewController.view.bounds;
     if (vb.size.width <= 1.0 || vb.size.height <= 1.0) return f;
-    f.size.width = MIN(vb.size.width, MAX(1.0, f.size.width));
-    f.size.height = MIN(vb.size.height, MAX(1.0, f.size.height));
-    f.origin.x = MAX(0.0, MIN(vb.size.width - f.size.width, f.origin.x));
-    f.origin.y = MAX(0.0, MIN(vb.size.height - f.size.height, f.origin.y));
+    UIEdgeInsets sa = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) sa = _window.safeAreaInsets;
+    CGRect safe = UIEdgeInsetsInsetRect(vb, sa);
+    if (safe.size.width < 1.0 || safe.size.height < 1.0) safe = vb;
+    f.size.width = MIN(safe.size.width, MAX(1.0, f.size.width));
+    f.size.height = MIN(safe.size.height, MAX(1.0, f.size.height));
+    f.origin.x = MAX(CGRectGetMinX(safe), MIN(CGRectGetMaxX(safe) - f.size.width, f.origin.x));
+    f.origin.y = MAX(CGRectGetMinY(safe), MIN(CGRectGetMaxY(safe) - f.size.height, f.origin.y));
     return f;
 }
 
@@ -708,8 +718,14 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
         CGPoint t = [g translationInView:container];
         CGPoint c = CGPointMake(_cardDragStartCenter.x + t.x, _cardDragStartCenter.y + t.y);
         CGFloat hw = _card.bounds.size.width / 2.0, hh = _card.bounds.size.height / 2.0;
-        c.x = MAX(hw + 4.0, MIN(bs.width - hw - 4.0, c.x));
-        c.y = MAX(hh + 4.0, MIN(bs.height - hh - 4.0, c.y));
+        UIEdgeInsets sa = UIEdgeInsetsZero;
+        if (@available(iOS 11.0, *)) sa = _window.safeAreaInsets;
+        CGFloat minX = sa.left + hw + 4.0, maxX = bs.width - sa.right - hw - 4.0;
+        CGFloat minY = sa.top + hh + 4.0, maxY = bs.height - sa.bottom - hh - 4.0;
+        if (minX > maxX) minX = maxX = bs.width * 0.5;
+        if (minY > maxY) minY = maxY = bs.height * 0.5;
+        c.x = MAX(minX, MIN(maxX, c.x));
+        c.y = MAX(minY, MIN(maxY, c.y));
         _card.center = c;
     } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
         if (_musicMode) {
@@ -749,8 +765,8 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
         _snowView.frame = _card.bounds;
         [self layoutMusicResizeHandle];
         [self layoutMusicFloatingBackButton];
-        [[CalenorTheme shared] refreshChromeForPanel:_card];
-        [[CalenorConsoleUI shared] relayoutForCard:_card contentTop:[self currentTitleBarHeight]];
+        // 拖动中不再每个触摸事件都重挂玻璃 + 重建 Dango/整页（旧实现会清空全部页缓存并新建整套 Dango 视图）；
+        // 收尾 Ended 已经会 applyCardFrame 重排，拖动期间只移动外框/标题栏/手柄保持跟手。
         return;
     }
     if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
@@ -1006,7 +1022,7 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
     // -37 F1（静态实锤）：r10 iPad 横屏 on/off 一律控制台卡片 frame，不再放大到屏-10pt；
     // 否则 frameProvider/cardFrameProvider 读到的都是已放大 _card→双保险无效→满屏。手机/竖屏分支不动。
     CGRect target = (r10 || !on) ? [self cardFrameForBounds:b] : [self musicFrameForBounds:b];
-    [self applyCardFrame:target];
+    if (!CGRectEqualToRect(_card.frame, target)) [self applyCardFrame:target];
     [self applyTitleBarMode]; // v1.8.0：标题/关闭/返回/dimButton 状态随模式切换
     if (r10) {
         if (on) CalenorThemeAnimateMusicWindowOpen(_card); // 只 alpha；关闭时 duration=0 直接返回
@@ -1047,7 +1063,7 @@ static void CalenorMenuPanelSetDangoSuspended(UIWindow *win, BOOL suspended) {
     [[CalenorPlayerEngine shared] stopAndRelease];     // 音乐播放停止并归还音频会话
     [[FloatingBallWindow shared] hide];
     [CalenorMenuPanel dismiss];
-    [CalenorToastView showToast:@"已完全禁用并隐藏。恢复：App 文档/YiXiang_Tools/config.plist 将 plugin_disabled 改为 NO 后重启 App" isError:NO];
+    [CalenorToastView showToast:@"已完全禁用并隐藏。恢复：把设置文件 config.plist 中的 plugin_disabled 改为 NO 后重启游戏" isError:NO];
 }
 
 

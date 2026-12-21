@@ -56,6 +56,8 @@ static _Atomic double gLastHeartbeatTime = 0.0;
 static _Atomic BOOL gTouchRotationSeen = NO;
 static _Atomic BOOL gCopySourceSeen = NO;
 static _Atomic int gQualityDivisor = 4;
+static _Atomic BOOL gBlurPerformanceMode = NO;
+static _Atomic int gBlurSampleCount = 0;
 static _Atomic BOOL gRenderActive = NO;
 static _Atomic BOOL gRenderBypassed = NO;
 static _Atomic(void *) gTargetLayer = NULL;
@@ -269,13 +271,32 @@ double MGRenderStateTestPhase(void) {
 }
 
 void MGRenderStateSetQualityDivisor(int divisor) {
-    if (divisor < 3) divisor = 3;
-    if (divisor > 4) divisor = 4;
+    // L3/L4：1–8 分辨率除数；2=半分辨率，4=性能模式 1/4 分辨率。
+    if (divisor < 1) divisor = 1;
+    if (divisor > 8) divisor = 8;
     atomic_store_explicit(&gQualityDivisor, divisor, memory_order_release);
 }
 
 int MGRenderStateQualityDivisor(void) {
     return atomic_load_explicit(&gQualityDivisor, memory_order_acquire);
+}
+
+void MGRenderStateSetBlurPerformanceMode(BOOL performanceMode) {
+    atomic_store_explicit(&gBlurPerformanceMode, performanceMode ? YES : NO, memory_order_release);
+}
+
+BOOL MGRenderStateBlurPerformanceMode(void) {
+    return atomic_load_explicit(&gBlurPerformanceMode, memory_order_acquire);
+}
+
+void MGRenderStateSetBlurSampleCount(int count) {
+    if (count < 0) count = 0;
+    if (count > 9) count = 9;
+    atomic_store_explicit(&gBlurSampleCount, count, memory_order_release);
+}
+
+int MGRenderStateBlurSampleCount(void) {
+    return atomic_load_explicit(&gBlurSampleCount, memory_order_acquire);
 }
 
 void MGRenderStateSetTriggerSource(int source) {

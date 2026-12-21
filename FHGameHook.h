@@ -9,6 +9,9 @@ void FHGameHookInstall(void);
 void FHGameHookRefresh(void);
 
 // 当前状态一行文字（给 UI 卡片）
+NSString *FHCompactReport(void);
+float FHTuneValue(int index);
+void FHChangeTune(int index, float value);
 NSString *FHGameHookStatus(void);
 
 // 是否已成功安装

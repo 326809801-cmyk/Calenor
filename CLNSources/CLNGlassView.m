@@ -196,7 +196,8 @@
     [self applyGlassPalette];
     self.transform = CGAffineTransformIdentity;
     self.bounds = CGRectMake(0, 0, fullBounds.size.width, fullBounds.size.height);
-    self.center = CGPointMake(CGRectGetMidX(fullBounds), CGRectGetMidY(fullBounds));
+    // 保留当前 center（按钮位置）：随后 caller 在动画块里把 center 移到屏幕中心，才是从按钮铺开；
+    // 旧实现这里直接 center=屏幕中心，导致点击瞬间胶囊瞬移、铺开/波前环都从屏幕中心开始。
     self.cornerRadius = visualRadius / MAX(scale, 0.0001);
     self.transform = CGAffineTransformMakeScale(sx, sy);
     [self layoutIfNeeded];

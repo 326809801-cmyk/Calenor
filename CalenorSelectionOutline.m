@@ -416,9 +416,9 @@ static void OutlineInstallLocked(void) {
     // 仅在实际选中方块时按该方块画 AABB 12 边；不再用准星空气 DDA 终点格冒充选中。
     // 停用 R32 的 WireframeQueue vtable hook（R47 已证明它是结构方块线框，与方块选中无关）。
     sHookReady = 0;
-    sActiveRoute = @"self_overlay_real_hit";
-    sFailReason = @"已适配（真实 HitResult：Level+0x4B8 → 方块 AABB 12 边；空气 DDA 已停用）";
-    sDescriptor = @"self_overlay:hitresult_aabb12";
+    sActiveRoute = @"vanilla_depth_fallback";
+    sFailReason = @"未绑定独立选中通道，使用原版深度和形状";
+    sDescriptor = @"native_adapter_unbound";
     // 注意：Install 可能在 constructor 加载线程（非主线程）执行，此处不触碰 UIKit/渲染；
     // 覆盖层启停一律走 OutlineOverlayStart/Stop，由其收敛到主线程（见下方）。
 }
@@ -478,14 +478,10 @@ static void OutlineRefreshConfigLocked(void) {
         sFailReason = @"已关闭";
         return;
     }
-    // 已启用：vtable 槽 hook 作为旁路诊断保留；8B 自绘覆盖层为主路线启动。
-    if (!sHookReady) {
-        OutlineInstallLocked();
-    } else {
-        sActiveRoute = @"self_overlay+vtable_bypass";
-        sFailReason = @"已适配（8B 自绘覆盖层主路线；WireframeQueue 槽 hook 旁路）";
-    }
-    OutlineOverlayStart();
+    // Never add an unoccluded stroke. Native stays in charge without a verified pass.
+    (void)OutlineOverlayStart;
+    if (sOverlayActive) OutlineOverlayStop();
+    if (!sHookReady && ![sActiveRoute isEqualToString:@"vanilla_depth_fallback"]) OutlineInstallLocked();
 }
 
 // 槽函数入口 + 前段机器码 read-only dump（idx2/3/4；orig 静态 VA + slide，不读本插件 thunk）。
@@ -1010,18 +1006,18 @@ NSDictionary *CalenorSelectionOutlineSnapshot(void) {
         }
         NSMutableDictionary *snap = [NSMutableDictionary dictionaryWithDictionary:@{
             // 旧键保留兼容（UI / 自检按此读写）
-            @"outline_mode": sOverlayActive ? @"self_overlay" : @"not_installed",
+            @"outline_mode": sCfgEnabled ? @"vanilla_fallback" : @"off",
             @"outline_active_route": sActiveRoute,
             @"outline_program_clone_ready": @(sHookReady),
             @"outline_shader_signature": sDescriptor ?: @"none",
             @"outline_draw_intercepts": @(gCalenorOutlineHits),
-            @"outline_color_applied": @(sCfgEnabled ? 1 : 0),
+            @"outline_color_applied": @0,
             @"outline_width_px": @(sWidthPx),
             // 标准方块选中描边框（颜色 + 粗细可调；直接绑定配置项）
             @"outline_style": @"selection_box",
             @"outline_color_hex": sCfgHex,
             // 自绘覆盖层状态
-            @"outline_route": sOverlayActive ? @"self_overlay_real_hit" : @"vtable_bypass",
+            @"outline_route": sActiveRoute,
             @"outline_overlay_active": @(sOverlayActive ? 1 : 0),
             @"outline_camera_status": sCameraStatusText,
             @"outline_target_block": sTargetBlockText ?: @"none",

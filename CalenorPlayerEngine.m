@@ -262,6 +262,8 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
         s = [[CalenorPlayerEngine alloc] init];
         s.index = -1;
         s.loopQueue = YES; // 旧「列表循环」默认；持续漫游由供曲方置 NO
+        s.tuneSpeed = 1.0; // 关键：ObjC 零初始化默认是 0，曾导致起播后 rate 被写成 0 而“无声播放”
+        s.tunePitchFollows = NO;
         s.workQueue = dispatch_queue_create("com.yxtools.player-engine", DISPATCH_QUEUE_SERIAL);
         s.volumeQueue = dispatch_queue_create("com.yxtools.player-volume", DISPATCH_QUEUE_SERIAL);
         // R107：启动读回用户上次音量（0 合法）；首次无存档才落 0.40。不再每次启动强制覆盖成 0.40。
@@ -317,12 +319,18 @@ static NSArray<NSDictionary *> *CalenorXParseLRC(NSString *lrc) {
     AVAudioSession *se = [AVAudioSession sharedInstance];
     // r7：类别与选项已是目标值时不再重复 setCategory。
     // setCategory 会触发系统重配混音管线（数十毫秒级），切歌热路径上重复调用是可感知的卡顿源。
+    NSError *catErr = nil;
     if (![se.category isEqualToString:AVAudioSessionCategoryPlayback] ||
         (se.categoryOptions & AVAudioSessionCategoryOptionMixWithOthers) == 0) {
-        [se setCategory:AVAudioSessionCategoryPlayback
-            withOptions:AVAudioSessionCategoryOptionMixWithOthers error:NULL];
+        if (![se setCategory:AVAudioSessionCategoryPlayback
+                  withOptions:AVAudioSessionCategoryOptionMixWithOthers error:&catErr]) {
+            NSLog(@"[CalenorPlayer] AVAudioSession setCategory failed: %@", catErr.localizedDescription ?: @"unknown");
+        }
     }
-    [se setActive:YES error:NULL]; // 每次起播仍断言：游戏可能只停用会话而不改类别（见 v1.9.12d 真机结论）
+    NSError *actErr = nil;
+    if (![se setActive:YES error:&actErr]) { // 每次起播仍断言：游戏可能只停用会话而不改类别
+        NSLog(@"[CalenorPlayer] AVAudioSession setActive failed: %@", actErr.localizedDescription ?: @"unknown");
+    }
     _sessionConfigured = YES;
 }
 
@@ -797,6 +805,9 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
 // 冷启动从 CalenorConfig 回读全局档（只读一次；之后以 DgTuneUpdate 推来的值为准）。
 - (void)loadSoundTuningFromConfigIfNeeded {
     if (self.tuneLoaded) return;
+    // 先落安全默认 1.0：配置键缺失/配置未初始化时不能再把 tuneSpeed 留在 0。
+    self.tuneSpeed = 1.0;
+    self.tunePitchFollows = NO;
     self.tuneLoaded = YES;
     id root = [[CalenorConfig shared] objectForKey:@"dango_sound_tuning" default:nil];
     if (![root isKindOfClass:[NSDictionary class]]) return;
@@ -816,6 +827,13 @@ static inline CGFloat CalenorBalancedMusicGain(CGFloat value) {
 - (void)reapplySoundTuning {
     [self loadSoundTuningFromConfigIfNeeded];
     CGFloat speed = self.tuneSpeed;
+    // 防御脏配置/未初始化：rate 只能落在 0.5–2.0，绝不允许 0（0 会让 AVPlayer/AVAudioPlayer 静音停住）。
+    if (!isfinite(speed) || speed <= 0.0) {
+        speed = 1.0;
+        self.tuneSpeed = 1.0;
+    }
+    speed = MIN(2.0, MAX(0.5, speed));
+    self.tuneSpeed = speed;
     // 远程路径：AVPlayer.rate。
     // 只在「正在播放」时写 rate——AVPlayer 语义下，暂停态写 rate 会立刻起播（不是保存待用）。
     if (self.player) {

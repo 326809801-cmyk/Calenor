@@ -55,6 +55,12 @@ double MGRenderStateFocusIntensity(void);
 double MGRenderStateTestPhase(void);
 void MGRenderStateSetQualityDivisor(int divisor);
 int MGRenderStateQualityDivisor(void);
+// L3/L4：性能模式只降低模糊/聚焦的采样数与处理分辨率，不关闭效果。
+// normal = 半分辨率 + 7 采样；performance = 1/4 分辨率 + 5 采样。
+void MGRenderStateSetBlurPerformanceMode(BOOL performanceMode);
+BOOL MGRenderStateBlurPerformanceMode(void);
+void MGRenderStateSetBlurSampleCount(int count);
+int MGRenderStateBlurSampleCount(void);
 
 // 重构模糊（reconstruction12）取证/状态：触发源、角速度、快门像素、静止跳过帧、性能旁路、NeighborMax latch。
 void MGRenderStateSetTriggerSource(int source); // 0=none 1=camera（触摸兜底已删除）

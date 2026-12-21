@@ -459,8 +459,10 @@ static NSString *CalenorVinylQualityFromConfig(void) {
     if (!_card) return;
     CGFloat W = _card.bounds.size.width, H = _card.bounds.size.height;
     BOOL wide = (W >= 700.0 && H >= 430.0);
+    // 手机竖屏（窄宽度）底栏三组横排必重叠：改用三段纵向布局（进度/控制键/音量），并适当增加底栏高度。
+    BOOL compactBottom = (!wide && W < 560.0);
     CGFloat topH = 58.0;
-    CGFloat botH = wide ? 148.0 : 118.0;
+    CGFloat botH = compactBottom ? 150.0 : (wide ? 148.0 : 118.0);
 
     _backBtn.frame = CGRectMake(12, 12, 42, 34);
     _qualityBtn.frame = CGRectMake(W - 224, 14, 102, 30);
@@ -469,10 +471,11 @@ static NSString *CalenorVinylQualityFromConfig(void) {
     if (!wide) {
         // C1：手机端顶部模式条上压、字号变小；音质/音效 pill 同步收窄。
         _backBtn.frame = CGRectMake(12, 10, 38, 30);
-        _chipBtn.frame = CGRectMake(58, 11, MAX(76.0, W - 58 - 210.0), 26);
-        _chipBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-        _qualityBtn.frame = CGRectMake(W - 206, 12, 96, 26);
+        _qualityBtn.frame = CGRectMake(W - 204, 12, 92, 26);
         _soundBtn.frame = CGRectMake(W - 104, 12, 92, 26);
+        // 顶部条宽度按音质按钮起点反推，避免窄竖屏“正在播放”压住音质 pill。
+        _chipBtn.frame = CGRectMake(58, 11, MAX(20.0, (W - 204) - 58 - 8), 26);
+        _chipBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
     }
 
     CGFloat cy = topH, ch = MAX(120.0, H - topH - botH);
@@ -570,17 +573,28 @@ static NSString *CalenorVinylQualityFromConfig(void) {
         // 中间组四键居中：切换歌词 / 上一首 / 播放暂停 / 下一首；键宽 40、播放 50、间距 10。
         _lyricBtn.hidden = NO;
         CGFloat cx = W / 2.0;
-        _lyricBtn.frame = CGRectMake(cx - 100.0, by + 34.0, 40, 40);
-        _prevBtn.frame = CGRectMake(cx - 50.0, by + 34.0, 40, 40);
-        _playBtn.frame = CGRectMake(cx - 10.0, by + 30.0, 50, 46);
-        _nextBtn.frame = CGRectMake(cx + 50.0, by + 34.0, 40, 40);
-
-        _volIcon.frame = CGRectMake(16.0, by + 42.0, 17, 17);
-        _volSlider.frame = CGRectMake(38.0, by + 34.0, 74.0, 30);
-
-        _progress.frame = CGRectMake(W - 142.0, by + 42.0, 118.0, 26);
-        _timeCur.frame = CGRectMake(W - 142.0, by + 20.0, 44, 14);
-        _timeTot.frame = CGRectMake(W - 94.0, by + 20.0, 44, 14);
+        if (compactBottom) {
+            // 手机竖屏/窄宽度：进度行（全域）→ 控制键行 → 音量行，互不重叠。
+            _timeCur.frame = CGRectMake(14.0, by + 10.0, 44, 14);
+            _progress.frame = CGRectMake(58.0, by + 4.0, MAX(80.0, W - 116.0), 26);
+            _timeTot.frame = CGRectMake(W - 58.0, by + 10.0, 44, 14);
+            _lyricBtn.frame = CGRectMake(cx - 100.0, by + 48.0, 40, 40);
+            _prevBtn.frame = CGRectMake(cx - 50.0, by + 48.0, 40, 40);
+            _playBtn.frame = CGRectMake(cx - 10.0, by + 44.0, 50, 46);
+            _nextBtn.frame = CGRectMake(cx + 50.0, by + 48.0, 40, 40);
+            _volIcon.frame = CGRectMake(18.0, by + 116.0, 17, 17);
+            _volSlider.frame = CGRectMake(42.0, by + 108.0, MAX(80.0, W - 84.0), 30);
+        } else {
+            _lyricBtn.frame = CGRectMake(cx - 100.0, by + 34.0, 40, 40);
+            _prevBtn.frame = CGRectMake(cx - 50.0, by + 34.0, 40, 40);
+            _playBtn.frame = CGRectMake(cx - 10.0, by + 30.0, 50, 46);
+            _nextBtn.frame = CGRectMake(cx + 50.0, by + 34.0, 40, 40);
+            _volIcon.frame = CGRectMake(16.0, by + 42.0, 17, 17);
+            _volSlider.frame = CGRectMake(38.0, by + 34.0, 74.0, 30);
+            _progress.frame = CGRectMake(W - 142.0, by + 42.0, 118.0, 26);
+            _timeCur.frame = CGRectMake(W - 142.0, by + 20.0, 44, 14);
+            _timeTot.frame = CGRectMake(W - 94.0, by + 20.0, 44, 14);
+        }
     }
     if (_soundPanel && !_soundPanel.hidden) {
         CGFloat pw = MIN(380.0, W - 24.0);
@@ -1418,9 +1432,10 @@ static NSString *CalenorVinylQualityFromConfig(void) {
     }
     NSMutableArray<UILabel *> *labels = [NSMutableArray arrayWithCapacity:need];
     // F4：窄屏右列三句（或占位）在歌词区内垂直居中；宽屏维持顶部对齐，逐字不变。
-    CGFloat rowH = wide ? 26.0 : 28.0;
+    // 手机横屏高度很矮时按可用高度压缩三句行高，避免第 3 句被裁掉/挤进底栏。
+    CGFloat rowH = wide ? 26.0 : MIN(28.0, MAX(18.0, floor(availH / 3.0)));
     CGFloat blockH = count > 0 ? (CGFloat)(hi - lo + 1) * rowH : 20.0;
-    CGFloat y = wide ? 20.0 : MAX(8.0, (availH - blockH) / 2.0);
+    CGFloat y = wide ? 20.0 : MAX(0.0, (availH - blockH) / 2.0);
     NSUInteger used = 0;
     if (count == 0) {
         UILabel *l = _lyricPool[0];
@@ -1440,7 +1455,7 @@ static NSString *CalenorVinylQualityFromConfig(void) {
         for (NSInteger global = lo; global <= hi; global++) {
             UILabel *l = _lyricPool[used];
             l.frame = CGRectMake(18, y, lw, rowH);
-            l.font = [UIFont systemFontOfSize:wide ? 14.0 : 12.5 weight:UIFontWeightRegular];
+            l.font = [UIFont systemFontOfSize:(wide ? 14.0 : MAX(10.0, MIN(12.5, rowH - 6.0))) weight:UIFontWeightRegular];
             l.textColor = CalenorTheme.secondaryLabelColor;
             l.alpha = wide ? 1.0 : 0.45; // C6：手机端上下句低透明更小，当前行在 highlight 提至全亮
             l.textAlignment = NSTextAlignmentLeft;
@@ -1470,14 +1485,16 @@ static NSString *CalenorVinylQualityFromConfig(void) {
     }
     BOOL wide = (_card.bounds.size.width >= 700.0 && _card.bounds.size.height >= 430.0);
     if (old && previous != idx) {
+        CGFloat oldH = old.frame.size.height;
         old.textColor = CalenorTheme.secondaryLabelColor;
-        old.font = [UIFont systemFontOfSize:wide ? 14.5 : 12.5 weight:UIFontWeightRegular];
+        old.font = [UIFont systemFontOfSize:(wide ? 14.5 : MAX(10.0, MIN(12.5, oldH - 6.0))) weight:UIFontWeightRegular];
         old.alpha = wide ? 1.0 : 0.45;
     }
     if (!current) return;
+    CGFloat curH = current.frame.size.height;
     current.textColor = [[CalenorTheme shared] accentColor];
     current.alpha = 1.0;
-    current.font = [UIFont systemFontOfSize:wide ? 16.0 : 14.5 weight:UIFontWeightSemibold];
+    current.font = [UIFont systemFontOfSize:(wide ? 16.0 : MAX(11.0, MIN(14.5, curH - 4.0))) weight:UIFontWeightSemibold];
     CGFloat target = current.frame.origin.y - (_lyricScroll.bounds.size.height - current.frame.size.height) / 2.0;
     target = MAX(0, MIN(target, MAX(0, _lyricScroll.contentSize.height - _lyricScroll.bounds.size.height)));
     [_lyricScroll setContentOffset:CGPointMake(0, target) animated:YES];

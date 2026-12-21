@@ -180,8 +180,8 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 - (double)lastFrameCostMs { return _lastFrameCostMs; }
 - (BOOL)gpuBypassed { return MGRenderStateIsBypassed(); }
 - (double)publishedIntensityMaxLastSecond { return _intensityMaxRecent; }
-- (NSString *)kernel { return _glesActive ? @"gles_history_dir_focus" : @"ca_motion_trail"; }
-- (NSString *)mixSource { return _glesActive ? @"gles_cur+h0+h1+h2+focus" : @"backdrop_blur+streak"; }
+- (NSString *)kernel { return _glesActive ? @"gles_halfpool_dir_focus" : @"ca_motion_trail"; }
+- (NSString *)mixSource { return _glesActive ? @"gles_halfpool_single_composite" : @"backdrop_blur+streak"; }
 - (double)compositeMaxAlpha { return kMotionMaxBlurAlpha; }
 - (NSString *)fovSource { return _fovAssumed ? @"assumed" : @"game"; }
 - (double)dtNorm { return _dtNorm; }
@@ -212,8 +212,12 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 - (int)idleFramesSkipped { return MGRenderStateIdleFramesSkipped(); }
 - (BOOL)perfBypass { return MGRenderStatePerfBypass(); }
 - (BOOL)neighborMaxSeen { return NO; }
-- (int)tileSize { return 0; }
-- (int)sampleCount { return _glesActive ? 16 : 2; }
+- (int)tileSize { return 0; /* 新管线无 tile/neighbor-max 中间纹理 */ }
+- (int)sampleCount {
+    if (!_glesActive) return 2;
+    int count = MGRenderStateBlurSampleCount();
+    return count > 0 ? count : 7;
+}
 - (int)uiTouchRejectedCount { return 0; }
 - (int)entryFramebuffer { return _glesActive ? MGRenderStateEntryFramebuffer() : 0; }
 - (int)compositeFramebuffer { return _glesActive ? MGRenderStateCompositeFramebuffer() : 0; }
@@ -254,8 +258,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
         [self wakeDisplayLink];
         return;
     }
-    // 性能模式优先：不允许在性能模式中启动任何合成工作。
-    if ([CalenorConfig shared].perfMode) return;
+    // L3/L4：性能模式不再直接关闭模糊/聚焦，而是在渲染线程降低分辨率与采样数。
     _running = YES;
     _bypassHandled = NO;
     _applicationActive = [UIApplication sharedApplication].applicationState == UIApplicationStateActive;
@@ -297,10 +300,10 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
         return;
     }
     if (!_running) return;
-    if ([CalenorConfig shared].perfMode) {
-        if (_hooksActive || _displayLink || _overlayWindow || _overlayView) [self deactivateHooks];
-        return;
-    }
+    BOOL perf = [CalenorConfig shared].perfMode;
+    MGRenderStateSetBlurPerformanceMode(perf);
+    MGRenderStateSetBlurSampleCount(perf ? 5 : 7);
+    MGRenderStateSetQualityDivisor(perf ? 4 : 2);
     [self applyMasterState];
     if (_glesActive && _hooksActive) {
         MGGLESBlurSetActive([MGSettings sharedSettings].masterEnabled ? YES : NO);
@@ -356,10 +359,6 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 
 - (void)applyMasterState {
     if (!_running) return;
-    if ([CalenorConfig shared].perfMode) {
-        [self deactivateHooks];
-        return;
-    }
     if ([MGSettings sharedSettings].masterEnabled) {
         [self activateHooks];
     } else {
@@ -369,9 +368,16 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
 
 - (void)activateHooks {
     if (_hooksActive) return;
-    if ([CalenorConfig shared].perfMode) return;
     _hooksActive = YES;
-    // R89：优先 MotionBlur 同款 GLES presentFramebuffer 后处理；失败回退下方 CABackdropLayer 覆盖层。
+    BOOL perf = [CalenorConfig shared].perfMode;
+    MGRenderStateSetBlurPerformanceMode(perf);
+    MGRenderStateSetBlurSampleCount(perf ? 5 : 7);
+    MGRenderStateSetQualityDivisor(perf ? 4 : 2);
+    MGRenderStateSetPerfBypass(NO);
+    MGRenderStateSetNeighborMaxSeen(NO);
+    // L3/L4：先探测 Metal 通道并记录阻塞原因（无已验证帧输入/输出契约，恒不安装钩子/不建纹理）；
+    // 再走当前已验证的 GLES presentFramebuffer 通道，失败才回退覆盖层。
+    (void)MGMetalBlurInstall();
     BOOL gles = MGGLESBlurInstall();
     _glesActive = gles;
     if (gles) {
@@ -379,8 +385,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
         [self removeOverlay];
         MGRenderStateSetHookInstalled(YES);
         MGRenderStateSetPath(@"gles_postprocess");
-        MGRenderStateSetStatus(@"动态模糊就绪：GLES 后处理（4 帧历史 + 方向拖影 + 聚焦）");
-        MGRenderStateSetQualityDivisor(1);
+        MGRenderStateSetStatus(@"动态模糊就绪：GLES 半分辨率池 + 单次合成（7 采样 / 性能 5 采样）");
         MGRenderStateSetAccumReady(YES);
         MGRenderStateSetTargetLayer(NULL);
         MGRenderStateSetEncoderDispatched(NO);
@@ -446,6 +451,8 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     MGRenderStateSetHookInstalled(NO);
     MGRenderStateSetEncoderDispatched(NO);
     MGRenderStateSetQualityDivisor(4);
+    MGRenderStateSetBlurPerformanceMode(NO);
+    MGRenderStateSetBlurSampleCount(0);
     MGRenderStateSetAccumReady(NO);
     MGRenderStatePublish(0.0, 0.0, 0.0, -1.0);
     MGRenderStatePublishRotation(0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0);
@@ -554,6 +561,11 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
         CalenorPerfSubsysEnd(CalenorPerfSubsysBlur);
         return;
     }
+    BOOL perfModeNow = [CalenorConfig shared].perfMode;
+    MGRenderStateSetBlurPerformanceMode(perfModeNow);
+    MGRenderStateSetBlurSampleCount(perfModeNow ? 5 : 7);
+    MGRenderStateSetQualityDivisor(perfModeNow ? 4 : 2);
+    MGRenderStateSetPerfBypass(NO);
     // R89：GLES 路径若连续失败触发 bypass，则卸载钩子并回退到覆盖层（单后端，不双开）。
     if (_glesActive && MGGLESBlurIsBypassed()) {
         _glesActive = NO;
@@ -765,8 +777,8 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     NSString *adaptive = @"static";
     if (!boundsValid || (active && !overlayReady)) adaptive = @"unavailable";
     else if (testing) adaptive = @"test";
-    else if (_publishedIntensity > 0.02) adaptive = @"motion";
-    else if (focusBlurAlpha > 0.01) adaptive = @"focus";
+    else if (_publishedIntensity > 0.02) adaptive = perfModeNow ? @"motion-perf" : @"motion";
+    else if (focusBlurAlpha > 0.01) adaptive = perfModeNow ? @"focus-perf" : @"focus";
     if (_adaptiveState == nil || ![_adaptiveState isEqualToString:adaptive]) _adaptiveState = adaptive;
 
     // ---- 静止跳过：合成层隐藏时不写图层，link 降频；旋转/测试时恢复原生刷新率 ----
@@ -1223,6 +1235,10 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
         double motionTarget = 0.0;
         if (settings.masterEnabled && _publishedIntensity > 0.02) {
             motionTarget = 3.0 + 8.0 * fmin(1.0, _publishedIntensity); // 轻微方向拖影（3~11pt）
+        }
+        if ([CalenorConfig shared].perfMode) {
+            radius *= 0.72; // 覆盖层兜底路径在性能模式下降低模糊半径，不直接关闭
+            motionTarget *= 0.65;
         }
         _smoothedTrial += (motionTarget - _smoothedTrial) * 0.14;
         double motionRadius = _smoothedTrial;

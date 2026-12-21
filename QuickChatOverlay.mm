@@ -5,20 +5,9 @@
 // → 触摸穿透到游戏本体。这是「不碰原版任何行为」的根基（§1.2）。
 // ============================================================
 #import "QuickChatOverlay.h"
+#import <math.h>
 
-// iOS 13+ 场景化取 keyWindow（替代已弃用的 [UIApplication sharedApplication].keyWindow）
-static UIWindow *qc_keyWindow(void) {
-    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
-        if ([s isKindOfClass:[UIWindowScene class]]) {
-            for (UIWindow *win in ((UIWindowScene *)s).windows) {
-                if (win.isKeyWindow) return win;
-            }
-        }
-    }
-    return nil;
-}
-
-// R120：快捷发言悬浮层必须挂在“游戏主窗”，绝不能挂在菜单/面板/插件窗上（面板关闭隐藏窗会把快捷发言一起带走）。
+// A4：同场景优先可见前台宿主；菜单/面板/插件窗（包括旧 keyWindow）一律不作为宿主。
 static BOOL qc_isPluginWindow(UIWindow *w) {
     if (!w) return YES;
     NSString *cn = NSStringFromClass([w class]) ?: @"";
@@ -32,15 +21,36 @@ static BOOL qc_isPluginWindow(UIWindow *w) {
     if (w.windowLevel >= UIWindowLevelAlert) return YES; // 插件面板/HUD 窗一般在 Alert 以上
     return NO;
 }
+
+static UIWindowScene *qc_preferredScene(void) {
+    UIWindowScene *fallback = nil;
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (!fallback) fallback = ws;
+        if (ws.activationState == UISceneActivationStateForegroundActive) return ws;
+    }
+    return fallback;
+}
+
 static UIWindow *qc_gameHostWindow(void) {
     if (![NSThread isMainThread]) return nil;
     UIWindow *best = nil;
+    CGFloat bestArea = 0.0;
     for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
         if (![s isKindOfClass:[UIWindowScene class]]) continue;
-        for (UIWindow *win in ((UIWindowScene *)s).windows) {
-            if (!win || win.hidden || !win.rootViewController) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (ws.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *win in ws.windows) {
+            if (!win || win.hidden || win.alpha <= 0.01 || !win.rootViewController) continue;
+            if (win.bounds.size.width < 16.0 || win.bounds.size.height < 16.0) continue;
             if (qc_isPluginWindow(win)) continue;
-            if (!best || win.bounds.size.width * win.bounds.size.height > best.bounds.size.width * best.bounds.size.height) best = win;
+            CGFloat area = win.bounds.size.width * win.bounds.size.height;
+            if (!best || area > bestArea + 1.0 ||
+                (fabs(area - bestArea) <= 1.0 && win.isKeyWindow && !best.isKeyWindow)) {
+                best = win;
+                bestArea = area;
+            }
         }
     }
     return best;
@@ -72,6 +82,8 @@ static UIWindow *qc_gameHostWindow(void) {
 @property (nonatomic, strong)           QCOverlayPassView *container;
 @property (nonatomic, strong, nullable) UIView            *toast;
 @property (nonatomic, assign)           BOOL              attached;
+- (void)syncContainerFrame;
+- (void)environmentDidChange:(nullable NSNotification *)note;
 @end
 
 @implementation QuickChatOverlay
@@ -93,16 +105,74 @@ static UIWindow *qc_gameHostWindow(void) {
         // 结果悬浮按钮/「完成设置」/toast 全被 Auto Layout 压成 0 尺寸：添加后看不见按钮、点不动、toast 也不显示。
         _container.translatesAutoresizingMaskIntoConstraints = YES;
         _container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(environmentDidChange:)
+                   name:UIApplicationDidBecomeActiveNotification object:nil];
+        [nc addObserver:self selector:@selector(environmentDidChange:)
+                   name:UIWindowSceneDidActivateNotification object:nil];
+        [nc addObserver:self selector:@selector(environmentDidChange:)
+                   name:UIDeviceOrientationDidChangeNotification object:nil];
     }
     return self;
 }
 
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)environmentDidChange:(nullable NSNotification *)note {
+    (void)note;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self environmentDidChange:nil]; });
+        return;
+    }
+    [self attachToWindow:nil];
+    [self syncContainerFrame];
+}
+
+- (void)syncContainerFrame {
+    if (self.hostWindow) {
+        if (!CGRectEqualToRect(self.container.frame, self.hostWindow.bounds)) {
+            self.container.frame = self.hostWindow.bounds;
+        }
+        return;
+    }
+    if (self.ownWindow) {
+        UIWindowScene *scene = self.ownWindow.windowScene;
+        CGRect b = scene ? scene.coordinateSpace.bounds : [UIScreen mainScreen].bounds;
+        if (!CGRectEqualToRect(self.ownWindow.frame, b)) {
+            self.ownWindow.frame = b;
+            self.ownWindow.rootViewController.view.frame = b;
+        }
+        if (!CGRectEqualToRect(self.container.frame, self.ownWindow.bounds)) {
+            self.container.frame = self.ownWindow.bounds;
+        }
+    }
+}
+
 - (void)attachToWindow:(nullable UIWindow *)hostWindow {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self attachToWindow:hostWindow]; });
+        return;
+    }
     UIWindow *target = hostWindow;
+    // 不信任任何菜单/面板/隐藏窗作为宿主（包括旧 keyWindow）；无效时回落到同场景前台可见游戏窗。
+    if (target && (qc_isPluginWindow(target) || target.hidden || target.alpha <= 0.01 || !target.rootViewController)) target = nil;
+    if (target.windowScene && target.windowScene.activationState != UISceneActivationStateForegroundActive) target = nil;
     if (!target) target = qc_gameHostWindow();
-    // 已挂在正确的游戏主窗上则幂等返回
-    if (self.attached && target && target == self.hostWindow && self.container.superview == target) return;
-    if (self.attached && target == nil && self.ownWindow && self.container.superview == self.ownWindow) return;
+
+    if (self.attached && target && target == self.hostWindow && self.container.superview == target) {
+        [self syncContainerFrame];
+        [target bringSubviewToFront:self.container];
+        return;
+    }
+    if (self.attached && target == nil && self.ownWindow && self.container.superview == self.ownWindow) {
+        UIWindowScene *preferred = qc_preferredScene();
+        if (!preferred || self.ownWindow.windowScene == preferred || !self.ownWindow.windowScene) {
+            [self syncContainerFrame];
+            return;
+        }
+    }
 
     // 迁移：从旧宿主/旧窗摘除，再挂到新目标（避免旧宿主是面板窗，关闭面板时一起隐藏）
     [self.container removeFromSuperview];
@@ -116,20 +186,12 @@ static UIWindow *qc_gameHostWindow(void) {
     if (target != nil) {
         self.hostWindow = target;
         self.container.frame = target.bounds;
+        self.container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [target addSubview:self.container];
         [target bringSubviewToFront:self.container];
     } else {
+        UIWindowScene *scene = qc_preferredScene();
         UIWindow *w = nil;
-        UIWindowScene *scene = nil;
-        if (@available(iOS 13.0, *)) {
-            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-                if ([sc isKindOfClass:[UIWindowScene class]] &&
-                    sc.activationState == UISceneActivationStateForegroundActive) {
-                    scene = (UIWindowScene *)sc;
-                    break;
-                }
-            }
-        }
         if (scene != nil) {
             w = [[UIWindow alloc] initWithWindowScene:scene];
             w.frame = scene.coordinateSpace.bounds;
@@ -147,7 +209,7 @@ static UIWindow *qc_gameHostWindow(void) {
         self.ownWindow = w;
     }
     self.attached = YES;
-    NSLog(@"[QuickChat] 悬浮层已挂载：%@", self.hostWindow ? @"游戏主窗" : @"自建window");
+    NSLog(@"[QuickChat] 悬浮层已挂载：%@", self.hostWindow ? @"前台游戏主窗" : @"自建window");
 }
 
 - (void)addSubviewTopmost:(UIView *)view {
@@ -163,13 +225,10 @@ static UIWindow *qc_gameHostWindow(void) {
 }
 
 - (UIViewController *)presentingViewController {
-    UIWindow *w = self.hostWindow ?: self.ownWindow;
+    // A4：只从当前宿主/自建窗或同场景前台游戏窗取 VC，绝不回退到可能属于菜单面板的 keyWindow。
+    UIWindow *w = self.hostWindow ?: qc_gameHostWindow() ?: self.ownWindow;
     UIViewController *vc = w.rootViewController;
-    if (vc == nil) {
-        w = qc_keyWindow();
-        vc = w.rootViewController;
-    }
-    // 顺着 presented 链找最顶层；正在收起的跳过
+    if (!vc) return nil;
     while (vc.presentedViewController != nil &&
            !vc.presentedViewController.isBeingDismissed) {
         vc = vc.presentedViewController;

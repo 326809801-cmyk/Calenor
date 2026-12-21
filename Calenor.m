@@ -166,6 +166,7 @@ static void CalenorBootPoke(void);
 @property (nonatomic, strong) FloatingBallView *ballView;
 - (void)show;
 - (void)hide;
+- (void)yx_clampBallToVisibleArea;
 + (void)yx_installBootObservers;
 + (void)yx_removeBootObservers;
 + (void)yx_bootPokeNote;
@@ -221,16 +222,51 @@ static FloatingBallWindow *sharedWindow = nil;
         [ball addGestureRecognizer:pan];
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:sharedWindow action:@selector(handleTap)];
         [ball addGestureRecognizer:tap];
+        [[NSNotificationCenter defaultCenter] addObserver:sharedWindow
+                                                 selector:@selector(yx_clampBallToVisibleArea)
+                                                     name:UIDeviceOrientationDidChangeNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:sharedWindow
+                                                 selector:@selector(yx_clampBallToVisibleArea)
+                                                     name:UIWindowSceneDidActivateNotification object:nil];
         // 球位置统一走 Config（plist 单一来源；旧 FB_X/FB_Y 仅由 Config 一次性回退读取，此处不再直写旧键）。
         CGPoint savedPos = [[CalenorConfig shared] ballPosition];
-        CGSize screenSize = [UIScreen mainScreen].bounds.size;
-        if (savedPos.x > 20.0 && savedPos.x < screenSize.width - 20.0 && savedPos.y > 20.0 && savedPos.y < screenSize.height - 20.0) {
-            sharedWindow.center = savedPos;
+        CGRect visible = CalenorHUDVisibleBounds(yxBallRootVC.view);
+        CGFloat hw = sharedWindow.frame.size.width / 2.0, hh = sharedWindow.frame.size.height / 2.0;
+        if (savedPos.x > 1.0 || savedPos.y > 1.0) {
+            sharedWindow.center = CGPointMake(MAX(CGRectGetMinX(visible) + hw, MIN(CGRectGetMaxX(visible) - hw, savedPos.x)),
+                                              MAX(CGRectGetMinY(visible) + hh, MIN(CGRectGetMaxY(visible) - hh, savedPos.y)));
         } else {
-            sharedWindow.center = CGPointMake(40.0, 150.0); // 横屏左侧偏上的安全默认位
+            sharedWindow.center = CGPointMake(CGRectGetMinX(visible) + hw + 4.0, CGRectGetMinY(visible) + 120.0 + hh);
         }
+        [sharedWindow yx_clampBallToVisibleArea];
     });
     return sharedWindow;
+}
+
+- (void)yx_clampBallToVisibleArea {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self yx_clampBallToVisibleArea]; });
+        return;
+    }
+    __weak typeof(self) wself = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(wself) s = wself;
+        if (!s || !s.ballView) return;
+        UIView *ref = s.rootViewController.view ?: s;
+        CGRect visible = CalenorHUDVisibleBounds(ref);
+        CGFloat hw = s.frame.size.width / 2.0, hh = s.frame.size.height / 2.0;
+        CGFloat minX = CGRectGetMinX(visible) + hw, maxX = CGRectGetMaxX(visible) - hw;
+        CGFloat minY = CGRectGetMinY(visible) + hh, maxY = CGRectGetMaxY(visible) - hh;
+        if (minX > maxX) minX = maxX = CGRectGetMidX(visible);
+        if (minY > maxY) minY = maxY = CGRectGetMidY(visible);
+        CGPoint c = s.center;
+        c.x = MAX(minX, MIN(maxX, c.x));
+        c.y = MAX(minY, MIN(maxY, c.y));
+        if (!CGPointEqualToPoint(c, s.center)) {
+            s.center = c;
+            [[CalenorConfig shared] setBallPosition:c];
+        }
+    });
 }
 
 - (void)show {
@@ -252,12 +288,11 @@ static FloatingBallWindow *sharedWindow = nil;
     if (!CGRectEqualToRect(self.frame, CGRectMake(0, 0, 68, 68))) {
         self.frame = CGRectMake(0, 0, 68, 68);
     }
-    UIScreen *yxScreen = self.windowScene ? self.windowScene.screen : [UIScreen mainScreen];
     CGPoint savedPos = [[CalenorConfig shared] ballPosition];
-    CGSize bs = yxScreen.bounds.size;
-    if (savedPos.x > 20.0 && savedPos.x < bs.width - 20.0 && savedPos.y > 20.0 && savedPos.y < bs.height - 20.0) {
+    if (savedPos.x > 1.0 || savedPos.y > 1.0) {
         self.center = savedPos;
     }
+    [self yx_clampBallToVisibleArea];
     CalenorNeuterWindowGates(self); // v1.9.2.1：清系统穿越手势
     self.hidden = NO; // 与对照样本一致：仅 hidden=NO 上屏，不调用 makeKeyAndVisible，避免抢占游戏键盘/触摸路由
 }
@@ -281,21 +316,26 @@ static FloatingBallWindow *sharedWindow = nil;
 
 - (void)handlePan:(UIPanGestureRecognizer *)gesture {
     // v1.9.2.1：球窗为 68x68 小窗，拖动=移动整窗 center；球在窗内固定 (12,12)。坐标一律屏幕坐标。
-    UIScreen *screen = self.windowScene ? self.windowScene.screen : [UIScreen mainScreen];
-    CGSize bounds = screen.bounds.size;
+    UIView *ref = self.rootViewController.view ?: self;
+    CGRect visible = CalenorHUDVisibleBounds(ref);
     CGFloat halfW = self.frame.size.width / 2.0;
     CGFloat halfH = self.frame.size.height / 2.0;
+    CGFloat minX = CGRectGetMinX(visible) + halfW, maxX = CGRectGetMaxX(visible) - halfW;
+    CGFloat minY = CGRectGetMinY(visible) + halfH, maxY = CGRectGetMaxY(visible) - halfH;
+    if (minX > maxX) minX = maxX = CGRectGetMidX(visible);
+    if (minY > maxY) minY = maxY = CGRectGetMidY(visible);
     if (gesture.state == UIGestureRecognizerStateBegan) {
         originalCenter = self.center;
     } else if (gesture.state == UIGestureRecognizerStateChanged) {
         CGPoint translation = [gesture translationInView:gesture.view];
         CGPoint newCenter = CGPointMake(originalCenter.x + translation.x, originalCenter.y + translation.y);
-        newCenter.x = MAX(halfW + 4.0, MIN(bounds.width - halfW - 4.0, newCenter.x));
-        newCenter.y = MAX(halfH + 6.0, MIN(bounds.height - halfH - 6.0, newCenter.y));
+        newCenter.x = MAX(minX, MIN(maxX, newCenter.x));
+        newCenter.y = MAX(minY, MIN(maxY, newCenter.y));
         self.center = newCenter;
     } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
         CGPoint center = self.center;
-        center.x = (center.x < bounds.width / 2.0) ? (halfW + 6.0) : (bounds.width - halfW - 6.0); // 松手吸附左右边
+        center.x = (center.x < CGRectGetMidX(visible)) ? minX : maxX; // 松手吸附左右边
+        center.y = MAX(minY, MIN(maxY, center.y));
         [UIView animateWithDuration:0.2 animations:^{ self.center = center; }];
         [[CalenorConfig shared] setBallPosition:center];
     }
@@ -335,6 +375,19 @@ static FloatingBallWindow *sharedWindow = nil;
 // 第一批紧急修复：悬浮球启动器（主线程 + scene 就绪判断 + 有限次延迟重试 + scene 补绑 + HUD 只恢复一次）。
 static NSUInteger g_yxBootAttempt = 0;
 static BOOL g_yxBootFinished = NO;
+static void CalenorDeferredWarmup(NSUInteger tries) {
+    BOOL launchVisible = NO;
+    for (UIWindow *bw in [UIApplication sharedApplication].windows) {
+        if (!bw.hidden && [NSStringFromClass([bw class]) isEqualToString:@"CLNLaunchWindow"]) { launchVisible = YES; break; }
+    }
+    if (launchVisible && tries < 30) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ CalenorDeferredWarmup(tries + 1); });
+        return;
+    }
+    [CalenorMenuPanel warmUpIfNeeded];
+    [[CalenorTheme shared] prewarmNativeGlassIfNeeded];
+}
 static void CalenorBootstrapTick(void) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{ CalenorBootstrapTick(); });
@@ -342,8 +395,21 @@ static void CalenorBootstrapTick(void) {
     }
     if (g_yxBootFinished) return;
     g_yxBootAttempt++;
-    // R61：进程内首次 boot 时清掉上次崩溃可能残留的“启动页激活”标记，避免悬浮球永久不显示。
-    if (g_yxBootAttempt == 1) [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"calenor_launch_active"];
+    // R61：首次 boot 仅在没有现存启动页窗口时清掉上次崩溃残留的“启动页激活”标记。
+    // 旧实现无条件清零：若本次启动页已在屏（viewWillAppear 刚置 YES），会被当成上次残留清掉，
+    // 导致启动页上方又弹出悬浮球（观感像“两个动画”/启动页被打断）。
+    if (g_yxBootAttempt == 1) {
+        BOOL hasLaunchWindow = NO;
+        for (UIWindow *bw in [UIApplication sharedApplication].windows) {
+            if (!bw.hidden && [NSStringFromClass([bw class]) isEqualToString:@"CLNLaunchWindow"]) {
+                hasLaunchWindow = YES;
+                break;
+            }
+        }
+        if (!hasLaunchWindow) {
+            [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"calenor_launch_active"];
+        }
+    }
     FloatingBallWindow *w = [FloatingBallWindow shared];
     UIWindowScene *scene = CalenorActiveWindowScene();
     if (scene && w.windowScene == nil) {
@@ -367,9 +433,8 @@ static void CalenorBootstrapTick(void) {
         if (cfg.cpsEnabled) { [[CalenorCPSHUDManager shared] setEnabled:YES]; NSLog(@"[CalenorBoot] 恢复 CPS HUD"); }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            [CalenorMenuPanel warmUpIfNeeded];
-            // R107：启动后空闲预热共享原生 Clear 玻璃，避免首次开面板 materialize 尖峰
-            [[CalenorTheme shared] prewarmNativeGlassIfNeeded];
+            // 启动页还在屏时不要在主线程/GPU 上重建菜单与预热玻璃，避免与加载→视频/铺开动画争用造成卡顿。
+            CalenorDeferredWarmup(0);
         });
         NSLog(@"[CalenorBoot] 悬浮球启动完成（%@）attempt=%lu frame=%@ hidden=%d scene=%@ appWindows=%lu",
               ready ? @"scene-ready" : @"scene-nil-fallback",
@@ -463,8 +528,8 @@ __attribute__((constructor)) static void init() {
         CalenorBootstrapTick();
         [[CalenorEnvironmentProbe shared] startIfNeeded];
         [[CalenorDangoWelcome shared] install];
-        if ([MGSettings sharedSettings].masterEnabled && !yxConfig.perfMode) {
-            [[MGBlurEngine sharedEngine] start]; // 恢复用户开关；默认关闭，性能模式始终优先
+        if ([MGSettings sharedSettings].masterEnabled) {
+            [[MGBlurEngine sharedEngine] start]; // 恢复用户开关；默认关闭，性能模式走降采样质量档
         }
         [CalenorDangoSelfCheck scheduleBootProbe]; // -40 R11：不依赖音乐面板的启动探针
         [[QuickChatManager shared] installIfNeeded]; // R31：快捷发言悬浮层 + 恢复持久化按钮（主线程，幂等）

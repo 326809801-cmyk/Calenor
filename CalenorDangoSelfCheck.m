@@ -246,8 +246,9 @@ static UIVisualEffectView *CalenorSlotFx(UIView *panel) {
     };
     MGBlurEngine *mg = [MGBlurEngine sharedEngine];
     NSString *blurPath = @"none";
-    if ([mg.backend isEqualToString:@"Metal"]) blurPath = @"metal";
-    else if ([mg.backend isEqualToString:@"GLES"]) blurPath = @"gles";
+    NSString *backendLower = mg.backend.lowercaseString ?: @"";
+    if ([backendLower containsString:@"metal"]) blurPath = @"metal";
+    else if ([backendLower containsString:@"gles"]) blurPath = @"gles";
     r[@"motion_blur"] = @{
         @"on": @([MGSettings sharedSettings].masterEnabled),
         @"intensity": @([MGSettings sharedSettings].intensity),
@@ -259,14 +260,14 @@ static UIVisualEffectView *CalenorSlotFx(UIView *panel) {
         @"running": @(mg.running),
         // R20-P0 第三轮：链路取证——走哪条路 / 是否被 bypass 锁死 / 近 1 秒最大发布强度 / 每帧耗时。
         @"blur_path": blurPath,
-        @"blur_kernel": mg.kernel,
-        @"blur_mix_source": mg.mixSource,
+        @"blur_kernel": mg.kernel ?: @"",
+        @"blur_mix_source": mg.mixSource ?: @"",
         @"blur_composite_max_alpha": @(mg.compositeMaxAlpha),
         @"blur_gpu_bypassed": @(mg.gpuBypassed),
         @"blur_published_intensity_max_last_second": @(mg.publishedIntensityMaxLastSecond),
         @"blur_frame_cost_ms": @(mg.lastFrameCostMs),
         @"blur_velocity_max_px_last": @(mg.velocityMaxPxLast),
-        @"blur_fov_source": mg.fovSource,
+        @"blur_fov_source": mg.fovSource ?: @"",
         @"blur_dt_norm": @(mg.dtNorm),
         // A1 链路取证：相机驱动标记 / 末帧 yaw-pitch 增量 / GPU pass 是否真正派发 / 相机 hook 状态。
         @"blur_camera_driven_last": @(mg.cameraDrivenLast),
@@ -288,12 +289,12 @@ static UIVisualEffectView *CalenorSlotFx(UIView *panel) {
         // 性能自适应：当前采样 divisor / 帧成本预算 ms / 自适应状态机标签。
         @"blur_divisor_current": @(mg.qualityDivisor),
         @"blur_frame_cost_budget_ms": @(mg.frameCostBudgetMs),
-        @"blur_adaptive_state": mg.adaptiveState,
+        @"blur_adaptive_state": mg.adaptiveState ?: @"static",
         // 断链核验：滑杆值与引擎实时发布强度并列（一张截图判设置链是否断裂）。
         @"blur_slider_value": @([MGSettings sharedSettings].intensity),
         @"blur_engine_intensity": @(mg.publishedIntensity),
         // 重构模糊取证：触发源 / 角速度 / 快门像素 / 静止跳过帧 / 性能旁路 / NeighborMax latch / 砖边长 / 采样数。
-        @"blur_trigger_source": mg.triggerSource,
+        @"blur_trigger_source": mg.triggerSource ?: @"none",
         @"blur_camera_delta": @(mg.cameraDelta),
         @"blur_ui_touch_rejected_count": @(mg.uiTouchRejectedCount),
         @"blur_angular_speed_last": @(mg.angularSpeedLast),
@@ -428,7 +429,7 @@ static UIVisualEffectView *CalenorSlotFx(UIView *panel) {
                 @"corner_radius_pt": @(rr),
                 @"material_tag": CalenorSlotMaterialTag(winR, rr, poolB),
                 @"fx_effect_present": @(fxOn),
-                @"fx_backend": fx ? NSStringFromClass(fx.effect.class) : @"", // -42 R13：模糊后端标识（空=无 fx/Off）
+                @"fx_backend": (fx && fx.effect) ? (NSStringFromClass(fx.effect.class) ?: @"") : @"", // -42 R13：模糊后端标识（空=无 fx/Off）
                 @"veil_alpha": @(al),
             }];
         }

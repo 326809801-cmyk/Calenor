@@ -27,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// 写入新句：旧 current 轮换为 previous（同文本则原样返回，零成本早退）。
 /// 只在“换句”这一刻调用（由 lyric 漏斗触发），绝不每帧调用。
 - (void)pushText:(nullable NSString *)text atHostTime:(double)now;
+- (void)pushTimedText121:(NSString *)text atHostTime:(double)now;
 
 /// 清空上一句（离场结束、或停止播放时调用）
 - (void)clearPrevious;

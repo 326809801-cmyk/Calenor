@@ -107,6 +107,8 @@
 
 - (void)orientationDidChange {
     if (![NSThread isMainThread]) return;
+    // 旋转后先让宿主/自建窗同步新尺寸并重新评估同场景可见宿主，再按新安全区钳制按钮。
+    [[QuickChatOverlay shared] attachToWindow:nil];
     if (self.capsule) {
         QuickChatItem *item = self.currentItem;
         CGPoint c = item ? [self desiredCenterForItem:item] : self.capsule.center;

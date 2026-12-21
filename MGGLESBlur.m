@@ -9,21 +9,24 @@
 #import <math.h>
 #import <string.h>
 
-// R89：按 MotionBlur(7).dylib 逆向报告重写的 GLES 后处理动态模糊 + 聚焦。
-//   - Hook -[EAGLView presentFramebuffer]（method_setImplementation，保留原 IMP）；
-//   - 入口 FBO → gCurFBO/gCurTex（glBlitFramebuffer 抓帧，不再用 glCopyTexSubImage2D）；
-//   - 4 帧环形历史（半分辨率，gCurFBO 用 GL_LINEAR blit 写入；uH0/H1/H2 对应 N-1/N-2/N-3）；
-//   - 着色器：原版局部运动遮罩 + 历史累积 + 16-tap 方向模糊 + 新增 16-tap 黄金角聚焦盘；
-//   - gPostFBO 合成后 glBlitFramebuffer 写回入口 FBO，再调用原 present；
-//   - 完整保存/恢复 GL 状态（READ/DRAW FBO、viewport、program、array buffer、active texture、
-//     0..3 纹理/采样器绑定、colorMask、BLEND/DEPTH/CULL/SCISSOR/STENCIL、attrib 0..N-1）；
-//   - 运动方向/强度来自 Calenor 主线程相机采样（MGRenderState 原子量），不做 32×32 回读，
-//     避免每帧 GPU→CPU 同步卡顿；测试相位由 shader 合成方向，不依赖相机；
-//   - 渲染线程只读原子量 + 只跑 GL，不分配内存、不碰 UIKit；失败自动跳过并升级 bypass，
-//     由 MGBlurEngine 回退到 CABackdropLayer 覆盖层。
+// ============================================================================
+// L3/L4 重构：GLES 后处理动态模糊 + 聚焦（当前唯一有已验证帧输入/输出契约的通道）
 //
-// 说明：原版 MotionBlur 的 32×32 glReadPixels 运动估计与报告 §3.1 推荐一致地改为相机驱动；
-// 仍然保留 4 帧历史环、glBlitFramebuffer 抓帧/写回、完整 GL 状态保存与聚焦 shader。
+// 输入/输出通道（与旧版一致，不猜地址）：
+//   · Hook -[EAGLView presentFramebuffer]，在调用原 present 前拿到当前入口 FBO；
+//   · 读取 oldFBO + 当前 viewport；要求 GLES3、非 MSAA、oldFBO != 0；
+//   · 半分辨率（性能模式 1/4 分辨率）纹理池捕获当前帧 → 单次全屏合成直接写回 oldFBO。
+//
+// L3/L4 改动：
+//   1. 去掉 4 帧历史环与历史 blit，不再把旧帧直接叠加，避免重影/鬼影；
+//   2. 纹理池按 (宽, 高) 成对复用半分辨率/性能分辨率“输入+输出”纹理与 FBO，运行期不逐帧创建纹理；
+//   3. 合成 pass 在降采样目标上执行（普通半分辨率 7 采样 / 性能 1/4 分辨率 5 采样），再 LINEAR 放大写回入口 FBO；
+//      动态模糊按相机方向 + 角速度（shutterPx）做方向性加权采样；
+//   4. 聚焦用径向距离场 + smoothstep，半径/羽化/强度独立，和动态模糊共用同一组采样；
+//   5. 静止且未开聚焦时 MGRenderStateIsActive()=NO，钩子直接透传原帧、零 GL 工作；
+//   6. 性能模式由 MGRenderState 传下来：分辨率 1/4、采样 5，而非关闭效果。
+// 失败 3 次自动 bypass，由 MGBlurEngine 回退覆盖层；卸载请求在下一次渲染线程进入时释放 GL。
+// ============================================================================
 
 static const char *kMGBlurVS =
 "attribute vec2 p;\n"
@@ -37,75 +40,62 @@ static const char *kMGBlurVS =
 static const char *kMGBlurFS =
 "precision mediump float;\n"
 "varying vec2 vUV;\n"
-"uniform sampler2D uCur;\n"
-"uniform sampler2D uH0;\n"
-"uniform sampler2D uH1;\n"
-"uniform sampler2D uH2;\n"
-"uniform float uMixStrength;\n"
-"uniform vec2 uDir;\n"
-"uniform float uDirIntensity;\n"
+"uniform sampler2D uSrc;\n"
 "uniform float uAspect;\n"
+"uniform vec2 uDir;\n"
+"uniform float uMotion;\n"
+"uniform float uShutter;\n"
 "uniform float uFocusEnabled;\n"
 "uniform vec4 uFocus;\n"
-"uniform vec2 uFocusParams;\n"
-"vec3 disk16(vec2 uv, float r){\n"
-"  vec3 s = texture2D(uCur, uv).rgb;\n"
-"  for (float fi = 1.0; fi <= 16.0; fi += 1.0) {\n"
-"    float ang = fi * 2.39996323;\n"
-"    float rad = sqrt(fi / 16.0) * r;\n"
-"    vec2 off = vec2(cos(ang) / max(uAspect, 0.01), sin(ang)) * rad;\n"
-"    s += texture2D(uCur, clamp(uv + off, vec2(0.0), vec2(1.0))).rgb;\n"
-"  }\n"
-"  return s / 17.0;\n"
-"}\n"
+"uniform float uFocusIntensity;\n"
+"uniform float uSamples;\n"
 "void main(){\n"
-"  vec3 c = texture2D(uCur, vUV).rgb;\n"
-"  vec3 h0 = texture2D(uH0, vUV).rgb;\n"
-"  vec3 h1 = texture2D(uH1, vUV).rgb;\n"
-"  vec3 cOff1 = texture2D(uCur, (vUV + vec2(0.004, 0.0)) * vec2(1.0, 1.0)).rgb;\n"
-"  // R107：按相机运动方向 uDir 做一致的屏幕方向拖影（旧版沿径向符号采样，横向转视角时\n"
-"  // 屏幕中线两侧方向相反、边缘像“断出/扭曲”；方向模糊是运动模糊后处理的稳妥基线）。\n"
-"  vec2 rel = (vUV - 0.5) * vec2(uAspect, 1.0);\n"
-"  float rlen = length(rel);\n"
-"  float ic = clamp(uDirIntensity, 0.0, 1.0);\n"
-"  float drive = clamp(pow(max(ic, uMixStrength), 0.75), 0.0, 1.0);\n"
-"  float edgeK = clamp(rlen * 1.9, 0.18, 1.0);\n"
-"  float len = (0.0020 + 0.044 * drive) * edgeK;\n"
-"  vec2 mvec = vec2(uDir.x / max(uAspect, 0.01), uDir.y);\n"
-"  float mlen = length(mvec);\n"
-"  mvec = mlen > 1e-4 ? mvec / mlen : vec2(1.0, 0.0);\n"
-"  vec2 dirUV = mvec * len;\n"
-"  vec3 streak = vec3(0.0);\n"
-"  for (float fi = 0.0; fi < 14.0; fi += 1.0) {\n"
-"    float t = ((fi + 0.5) / 14.0) * 2.0 - 1.0;\n"
-"    vec2 suv = clamp(vUV + dirUV * t, vec2(0.0), vec2(1.0));\n"
-"    streak += texture2D(uCur, suv).rgb;\n"
+"  vec2 uv = vUV;\n"
+"  vec3 center = texture2D(uSrc, uv).rgb;\n"
+"  vec2 rel = (uv - 0.5) * vec2(uAspect, 1.0);\n"
+"  float d = length(rel);\n"
+"  // 聚焦：径向距离场 + 两侧 smoothstep 柔和过渡（中心清晰、外围模糊，强度独立）。\n"
+"  float radius = max(uFocus.z, 0.01);\n"
+"  float feather = max(uFocus.w, 0.01);\n"
+"  float lo = max(radius - feather, 0.0);\n"
+"  float hi = max(radius + feather, 0.0001);\n"
+"  float focusMask = (uFocusEnabled > 0.5) ? smoothstep(lo, hi, d) : 0.0;\n"
+"  float focusWeight = focusMask * clamp(uFocusIntensity, 0.0, 1.0);\n"
+"  // 动态模糊：中心更清晰（0.22 权重），向画面边缘自然增强；强度来自相机角速度。\n"
+"  float edge = smoothstep(0.02, 0.50, d);\n"
+"  float motionWeight = clamp(uMotion, 0.0, 1.0) * mix(0.22, 1.0, edge);\n"
+"  float blurAmt = clamp(max(motionWeight, focusWeight), 0.0, 1.0);\n"
+"  if (blurAmt <= 0.001) {\n"
+"    gl_FragColor = vec4(center, 1.0);\n"
+"  } else {\n"
+"    vec2 motionDir = length(uDir) > 0.0001 ? normalize(uDir) : vec2(1.0, 0.0);\n"
+"    vec2 radDir = d > 0.0001 ? normalize(rel) : vec2(0.0, 1.0);\n"
+"    float safeAspect = max(uAspect, 0.01);\n"
+"    vec2 motionUV = vec2(motionDir.x / safeAspect, motionDir.y);\n"
+"    vec2 radUV = vec2(radDir.x / safeAspect, radDir.y);\n"
+"    float shutter = clamp(uShutter, 0.0, 1.0);\n"
+"    float baseLen = (0.006 + 0.040 * shutter) * (0.55 + 0.45 * blurAmt);\n"
+"    float pairs = clamp(floor((uSamples - 1.0) * 0.5), 1.0, 4.0);\n"
+"    vec3 accum = center;\n"
+"    float wsum = 1.0;\n"
+"    for (float fi = 1.0; fi <= 4.0; fi += 1.0) {\n"
+"      if (fi <= pairs) {\n"
+"        float t = fi / pairs;\n"
+"        float ang = fi * 2.39996323;\n"
+"        vec2 discUV = vec2(cos(ang) / safeAspect, sin(ang));\n"
+"        // 动态模糊与聚焦共用同一组采样：方向权重与径向/盘面权重相加。\n"
+"        vec2 dirUV = motionUV * motionWeight + radUV * focusWeight + discUV * (focusWeight * 0.65);\n"
+"        vec2 off = dirUV * baseLen * t;\n"
+"        float w = exp(-1.6 * t * t);\n"
+"        accum += texture2D(uSrc, clamp(uv + off, vec2(0.0), vec2(1.0))).rgb * w;\n"
+"        accum += texture2D(uSrc, clamp(uv - off, vec2(0.0), vec2(1.0))).rgb * w;\n"
+"        wsum += 2.0 * w;\n"
+"      }\n"
+"    }\n"
+"    vec3 blurred = accum / wsum;\n"
+"    vec3 outc = mix(center, blurred, clamp(blurAmt * 0.95, 0.0, 0.95));\n"
+"    gl_FragColor = vec4(clamp(outc, 0.0, 1.0), 1.0);\n"
 "  }\n"
-"  streak /= 14.0;\n"
-"  // 局部运动门控：用当前帧与上一帧中心差判定静态/运动，静止时零混合零糊。\n"
-"  float md = 0.0;\n"
-"  md += dot(abs(c - h0), vec3(0.299, 0.587, 0.114));\n"
-"  md += dot(abs(c - h1), vec3(0.299, 0.587, 0.114));\n"
-"  md += dot(abs(c - cOff1), vec3(0.299, 0.587, 0.114));\n"
-"  md += dot(abs(c - texture2D(uH2, vUV).rgb), vec3(0.299, 0.587, 0.114));\n"
-"  md /= 4.0;\n"
-"  // R107：运动门控同时看画面差分与相机驱动强度——暗场/低对比场景差分≈0 时旧版完全不出模糊\n"
-"  // （用户反馈“没模糊感”）；drive>0 说明相机确实在转，直接开门。\n"
-"  float m = clamp(max((md - 0.002) / 0.028, drive * 0.90), 0.0, 1.0);\n"
-"  float blurAmt = clamp(pow(ic, 0.55) * 1.25, 0.0, 1.0) * m;\n"
-"  vec3 base = mix(c, streak, blurAmt);\n"
-"  // 极轻前一帧残影（0.06）补连续拖尾，压低旧版 0.12 的叠影/发白。\n"
-"  base = mix(base, h0, 0.06 * drive * m);\n"
-"  if (uFocusEnabled > 0.5 && uFocusParams.x > 0.001) {\n"
-"    vec2 q = (vUV - uFocus.xy) * vec2(uAspect, 1.0);\n"
-"    float d = length(q);\n"
-"    float lo = max(uFocus.z - uFocus.w, 0.0);\n"
-"    float hi = max(uFocus.z + uFocus.w, 1e-4);\n"
-"    float mask = smoothstep(lo, hi, d);\n"
-"    vec3 fb = disk16(vUV, uFocusParams.y);\n"
-"    base = mix(base, fb, mask * uFocusParams.x);\n"
-"  }\n"
-"  gl_FragColor = vec4(clamp(base, 0.0, 1.0), 1.0);\n"
 "}\n";
 
 typedef struct {
@@ -137,11 +127,20 @@ typedef struct {
     MGAttribState attrib[16];
 } MGGLState;
 
+typedef struct {
+    GLuint tex;
+    GLuint fbo;
+    int texW;
+    int texH;
+} MGBlurPoolSlot;
+
+#define MG_BLUR_POOL_SLOTS 4
+#define MG_BLUR_POOL_PAIRS 2
+
 static _Atomic int sPhysicalInstalled = 0;
 static _Atomic int sActive = 0;
 static _Atomic int sWantUninstall = 0;
 static _Atomic int sReleasePending = 0;
-static _Atomic int sResetHistory = 0;
 static _Atomic int sBypassed = 0;
 static _Atomic int sInHook = 0;
 static _Atomic int sFailCount = 0;
@@ -154,21 +153,13 @@ static void *sLastCtx = NULL;
 
 static GLuint gProg = 0, gVBO = 0;
 static GLint gAttrPos = -1, gAttrUV = -1;
-static GLint uCur = -1, uH0 = -1, uH1 = -1, uH2 = -1;
-static GLint uMixStrength = -1, uDir = -1, uDirIntensity = -1;
-static GLint uAspect = -1, uFocusEnabled = -1, uFocus = -1, uFocusParams = -1;
+static GLint uSrc = -1, uAspect = -1, uDir = -1, uMotion = -1, uShutter = -1;
+static GLint uFocusEnabled = -1, uFocus = -1, uFocusIntensity = -1, uSamples = -1;
 
-static GLuint gCurTex = 0, gCurFBO = 0;
-static GLuint gPostTex = 0, gPostFBO = 0;
-static GLuint gHistTex[4] = {0, 0, 0, 0};
-static GLuint gHistFBO[4] = {0, 0, 0, 0};
-static int gW = 0, gH = 0;
-static int gHistW = 0, gHistH = 0;
-static int gHistIdx = 0, gHistFilled = 0;
-static int gWasActive = 0;
+static MGBlurPoolSlot gPool[MG_BLUR_POOL_SLOTS];
+static int gEvictPair = 0;
 
 static void MGGLESPresentHook(id self, SEL _cmd);
-static void MGDestroyTextureResources(void);
 static void MGDestroyAllGL(void);
 
 static void MGCallOrig(id self, SEL _cmd) {
@@ -181,26 +172,29 @@ static void MGCallOrig(id self, SEL _cmd) {
 static void MGForgetAllNames(void) {
     gProg = 0; gVBO = 0;
     gAttrPos = gAttrUV = -1;
-    uCur = uH0 = uH1 = uH2 = -1;
-    uMixStrength = uDir = uDirIntensity = -1;
-    uAspect = uFocusEnabled = uFocus = uFocusParams = -1;
-    gCurTex = gCurFBO = gPostTex = gPostFBO = 0;
-    for (int i = 0; i < 4; i++) { gHistTex[i] = 0; gHistFBO[i] = 0; }
-    gW = gH = gHistW = gHistH = 0;
-    gHistIdx = 0; gHistFilled = 0;
+    uSrc = uAspect = uDir = uMotion = uShutter = -1;
+    uFocusEnabled = uFocus = uFocusIntensity = uSamples = -1;
+    for (int i = 0; i < MG_BLUR_POOL_SLOTS; i++) {
+        gPool[i].tex = 0;
+        gPool[i].fbo = 0;
+        gPool[i].texW = 0;
+        gPool[i].texH = 0;
+    }
+    gEvictPair = 0;
+}
+
+static void MGDestroyPoolSlot(int index) {
+    if (index < 0 || index >= MG_BLUR_POOL_SLOTS) return;
+    MGBlurPoolSlot *slot = &gPool[index];
+    if (slot->fbo) { glDeleteFramebuffers(1, &slot->fbo); slot->fbo = 0; }
+    if (slot->tex) { glDeleteTextures(1, &slot->tex); slot->tex = 0; }
+    slot->texW = 0;
+    slot->texH = 0;
 }
 
 static void MGDestroyTextureResources(void) {
-    if (gCurFBO) { glDeleteFramebuffers(1, &gCurFBO); gCurFBO = 0; }
-    if (gPostFBO) { glDeleteFramebuffers(1, &gPostFBO); gPostFBO = 0; }
-    if (gCurTex) { glDeleteTextures(1, &gCurTex); gCurTex = 0; }
-    if (gPostTex) { glDeleteTextures(1, &gPostTex); gPostTex = 0; }
-    for (int i = 0; i < 4; i++) {
-        if (gHistFBO[i]) { glDeleteFramebuffers(1, &gHistFBO[i]); gHistFBO[i] = 0; }
-        if (gHistTex[i]) { glDeleteTextures(1, &gHistTex[i]); gHistTex[i] = 0; }
-    }
-    gW = gH = gHistW = gHistH = 0;
-    gHistIdx = 0; gHistFilled = 0;
+    for (int i = 0; i < MG_BLUR_POOL_SLOTS; i++) MGDestroyPoolSlot(i);
+    gEvictPair = 0;
 }
 
 static void MGDestroyAllGL(void) {
@@ -208,9 +202,8 @@ static void MGDestroyAllGL(void) {
     if (gVBO) { glDeleteBuffers(1, &gVBO); gVBO = 0; }
     if (gProg) { glDeleteProgram(gProg); gProg = 0; }
     gAttrPos = gAttrUV = -1;
-    uCur = uH0 = uH1 = uH2 = -1;
-    uMixStrength = uDir = uDirIntensity = -1;
-    uAspect = uFocusEnabled = uFocus = uFocusParams = -1;
+    uSrc = uAspect = uDir = uMotion = uShutter = -1;
+    uFocusEnabled = uFocus = uFocusIntensity = uSamples = -1;
 }
 
 static GLuint MGCompileShader(GLenum type, const char *src) {
@@ -259,25 +252,22 @@ static BOOL MGEnsureProgram(void) {
     }
     gAttrPos = glGetAttribLocation(prog, "p");
     gAttrUV = glGetAttribLocation(prog, "uv");
-    uCur = glGetUniformLocation(prog, "uCur");
-    uH0 = glGetUniformLocation(prog, "uH0");
-    uH1 = glGetUniformLocation(prog, "uH1");
-    uH2 = glGetUniformLocation(prog, "uH2");
-    uMixStrength = glGetUniformLocation(prog, "uMixStrength");
-    uDir = glGetUniformLocation(prog, "uDir");
-    uDirIntensity = glGetUniformLocation(prog, "uDirIntensity");
+    uSrc = glGetUniformLocation(prog, "uSrc");
     uAspect = glGetUniformLocation(prog, "uAspect");
+    uDir = glGetUniformLocation(prog, "uDir");
+    uMotion = glGetUniformLocation(prog, "uMotion");
+    uShutter = glGetUniformLocation(prog, "uShutter");
     uFocusEnabled = glGetUniformLocation(prog, "uFocusEnabled");
     uFocus = glGetUniformLocation(prog, "uFocus");
-    uFocusParams = glGetUniformLocation(prog, "uFocusParams");
-    if (gAttrPos < 0 || gAttrUV < 0 || uCur < 0 || uH0 < 0 || uH1 < 0 || uH2 < 0 ||
-        uMixStrength < 0 || uDir < 0 || uDirIntensity < 0 || uAspect < 0 ||
-        uFocusEnabled < 0 || uFocus < 0 || uFocusParams < 0) {
+    uFocusIntensity = glGetUniformLocation(prog, "uFocusIntensity");
+    uSamples = glGetUniformLocation(prog, "uSamples");
+    if (gAttrPos < 0 || gAttrUV < 0 || uSrc < 0 || uAspect < 0 || uDir < 0 ||
+        uMotion < 0 || uShutter < 0 || uFocusEnabled < 0 || uFocus < 0 ||
+        uFocusIntensity < 0 || uSamples < 0) {
         glDeleteProgram(prog);
         gAttrPos = gAttrUV = -1;
-        uCur = uH0 = uH1 = uH2 = -1;
-        uMixStrength = uDir = uDirIntensity = -1;
-        uAspect = uFocusEnabled = uFocus = uFocusParams = -1;
+        uSrc = uAspect = uDir = uMotion = uShutter = -1;
+        uFocusEnabled = uFocus = uFocusIntensity = uSamples = -1;
         return NO;
     }
     static const GLfloat verts[24] = {
@@ -337,35 +327,53 @@ static GLuint MGMakeFBO(GLuint tex) {
     return fbo;
 }
 
-static BOOL MGEnsureTextureResources(int w, int h) {
-    if (gCurFBO && gPostFBO && gHistFBO[0] && gHistFBO[1] && gHistFBO[2] && gHistFBO[3] &&
-        gCurTex && gPostTex && gHistTex[0] && gHistTex[1] && gHistTex[2] && gHistTex[3] &&
-        gW == w && gH == h) {
-        return YES;
+// 纹理池：按 2 个纹理为一对（src=当前帧降采样，dst=合成输出）复用；最多保留
+// 普通半分辨率与性能 1/4 分辨率两对，运行期不逐帧 glGenTextures / glTexImage2D。
+static BOOL MGEnsurePoolPair(int w, int h, int divisor, int *outSrc, int *outDst) {
+    int targetW = (w + divisor - 1) / divisor;
+    int targetH = (h + divisor - 1) / divisor;
+    if (targetW < 1) targetW = 1;
+    if (targetH < 1) targetH = 1;
+    for (int pair = 0; pair < MG_BLUR_POOL_PAIRS; pair++) {
+        int i0 = pair * 2, i1 = i0 + 1;
+        if (gPool[i0].tex && gPool[i0].fbo && gPool[i1].tex && gPool[i1].fbo &&
+            gPool[i0].texW == targetW && gPool[i0].texH == targetH &&
+            gPool[i1].texW == targetW && gPool[i1].texH == targetH) {
+            if (outSrc) *outSrc = i0;
+            if (outDst) *outDst = i1;
+            return YES;
+        }
     }
-    MGDestroyTextureResources();
-    int hw = (w + 1) / 2;
-    int hh = (h + 1) / 2;
-    if (hw < 1) hw = 1;
-    if (hh < 1) hh = 1;
-    gCurTex = MGMakeTexture(w, h);
-    gCurFBO = MGMakeFBO(gCurTex);
-    gPostTex = MGMakeTexture(w, h);
-    gPostFBO = MGMakeFBO(gPostTex);
-    for (int i = 0; i < 4; i++) {
-        gHistTex[i] = MGMakeTexture(hw, hh);
-        gHistFBO[i] = MGMakeFBO(gHistTex[i]);
+    int victimPair = -1;
+    for (int pair = 0; pair < MG_BLUR_POOL_PAIRS; pair++) {
+        int i0 = pair * 2, i1 = i0 + 1;
+        if (!gPool[i0].tex || !gPool[i0].fbo || !gPool[i1].tex || !gPool[i1].fbo) {
+            victimPair = pair;
+            break;
+        }
     }
-    BOOL ok = (gCurTex && gCurFBO && gPostTex && gPostFBO &&
-               gHistTex[0] && gHistTex[1] && gHistTex[2] && gHistTex[3] &&
-               gHistFBO[0] && gHistFBO[1] && gHistFBO[2] && gHistFBO[3]);
-    if (!ok) {
-        MGDestroyTextureResources();
+    if (victimPair < 0) {
+        victimPair = gEvictPair % MG_BLUR_POOL_PAIRS;
+        gEvictPair = (gEvictPair + 1) % MG_BLUR_POOL_PAIRS;
+    }
+    int i0 = victimPair * 2, i1 = i0 + 1;
+    MGDestroyPoolSlot(i0);
+    MGDestroyPoolSlot(i1);
+    GLuint tex0 = MGMakeTexture(targetW, targetH);
+    GLuint fbo0 = MGMakeFBO(tex0);
+    GLuint tex1 = MGMakeTexture(targetW, targetH);
+    GLuint fbo1 = MGMakeFBO(tex1);
+    if (!tex0 || !fbo0 || !tex1 || !fbo1) {
+        if (fbo0) glDeleteFramebuffers(1, &fbo0);
+        if (tex0) glDeleteTextures(1, &tex0);
+        if (fbo1) glDeleteFramebuffers(1, &fbo1);
+        if (tex1) glDeleteTextures(1, &tex1);
         return NO;
     }
-    gW = w; gH = h;
-    gHistW = hw; gHistH = hh;
-    gHistIdx = 0; gHistFilled = 0;
+    gPool[i0].tex = tex0; gPool[i0].fbo = fbo0; gPool[i0].texW = targetW; gPool[i0].texH = targetH;
+    gPool[i1].tex = tex1; gPool[i1].fbo = fbo1; gPool[i1].texW = targetW; gPool[i1].texH = targetH;
+    if (outSrc) *outSrc = i0;
+    if (outDst) *outDst = i1;
     return YES;
 }
 
@@ -444,6 +452,11 @@ static void MGDrainGLErrors(void) {
     }
 }
 
+static void MGNoteFailure(void) {
+    int fails = atomic_fetch_add_explicit(&sFailCount, 1, memory_order_relaxed) + 1;
+    if (fails >= 3) atomic_store_explicit(&sBypassed, 1, memory_order_release);
+}
+
 static void MGGLESPresentHook(id self, SEL _cmd) {
     if (!atomic_load_explicit(&sPhysicalInstalled, memory_order_acquire)) {
         MGCallOrig(self, _cmd);
@@ -497,11 +510,6 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
     BOOL active = atomic_load_explicit(&sActive, memory_order_acquire) != 0 &&
                   atomic_load_explicit(&sBypassed, memory_order_acquire) == 0 &&
                   !MGRenderStateIsBypassed() && MGRenderStateIsActive();
-    if (active && gWasActive == 0) {
-        gHistIdx = 0;
-        gHistFilled = 0;
-    }
-    gWasActive = active ? 1 : 0;
     if (!active) {
         MGCallOrig(self, _cmd);
         atomic_store_explicit(&sInHook, 0, memory_order_release);
@@ -528,6 +536,63 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
         return;
     }
 
+    // ---- 读取相机运动 / 聚焦参数（全部原子量；渲染线程不做 ObjC/堆分配） ----
+    double intensity = MGRenderStateIntensity();
+    double testPhase = MGRenderStateTestPhase();
+    double dirX = 1.0, dirY = 0.0, motion = 0.0, shutter = 0.0;
+    if (testPhase >= 0.0) {
+        double ang = testPhase * 2.0 * M_PI;
+        dirX = cos(ang);
+        dirY = sin(ang);
+        motion = 1.0;
+        shutter = 0.85;
+    } else if (intensity > 0.001) {
+        dirX = MGRenderStateDirectionX();
+        dirY = MGRenderStateDirectionY();
+        double mag = hypot(dirX, dirY);
+        if (mag < 1e-4) {
+            double rx = MGRenderStateDeltaYaw() * MGRenderStateFocalX() * MGRenderStateAspect();
+            double ry = MGRenderStateDeltaPitch() * MGRenderStateFocalY();
+            dirX = -rx;
+            dirY = -ry;
+            mag = hypot(dirX, dirY);
+        }
+        if (mag > 1e-5) {
+            dirX /= mag;
+            dirY /= mag;
+        } else {
+            dirX = 1.0;
+            dirY = 0.0;
+        }
+        motion = intensity;
+        if (!isfinite(motion) || motion < 0.0) motion = 0.0;
+        if (motion > 1.0) motion = 1.0;
+        shutter = MGRenderStateShutterPxLast();
+        if (!isfinite(shutter) || shutter < 0.18) shutter = fmax(0.35, motion * 0.75);
+        if (shutter < 0.0) shutter = 0.0;
+        if (shutter > 1.0) shutter = 1.0;
+    }
+    if (!isfinite(dirX) || !isfinite(dirY)) { dirX = 1.0; dirY = 0.0; }
+
+    double focusIntensity = MGRenderStateFocusIntensity();
+    BOOL focusActive = MGRenderStateFocusEnabled() && focusIntensity > 0.001;
+    double focusRadius = MGRenderStateFocusRadius();
+    double focusFeather = MGRenderStateFocusFeather();
+    if (!isfinite(focusRadius)) focusRadius = 0.15;
+    if (focusRadius < 0.01) focusRadius = 0.01;
+    if (focusRadius > 0.60) focusRadius = 0.60;
+    if (!isfinite(focusFeather)) focusFeather = 0.06;
+    if (focusFeather < 0.01) focusFeather = 0.01;
+    if (focusFeather > 0.30) focusFeather = 0.30;
+    if (!isfinite(focusIntensity) || focusIntensity < 0.0) focusIntensity = 0.0;
+    if (focusIntensity > 1.0) focusIntensity = 1.0;
+
+    if (motion <= 0.001 && !focusActive) {
+        MGCallOrig(self, _cmd);
+        atomic_store_explicit(&sInHook, 0, memory_order_release);
+        return;
+    }
+
     MGGLState saved;
     MGSaveGLState(&saved);
 
@@ -541,63 +606,20 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
         MGDestroyAllGL();
         sLastCtx = ctxPtr;
     }
-    if (atomic_exchange_explicit(&sResetHistory, 0, memory_order_acq_rel)) {
-        gHistIdx = 0;
-        gHistFilled = 0;
-    }
     if (!MGEnsureProgram()) ok = NO;
-    if (ok && !MGEnsureTextureResources(w, h)) ok = NO;
+
+    BOOL perf = MGRenderStateBlurPerformanceMode();
+    int divisor = perf ? 4 : 2;
+    int sampleCount = perf ? 5 : 7;
+    int publishedSamples = MGRenderStateBlurSampleCount();
+    if (publishedSamples >= 5 && publishedSamples <= 9) sampleCount = publishedSamples;
+    int srcSlot = -1, dstSlot = -1;
+    if (ok && !MGEnsurePoolPair(w, h, divisor, &srcSlot, &dstSlot)) ok = NO;
 
     BOOL failed = NO;
-    if (ok) {
-        // ---- 读取相机运动/聚焦（全部原子量；渲染线程不做 ObjC/堆分配） ----
-        double intensity = MGRenderStateIntensity();
-        double testPhase = MGRenderStateTestPhase();
-        double dirX = 0.0, dirY = 0.0, dirI = 0.0, mixS = 0.0;
-        if (testPhase >= 0.0) {
-            double ang = testPhase * 2.0 * M_PI;
-            dirX = cos(ang);
-            dirY = sin(ang);
-            dirI = 1.0;
-            mixS = 0.8;
-        } else if (intensity > 0.001) {
-            dirX = MGRenderStateDirectionX();
-            dirY = MGRenderStateDirectionY();
-            double mag = hypot(dirX, dirY);
-            if (mag < 1e-4) {
-                double rx = MGRenderStateDeltaYaw() * MGRenderStateFocalX() * MGRenderStateAspect();
-                double ry = MGRenderStateDeltaPitch() * MGRenderStateFocalY();
-                dirX = -rx;
-                dirY = -ry;
-                mag = hypot(dirX, dirY);
-            }
-            if (mag > 1e-5) {
-                dirX /= mag;
-                dirY /= mag;
-            } else {
-                dirX = 0.0;
-                dirY = 0.0;
-            }
-            double ic = intensity < 0.0 ? 0.0 : (intensity > 1.0 ? 1.0 : intensity);
-            dirI = ic * 1.35;
-            if (dirI > 1.0) dirI = 1.0;
-            mixS = pow(ic, 0.65);
-        }
-        double focusEnabled = (MGRenderStateFocusEnabled() && MGRenderStateFocusIntensity() > 0.001) ? 1.0 : 0.0;
-        double focusRadius = MGRenderStateFocusRadius();
-        double focusFeather = MGRenderStateFocusFeather();
-        double focusIntensity = MGRenderStateFocusIntensity();
-        if (!isfinite(focusRadius)) focusRadius = 0.22;
-        if (focusRadius < 0.01) focusRadius = 0.01;
-        if (focusRadius > 0.60) focusRadius = 0.60;
-        if (!isfinite(focusFeather)) focusFeather = 0.045;
-        if (focusFeather < 0.01) focusFeather = 0.01;
-        if (focusFeather > 0.30) focusFeather = 0.30;
-        if (!isfinite(focusIntensity)) focusIntensity = 0.0;
-        if (focusIntensity < 0.0) focusIntensity = 0.0;
-        if (focusIntensity > 1.0) focusIntensity = 1.0;
-        float focusBlurRadius = (float)(0.008 + 0.034 * focusIntensity);
-
+    if (ok && srcSlot >= 0 && dstSlot >= 0) {
+        MGBlurPoolSlot *src = &gPool[srcSlot];
+        MGBlurPoolSlot *dst = &gPool[dstSlot];
         // 进入自定义 pass 前统一测试态：关混合/深度/剔除/裁剪/模板，全颜色写。
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
@@ -606,104 +628,73 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
         glDisable(GL_STENCIL_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-        // 1) 抓帧：入口 FBO（视口区域）→ gCurFBO（全视口纹理，原点 0,0）。
+        // 1) 捕获入口 FBO 视口区域 → 纹理池输入槽（普通半分辨率 / 性能 1/4，LINEAR 降采样）。
         glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)oldFBO);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, gCurFBO);
-        glBlitFramebuffer(vx, vy, vx + w, vy + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        GLenum err = glGetError();
-        if (err != GL_NO_ERROR) {
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, src->fbo);
+        glBlitFramebuffer(vx, vy, vx + w, vy + h, 0, 0, src->texW, src->texH,
+                          GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        if (glGetError() != GL_NO_ERROR) {
             MGDrainGLErrors();
             failed = YES;
         }
 
-        if (err == GL_NO_ERROR) {
-            // 2) 历史满 4 帧才合成（预热期只写历史，原样透传）。
-            if (gHistFilled >= 4) {
-                glBindFramebuffer(GL_FRAMEBUFFER, gPostFBO);
-                glViewport(0, 0, w, h);
-                glUseProgram(gProg);
-                glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, gCurTex);
-                glBindSampler(0, 0);
-                glUniform1i(uCur, 0);
-                int i0 = (gHistIdx + 3) & 3;
-                int i1 = (gHistIdx + 2) & 3;
-                int i2 = (gHistIdx + 1) & 3;
-                glActiveTexture(GL_TEXTURE1);
-                glBindTexture(GL_TEXTURE_2D, gHistTex[i0]);
-                glBindSampler(1, 0);
-                glUniform1i(uH0, 1);
-                glActiveTexture(GL_TEXTURE2);
-                glBindTexture(GL_TEXTURE_2D, gHistTex[i1]);
-                glBindSampler(2, 0);
-                glUniform1i(uH1, 2);
-                glActiveTexture(GL_TEXTURE3);
-                glBindTexture(GL_TEXTURE_2D, gHistTex[i2]);
-                glBindSampler(3, 0);
-                glUniform1i(uH2, 3);
-                glActiveTexture(GL_TEXTURE0);
-                glUniform1f(uMixStrength, (float)mixS);
-                glUniform2f(uDir, (float)dirX, (float)dirY);
-                glUniform1f(uDirIntensity, (float)dirI);
-                float aspect = h > 0 ? (float)w / (float)h : 1.0f;
-                glUniform1f(uAspect, aspect);
-                glUniform1f(uFocusEnabled, (float)focusEnabled);
-                // R100：旧实现把半径/过渡再乘 0.5，默认 0.15→清晰区只剩 7.5% 屏高，看起来像全屏模糊；
-                // 现在直接按半屏高归一进入 shader，清晰区与三个滑杆的变化肉眼可见。
-                glUniform4f(uFocus, 0.5f, 0.5f, (float)focusRadius, (float)focusFeather);
-                glUniform2f(uFocusParams, (float)focusIntensity, focusBlurRadius);
+        // 2) 单次降采样合成：输出槽同分辨率；动态模糊+聚焦共用 5/7/9 采样，不跑全分辨率 fragment shader。
+        if (!failed) {
+            glBindFramebuffer(GL_FRAMEBUFFER, dst->fbo);
+            glViewport(0, 0, dst->texW, dst->texH);
+            glUseProgram(gProg);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, src->tex);
+            glBindSampler(0, 0);
+            glUniform1i(uSrc, 0);
+            float aspect = h > 0 ? (float)w / (float)h : 1.0f;
+            glUniform1f(uAspect, aspect);
+            glUniform2f(uDir, (float)dirX, (float)dirY);
+            glUniform1f(uMotion, (float)motion);
+            glUniform1f(uShutter, (float)shutter);
+            glUniform1f(uFocusEnabled, focusActive ? 1.0f : 0.0f);
+            glUniform4f(uFocus, 0.5f, 0.5f, (float)focusRadius, (float)focusFeather);
+            glUniform1f(uFocusIntensity, (float)focusIntensity);
+            glUniform1f(uSamples, (float)sampleCount);
 
-                glBindBuffer(GL_ARRAY_BUFFER, gVBO);
-                glEnableVertexAttribArray((GLuint)gAttrPos);
-                glVertexAttribPointer((GLuint)gAttrPos, 2, GL_FLOAT, GL_FALSE, 16, (const void *)0);
-                glEnableVertexAttribArray((GLuint)gAttrUV);
-                glVertexAttribPointer((GLuint)gAttrUV, 2, GL_FLOAT, GL_FALSE, 16, (const void *)8);
-                glDrawArrays(GL_TRIANGLES, 0, 6);
-                GLenum derr = glGetError();
-                glDisableVertexAttribArray((GLuint)gAttrPos);
-                glDisableVertexAttribArray((GLuint)gAttrUV);
-                if (derr == GL_NO_ERROR) {
-                    glBindFramebuffer(GL_READ_FRAMEBUFFER, gPostFBO);
-                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)oldFBO);
-                    glBlitFramebuffer(0, 0, w, h, vx, vy, vx + w, vy + h,
-                                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
-                    if (glGetError() == GL_NO_ERROR) {
-                        atomic_store_explicit(&sFailCount, 0, memory_order_relaxed);
-                        MGRenderStateSetEncoderDispatched(YES);
-                        MGRenderStateMarkHeartbeat();
-                        MGRenderStateSetEntryFramebuffer((int)oldFBO);
-                        MGRenderStateSetCompositeFramebuffer((int)gPostFBO);
-                        MGRenderStateSetCompositeTargetNonDefault(oldFBO != 0);
-                    } else {
-                        MGDrainGLErrors();
-                        failed = YES;
-                    }
-                } else {
-                    MGDrainGLErrors();
-                    failed = YES;
-                }
+            glBindBuffer(GL_ARRAY_BUFFER, gVBO);
+            glEnableVertexAttribArray((GLuint)gAttrPos);
+            glVertexAttribPointer((GLuint)gAttrPos, 2, GL_FLOAT, GL_FALSE, 16, (const void *)0);
+            glEnableVertexAttribArray((GLuint)gAttrUV);
+            glVertexAttribPointer((GLuint)gAttrUV, 2, GL_FLOAT, GL_FALSE, 16, (const void *)8);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            GLenum derr = glGetError();
+            glDisableVertexAttribArray((GLuint)gAttrPos);
+            glDisableVertexAttribArray((GLuint)gAttrUV);
+            if (derr != GL_NO_ERROR) {
+                MGDrainGLErrors();
+                failed = YES;
             }
-            // 3) 历史环更新：raw gCurFBO → gHistFBO[idx]（半分辨率，LINEAR 降采样）。
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, gCurFBO);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, gHistFBO[gHistIdx]);
-            glBlitFramebuffer(0, 0, w, h, 0, 0, gHistW, gHistH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        }
+
+        // 3) 单次 LINEAR 放大写回入口 FBO 视口（GPU 拷贝，不再全屏采样）。
+        if (!failed) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, dst->fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)oldFBO);
+            glBlitFramebuffer(0, 0, dst->texW, dst->texH, vx, vy, vx + w, vy + h,
+                              GL_COLOR_BUFFER_BIT, GL_LINEAR);
             if (glGetError() != GL_NO_ERROR) {
                 MGDrainGLErrors();
-                gHistIdx = 0;
-                gHistFilled = 0;
                 failed = YES;
-            } else {
-                gHistIdx = (gHistIdx + 1) & 3;
-                if (gHistFilled < 4) gHistFilled++;
             }
         }
-        if (failed) {
-            int fails = atomic_fetch_add_explicit(&sFailCount, 1, memory_order_relaxed) + 1;
-            if (fails >= 3) atomic_store_explicit(&sBypassed, 1, memory_order_release);
+        if (!failed) {
+            atomic_store_explicit(&sFailCount, 0, memory_order_relaxed);
+            MGRenderStateSetEncoderDispatched(YES);
+            MGRenderStateMarkHeartbeat();
+            MGRenderStateSetEntryFramebuffer((int)oldFBO);
+            MGRenderStateSetCompositeFramebuffer((int)oldFBO);
+            MGRenderStateSetCompositeTargetNonDefault(oldFBO != 0);
+        } else {
+            MGNoteFailure();
         }
     } else {
-        int fails = atomic_fetch_add_explicit(&sFailCount, 1, memory_order_relaxed) + 1;
-        if (fails >= 3) atomic_store_explicit(&sBypassed, 1, memory_order_release);
+        MGNoteFailure();
     }
 
     MGRestoreGLState(&saved);
@@ -736,7 +727,6 @@ BOOL MGGLESBlurInstall(void) {
     }
     IMP orig = method_getImplementation(m);
     if (orig == (IMP)MGGLESPresentHook) {
-        // 已经是我们自己的钩子（例如上一次懒卸载未落地的竞态）：补记原 IMP 不可得，直接复用。
         atomic_store_explicit(&sPhysicalInstalled, 1, memory_order_release);
         atomic_store_explicit(&sWantUninstall, 0, memory_order_release);
         return YES;
@@ -757,7 +747,7 @@ BOOL MGGLESBlurInstall(void) {
     atomic_store_explicit(&sFailCount, 0, memory_order_release);
     MGRenderStateSetHookInstalled(YES);
     MGRenderStateSetPath(@"gles_postprocess");
-    MGRenderStateSetStatus(@"动态模糊就绪：GLES 后处理（4 帧历史 + 方向拖影 + 聚焦）");
+    MGRenderStateSetStatus(@"动态模糊就绪：GLES 半分辨率池 + 单次合成（7 采样 / 性能 5 采样）");
     return YES;
 }
 
@@ -786,8 +776,7 @@ BOOL MGGLESBlurIsBypassed(void) {
 void MGGLESBlurSetActive(BOOL active) {
     if (active) {
         atomic_store_explicit(&sWantUninstall, 0, memory_order_release);
-        int prev = atomic_exchange_explicit(&sActive, 1, memory_order_acq_rel);
-        if (prev == 0) atomic_store_explicit(&sResetHistory, 1, memory_order_release);
+        atomic_store_explicit(&sActive, 1, memory_order_release);
     } else {
         atomic_store_explicit(&sActive, 0, memory_order_release);
     }
@@ -800,5 +789,5 @@ void MGGLESBlurRequestReleaseResources(void) {
 }
 
 void MGGLESBlurResetHistory(void) {
-    atomic_store_explicit(&sResetHistory, 1, memory_order_release);
+    // 新版只用当前帧（无历史环），保留符号兼容旧调用方。
 }

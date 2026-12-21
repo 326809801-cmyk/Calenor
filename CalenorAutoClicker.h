@@ -25,8 +25,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, readonly) BOOL temporarilyHidden;      // [修复-r4] 当前是否临时隐藏（背包/设置/HUD 编辑）
 - (void)setMasterEnabled:(BOOL)on;                // v1.9.8：关=停表+拆窗（配置保留）；开=按配置重建
 - (void)setSuppressedByMenu:(BOOL)on;           // 面板打开期间隐藏按钮窗并停表（与歌词/灵动岛同款）
-- (void)setTemporarilyHidden:(BOOL)on;          // [修复-r4] 临时隐藏按钮窗（背包/游戏设置/HUD 编辑期间），配置保留，可恢复
-- (void)recoverVisibilityIfNeeded; // R120：恢复可见性兜底
+- (void)setTemporarilyHidden:(BOOL)on;          // [修复-r4] 用户开关：临时隐藏按钮窗，配置保留，可恢复
+- (void)setHUDEditingHidden:(BOOL)on;           // A4：HUD 编辑会话专用隐藏，与菜单抑制/键盘遮挡/用户隐藏互不覆盖
+- (void)recoverVisibilityIfNeeded; // R120：恢复可见性兜底（只校正菜单抑制，不无条件清其它标志）
 - (void)disableAll;                            // 完全禁用：停表+隐藏全部（已存配置保留）
 @end
 

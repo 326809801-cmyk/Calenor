@@ -38,6 +38,11 @@
     if (text.length == 0) { [self reset]; return; }
     CalenorWorldLyricsLine *cur = self.currentLine;
     if (cur && [cur.text isEqualToString:text]) return;   // 同句：不轮换、不重复烘焙
+    [self pushTimedText121:text atHostTime:now];
+}
+- (void)pushTimedText121:(NSString *)text atHostTime:(double)now {
+    if (!text.length) { [self reset]; return; }
+    CalenorWorldLyricsLine *cur=self.currentLine;
     if (cur) {
         // 旧 current 变 previous（复用它自己的实例，不新建）
         _prevSlot = _curSlot;

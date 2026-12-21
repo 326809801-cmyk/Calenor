@@ -1,0 +1,16 @@
+Calenor R121 完整可编译源码包（1.9.21-87-R121）
+================================================
+
+本压缩包是与 GitHub 私有仓库 R121 commit 14d85a049da971e1ab4fdf4eeeda1d9e61dab50f 完全一致的完整工程目录（含全部 212 个仓库文件 + 编译说明）：
+- 全部源码/头文件（.m/.mm/.h/.c）、Makefile、control、Calenor.plist、entitlements.plist、env.sh、incbin.h
+- Calenor_resources/（字体、EmbeddedFonts、DangoLang、音效、3段启动视频与预览图）
+- CalenorLaunch.bundle/（含 calenor_launch.mov 与 calenor_launch.part00~05 全部启动视频分片）
+- Calenor_textures/、Tools/、.github/workflows/build.yml
+
+编译环境（GitHub Actions macOS 或本地 macOS + Theos）：
+1. 安装 Theos 与 iOS SDK（Makefile: iphone:clang:latest:14.0，arm64）。
+2. cd Calenor_R121_src
+3. source ./env.sh
+4. make clean && make package FINALPACKAGE=1
+5. 产物在 packages/（deb）与 .theos/（Calenor.dylib）。
+注意：GitHub workflow 会用 part00~05 重组 calenor_launch.mov（cat part* > mov）；请保留全部 part 文件与 mov。Makefile 还会内嵌 3 段 LaunchVideos 与字体，资源缺失会编译/打包失败。

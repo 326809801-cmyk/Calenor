@@ -300,6 +300,7 @@ static NSString *const kAuthUA    = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 li
 @property (nonatomic, readwrite) long long accountId;
 @property (nonatomic, readwrite) BOOL verifiedThisLaunch;
 @property (nonatomic) BOOL cachedHasSession; // R34：内存缓存，避免 contentSig 每帧 SecItemCopyMatching
+@property (nonatomic, copy, nullable) NSString *memoryCookie; // 重签环境 Keychain 失败时本次会话兜底（不落盘）
 @end
 
 @implementation CalenorMusicAuth
@@ -335,8 +336,12 @@ static NSString *const kAuthUA    = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 li
                         (__bridge id)kSecReturnData:   @YES,
                         (__bridge id)kSecMatchLimit:   (__bridge id)kSecMatchLimitOne};
     CFTypeRef out = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) != errSecSuccess || !out) return nil;
-    return [[NSString alloc] initWithData:(__bridge_transfer NSData *)out encoding:NSUTF8StringEncoding];
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) == errSecSuccess && out) {
+        NSString *kc = [[NSString alloc] initWithData:(__bridge_transfer NSData *)out encoding:NSUTF8StringEncoding];
+        if (kc.length) return kc;
+    }
+    // 部分重签/签名环境 Keychain 写入失败（-34018）；本次进程仍用内存凭证，避免刚登录就“掉登录”。
+    return self.memoryCookie;
 }
 
 - (void)saveSessionCookie:(NSString *)cookie {
@@ -349,11 +354,12 @@ static NSString *const kAuthUA    = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 li
                         (__bridge id)kSecValueData:       [cookie dataUsingEncoding:NSUTF8StringEncoding]};
     // v1.9.0：写入结果打点（只记 OSStatus 状态码，绝不记凭证内容）——
     // 若真机持续 errSecMissingEntitlement(-34018) 可据此定位“登录态丢失”是否为钥匙串写入失败
+    self.memoryCookie = [cookie copy];
     OSStatus st = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
     if (st != errSecSuccess) {
-        NSLog(@"[CalenorMusicAuth] saveSessionCookie SecItemAdd status=%d（凭证未落盘，本次会话仍可用）", (int)st);
+        NSLog(@"[CalenorMusicAuth] saveSessionCookie SecItemAdd status=%d（凭证未落盘，本次会话改用内存凭证）", (int)st);
     }
-    _cachedHasSession = (st == errSecSuccess);
+    _cachedHasSession = YES;
     _verifiedThisLaunch = NO;
 }
 
@@ -362,6 +368,7 @@ static NSString *const kAuthUA    = @"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 li
                         (__bridge id)kSecAttrService:  kKCService,
                         (__bridge id)kSecAttrAccount:  kKCAccount};
     SecItemDelete((__bridge CFDictionaryRef)q);
+    self.memoryCookie = nil;
     _cachedHasSession = NO;
 }
 

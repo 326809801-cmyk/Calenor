@@ -100,6 +100,11 @@ static void CLNShowReadyHint(void);
         CLNLog(@"dismiss 忽略：无窗口（路径：%@）", reason);
         return;
     }
+    if (self.isDismissing) {
+        CLNLog(@"dismiss 忽略：正在退场（路径：%@）", reason);
+        return;
+    }
+    self.isDismissing = YES;
     CLNLog(@"dismiss 开始，路径：%@", reason);
     // 淡出动画期间就先断交互，alpha=0 的窗口默认仍会收触控，不能留着吞游戏事件
     window.userInteractionEnabled = NO;
@@ -140,6 +145,7 @@ static void CLNShowReadyHint(void);
         CLNLaunchWindow *window = [[CLNLaunchWindow alloc] initWithWindowScene:scene];
         window.windowLevel = UIWindowLevelAlert + 100.0;   // R64：压过快捷发言(Alert+45)/悬浮球(Alert+50)，保证启动按钮不被悬浮窗挡/抢触摸
         window.backgroundColor = UIColor.clearColor;
+        window.overrideUserInterfaceStyle = UIUserInterfaceStyleLight; // 固定浅色外观，避免深色模式下玻璃字标发黑
         window.rootViewController = controller;
         window.hidden = NO;
         self.window = window;
@@ -330,11 +336,33 @@ static void CLNShowReadyHint(void);
 static void CLNShowReadyHint(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIWindow *host = nil;
-        for (UIWindow *w in UIApplication.sharedApplication.windows) {
-            if (!w || w.hidden || !w.rootViewController) continue;
-            NSString *cn = NSStringFromClass(w.class);
-            if ([cn containsString:@"CLNLaunch"] || [cn containsString:@"Calenor"] || [cn containsString:@"FloatingBall"]) continue;
-            host = w; break;
+        // 优先当前前台场景里可见的非插件宿主窗，避免把提示挂到菜单/HUD keyWindow 上。
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState != UISceneActivationStateForegroundActive) continue;
+            for (UIWindow *w in ws.windows) {
+                if (!w || w.hidden || w.alpha <= 0.01 || !w.rootViewController) continue;
+                NSString *cn = NSStringFromClass(w.class);
+                if ([cn containsString:@"CLNLaunch"] || [cn containsString:@"Calenor"] ||
+                    [cn containsString:@"FloatingBall"] || [cn containsString:@"QuickChat"] ||
+                    [cn containsString:@"MenuPanel"] || [cn containsString:@"OverlayWindow"] ||
+                    w.windowLevel >= UIWindowLevelAlert) continue;
+                host = w;
+                break;
+            }
+            if (host) break;
+        }
+        if (!host) {
+            for (UIWindow *w in UIApplication.sharedApplication.windows) {
+                if (!w || w.hidden || w.alpha <= 0.01 || !w.rootViewController) continue;
+                NSString *cn = NSStringFromClass(w.class);
+                if ([cn containsString:@"CLNLaunch"] || [cn containsString:@"Calenor"] ||
+                    [cn containsString:@"FloatingBall"] || [cn containsString:@"QuickChat"] ||
+                    [cn containsString:@"MenuPanel"] || w.windowLevel >= UIWindowLevelAlert) continue;
+                host = w;
+                break;
+            }
         }
         if (!host) return;
         NSString *text = @"Calenor · 已就绪";
@@ -363,13 +391,15 @@ static void CLNShowReadyHint(void) {
         UILabel *lab = [[UILabel alloc] initWithFrame:pill.bounds];
         lab.attributedText = as; lab.textAlignment = NSTextAlignmentCenter; lab.userInteractionEnabled = NO;
         [pill addSubview:lab];
+        pill.userInteractionEnabled = NO;
         pill.alpha = 0.0; pill.transform = CGAffineTransformMakeScale(0.96, 0.96);
         [host addSubview:pill];
+        // 非交互提示：淡入 0.28s + 停留 1.15s + 淡出 0.35s，总时长约 1.78s（1–2s 区间）。
         [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
             pill.alpha = 0.85; pill.transform = CGAffineTransformIdentity;
         } completion:^(__unused BOOL finished) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [UIView animateWithDuration:0.55 animations:^{ pill.alpha = 0.0; } completion:^(__unused BOOL done) { [pill removeFromSuperview]; }];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [UIView animateWithDuration:0.35 animations:^{ pill.alpha = 0.0; } completion:^(__unused BOOL done) { [pill removeFromSuperview]; }];
             });
         }];
     });
@@ -452,6 +482,7 @@ static void CLNShowReadyHint(void) {
         CLNLaunchWindow *window = [[CLNLaunchWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
         window.windowLevel = UIWindowLevelAlert + 100.0; // R64：压过快捷发言/悬浮球
         window.backgroundColor = UIColor.clearColor;
+        window.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
         window.rootViewController = controller;
         window.hidden = NO;
         self.window = window;

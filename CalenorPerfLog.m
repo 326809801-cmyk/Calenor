@@ -683,7 +683,8 @@ static const char *CalenorGlassKindName(int k) {
 static const char *CalenorAreaName(int a) {
     static const char *n[CalenorPerfAreaCount] = {
         "consolePage", "consoleChrome", "consoleSync", "menuShow", "menuCard", "menuVisual",
-        "musicShow", "musicTab", "dangoGlassSync", "hudOverlay", "launchReveal"
+        "musicShow", "musicTab", "dangoGlassSync", "hudOverlay", "launchReveal",
+        "charts.buildPage", "charts.textLayout", "coverDecode.all", "charts.glass", "grid.text", "UIKit.draw"
     };
     return (a >= 0 && a < CalenorPerfAreaCount) ? n[a] : "?";
 }
@@ -1685,7 +1686,7 @@ static void panelAppendRecentActionContext(NSMutableString *out) {
     [out appendString:@"\n"];
 
     // DeepDiag：帧时长直方图 + 卡帧占比
-    [out appendString:@"— 帧时长直方图（卡帧占比 >16.6ms）—\n"];
+    [out appendString:@"— Dango 活跃回调间隔（含等待，非屏幕实际呈现）—\n"];
     if (gFrameTotal == 0) {
         [out appendString:@"（无帧采样）\n"];
     } else {
@@ -1696,7 +1697,7 @@ static void panelAppendRecentActionContext(NSMutableString *out) {
                 (unsigned long long)gFrameBuckets[b], pct];
         }
         uint64_t bad = gFrameBuckets[2] + gFrameBuckets[3] + gFrameBuckets[4];
-        [out appendFormat:@"  卡帧占比：%.1f%%（%llu/%llu）\n", bad * 100.0 / (double)gFrameTotal,
+        [out appendFormat:@"  ≥16.6 ms 占比：%.1f%%（%llu/%llu）\n", bad * 100.0 / (double)gFrameTotal,
             (unsigned long long)bad, (unsigned long long)gFrameTotal];
     }
     [out appendString:@"\n"];

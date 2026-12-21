@@ -908,6 +908,7 @@ static void DgCoversNotifyChange(void) {
 }
 
 @implementation DgCovers {
+    _Atomic uint32_t _cacheGeneration;
     _Atomic NSUInteger _fetchAttempt;
     _Atomic NSUInteger _fetchOK;
     _Atomic NSUInteger _fetchFail;
@@ -927,13 +928,13 @@ static void DgCoversNotifyChange(void) {
     if (self = [super init]) {
         // R47：按像素字节计成本并设总量上限，防止 200 成品 + 400 master 在内存压力下顶到 200MB+，
         // 触发 CA 回收 backing store → 滚动帧重新 bzero 全屏位图（bzero/CGBitmapFillBytes 停顿来源之一）。
-        _cache = [NSCache new]; _cache.countLimit = 200; _cache.totalCostLimit = 48 * 1024 * 1024;
+        _cache = [NSCache new]; _cache.countLimit = 200; _cache.totalCostLimit = 24 * 1024 * 1024;
         _requested = [NSMutableSet set];
         _failedAt = [NSMutableDictionary dictionary];
         _coverState = [NSMutableDictionary dictionary];
         _retriedKeys = [NSMutableSet set];
         _stateQueue = dispatch_queue_create("com.yxtools.cover-state", DISPATCH_QUEUE_SERIAL);
-        _sources = [NSCache new]; _sources.countLimit = 400; _sources.totalCostLimit = 64 * 1024 * 1024; // -37 J10（源码 MAX_SOURCES=400）；R47 加字节上限
+        _sources = [NSCache new]; _sources.countLimit = 400; _sources.totalCostLimit = 32 * 1024 * 1024; // -37 J10（源码 MAX_SOURCES=400）；R47 加字节上限
         _pending = [NSMutableDictionary dictionary];
         _fetchingPlain = [NSMutableSet set];
         _stateLock = [NSLock new];
@@ -955,9 +956,19 @@ static void DgCoversNotifyChange(void) {
 - (NSUInteger)coverDeriveMainCount { return atomic_load(&g_deriveMainCount); }
 - (NSUInteger)coverDeriveMainUs { return atomic_load(&g_deriveMainUs); }
 - (NSUInteger)coverDecodeCount { return atomic_load(&_decodeOK) + atomic_load(&_decodeFail); }
-- (void)publishStateSnapshot { self.stateSnapshot = [self.coverState copy]; }
+- (void)publishStateSnapshot {
+    // 崩溃日志（iPad13,8 / iOS 26.5.2）：com.yxtools.cover-state 队列在 __NSFrozenDictionaryM dealloc
+    // 触发 malloc "pointer being freed was not allocated"。根因：本方法在 stateQueue 上拷贝
+    // self.coverState 时未持 stateLock，而主线程 cachedOrFetch: 在 stateLock 下并发写同一 NSMutableDictionary；
+    // 拷出损坏的不可变字典 → 释放时崩。这里与所有写路径共用同一把锁取快照，再原子发布。
+    [self.stateLock lock];
+    NSDictionary *snap = [self.coverState copy];
+    [self.stateLock unlock];
+    self.stateSnapshot = snap;
+}
 // -43 R14：刷新库时清空成品圆角图与 master 裸图层，避免同 pid 旧封面按 p|pid|factor 复用；封面状态随加载重建
 - (void)clearImageCache {
+    atomic_fetch_add(&_cacheGeneration, 1); // 让清缓存前发出的网络/解码回调全部失效
     [self.cache removeAllObjects];
     [self.sources removeAllObjects];
     dispatch_async(self.stateQueue, ^{
@@ -986,7 +997,7 @@ static NSUInteger DgImageByteCost(UIImage *img) {
     if (!cg) return 0;
     size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
     if (w == 0 || h == 0 || w > 8192 || h > 8192) return 0;
-    return (NSUInteger)(w * h * 4);
+    return (NSUInteger)(CGImageGetBytesPerRow(cg)*h);
 }
 
 static NSString *DgCoverURL(NSString *base, int px) {
@@ -1057,12 +1068,22 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
 + (NSString *)playlistKey:(DgPlaylist *)pl factor:(CGFloat)f { return [NSString stringWithFormat:@"p|%lld|%.2f", pl.pid, f]; }
 + (NSString *)roundedKey:(NSString *)ident factor:(CGFloat)f { return [NSString stringWithFormat:@"r|%@|%.2f", ident, f]; }
 
-- (void)failPlain:(NSString *)plain url:(NSString *)u retried:(BOOL)retried reason:(NSString *)reason {
+- (void)failPlain:(NSString *)plain url:(NSString *)u retried:(BOOL)retried reason:(NSString *)reason gen:(uint32_t)gen {
     dispatch_async(self.stateQueue, ^{
+        if (gen != atomic_load(&self->_cacheGeneration)) return;
         NSArray<NSDictionary *> *pend;
         BOOL shouldRetry;
         [self.stateLock lock];
         pend = [self.pending[plain] copy] ?: @[];
+        if (pend.count == 0) {
+            // 清缓存/刷新库后旧请求的失败回调：pending 已被清空，不能再走 nil key 的无效重试。
+            [self.pending removeObjectForKey:plain];
+            [self.fetchingPlain removeObject:plain];
+            [self.stateLock unlock];
+            [self publishStateSnapshot];
+            NSLog(@"[Calenor][R3] cover fail ignored (pending drained) plain=%@ url=%@", plain, u);
+            return;
+        }
         shouldRetry = !retried && ![self.retriedKeys containsObject:plain];
         if (shouldRetry) {
             [self.retriedKeys addObject:plain];
@@ -1094,13 +1115,17 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
 
 - (void)decodeCoverData:(NSData *)data key:(NSString *)key url:(NSString *)u
                  status:(NSInteger)status radiusFactor:(CGFloat)factor large:(BOOL)large
-                retried:(BOOL)retried px:(int)px {
+                retried:(BOOL)retried px:(int)px gen:(uint32_t)gen {
     NSString *plain = DgPlainKey(key);
     // pending/fetchingPlain 只属于 stateQueue。先在所属队列取得不可变快照，
     // 解码线程此后不再访问这些可变容器。
     dispatch_async(self.stateQueue, ^{
+        if (gen != atomic_load(&self->_cacheGeneration)) return;
+        [self.stateLock lock];
         NSArray<NSDictionary *> *pend = [self.pending[plain] copy] ?: @[];
+        [self.stateLock unlock];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            CFTimeInterval decodeStart121=CACurrentMediaTime();
             UIImage *raw = nil;
             CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
             if (src) {
@@ -1141,9 +1166,13 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
                 UIImage *img = DgDeriveRounded(raw, [e[@"f"] doubleValue]);
                 if (img) derived[e[@"key"]] = img;
             }
+            double decodeMS121=1000*(CACurrentMediaTime()-decodeStart121);
+            if (gen != atomic_load(&self->_cacheGeneration)) return;
             dispatch_async(dispatch_get_main_queue(), ^{
+                CalenorPerfAreaRecord(CalenorPerfAreaCoverDecode,"decode+derive.all",decodeMS121);
+                if (gen != atomic_load(&self->_cacheGeneration)) return;
                 if (!raw) {
-                    [self failPlain:plain url:u retried:retried reason:@"image decode returned nil"];
+                    [self failPlain:plain url:u retried:retried reason:@"image decode returned nil" gen:gen];
                     return;
                 }
                 [self.sources setObject:raw forKey:plain cost:DgImageByteCost(raw)];
@@ -1152,20 +1181,24 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
                     if (di) [self.cache setObject:di forKey:derivedKey cost:DgImageByteCost(di)];
                 }
                 dispatch_async(self.stateQueue, ^{
+                    if (gen != atomic_load(&self->_cacheGeneration)) return;
                     [self.stateLock lock];
-                    for (NSDictionary *e in pend) {
-                        NSString *k = e[@"key"];
-                        [self.requested removeObject:k];
-                        [self.failedAt removeObjectForKey:k];
-                        self.coverState[k] = @(DgCoverStateReady);
-                        atomic_fetch_add(&_variantReady, 1);
+                    // More variants can arrive while the bitmap is decoded. Release all reservations,
+                    // but mark only the variants actually cached as ready. Next redraw derives the rest.
+                    for (NSDictionary *e in self.pending[plain]) {
+                        NSString *k=e[@"key"];
+                        [self.requested removeObject:k]; [self.failedAt removeObjectForKey:k];
+                        if (derived[k]) {
+                            self.coverState[k]=@(DgCoverStateReady); atomic_fetch_add(&_variantReady,1);
+                        } else [self.coverState removeObjectForKey:k];
                     }
                     [self.pending removeObjectForKey:plain];
                     [self.fetchingPlain removeObject:plain];
                     [self.stateLock unlock];
                     [self publishStateSnapshot];
+                    dispatch_async(dispatch_get_main_queue(), ^{ DgCoversNotifyChange(); });
                 });
-                DgCoversNotifyChange();
+                // Notify only after pending / requested have been drained on stateQueue.
             });
         });
     });
@@ -1187,9 +1220,11 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
     req.cachePolicy = NSURLRequestUseProtocolCachePolicy;
     req.timeoutInterval = 10.0;
     __weak typeof(self) wself = self;
+    uint32_t gen = atomic_load(&_cacheGeneration);
     NSURLSession *session = [NSURLSession sharedSession];
     NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         __strong typeof(wself) self = wself; if (!self) return;
+        if (gen != atomic_load(&self->_cacheGeneration)) return; // 清缓存前发出的旧请求结果丢弃
         NSInteger status = 0;
         if ([response isKindOfClass:[NSHTTPURLResponse class]]) status = ((NSHTTPURLResponse *)response).statusCode;
         BOOL ok = !error && [data isKindOfClass:[NSData class]] && data.length > 0 && status >= 200 && status < 300;
@@ -1197,11 +1232,11 @@ static UIImage *DgDeriveRounded(UIImage *raw, CGFloat factor) {
             atomic_fetch_add(&_fetchOK, 1);
             NSLog(@"[Calenor][R3] fetch ok key=%@ url=%@ http=%ld bytes=%lu retried=%d",
                   key, u, (long)status, (unsigned long)data.length, retried);
-            [self decodeCoverData:data key:key url:u status:status radiusFactor:factor large:large retried:retried px:px];
+            [self decodeCoverData:data key:key url:u status:status radiusFactor:factor large:large retried:retried px:px gen:gen];
         } else {
             atomic_fetch_add(&_fetchFail, 1);
             [self failPlain:DgPlainKey(key) url:u retried:retried
-                     reason:error.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)status]];
+                     reason:error.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)status] gen:gen];
         }
     }];
     [task resume];

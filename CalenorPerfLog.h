@@ -172,6 +172,8 @@ typedef NS_ENUM(NSInteger, CalenorPerfArea) {
     CalenorPerfAreaDangoGlassSync,    // 音乐面板槽位同步（与玻璃阶段互补）
     CalenorPerfAreaHUDOverlay,        // HUD 设置浮层开/关/构建
     CalenorPerfAreaLaunchReveal,      // 启动页点击铺开/退场段
+    CalenorPerfAreaChartsBuild, CalenorPerfAreaChartsText, CalenorPerfAreaCoverDecode,
+    CalenorPerfAreaChartsGlass, CalenorPerfAreaGridText, CalenorPerfAreaUIKitDraw,
     CalenorPerfAreaCount
 };
 void CalenorPerfAreaRecord(int area, const char *label, double ms);

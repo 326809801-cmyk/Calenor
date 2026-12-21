@@ -138,9 +138,10 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
         _tintView = [[UIView alloc] initWithFrame:_contentView.bounds];
         // 只留极薄一层白，保证亮背景上还能读出字形；不再大面积泛白压掉背景。
         // R102：跟启动胶囊同一口径——几乎不垫白（0.02），只让 Clear 玻璃本体和字形高光出效果。
-        // R104：不要白蒙版，极致透——字形内部只留系统 Clear 玻璃与投影。
-        _tintView.backgroundColor = UIColor.clearColor;
-        _tintView.hidden = YES;
+        // 修复“字标变黑”：保留一层极薄暖白字腹底（0.10），背景过暗/玻璃未出图时字形仍可读，
+        // 不再是“几乎全透 + 黑投影”在暗底上显黑。
+        _tintView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        _tintView.hidden = NO;
         _tintView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _tintView.userInteractionEnabled = NO;
         [_contentView addSubview:_tintView];
@@ -333,7 +334,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
             float sheen = 0.14f * expf(-0.5f * d1 * d1) + 0.06f * expf(-0.5f * d2 * d2);
             // R102：删掉字腹奶白填充——旧版 0.16~0.26 白把整个字形垫成一块白板，背景完全透不过去。
             // 现在字腹几乎全清透，只剩棱边白色高光/内阴影/极轻色散来读字，和启动胶囊同档通透。
-            float body = 0.035f * (0.55f + 0.45f * m);
+            float body = 0.10f * (0.55f + 0.45f * m);
 
             float sr = 0, sg = 0, sb = 0, sa = 0;
             float ar, ag, ab, aa;
@@ -415,7 +416,7 @@ static void CLNBlurMask(const float *src, float *dst, float *tmp,
     if (!output) { return; }
 
     _shadowLayer.contents = (__bridge_transfer id)output;
-    _shadowLayer.opacity = 0.58;
+    _shadowLayer.opacity = 0.34;
     _shadowLayer.frame = CGRectOffset(CGRectInset(self.bounds, -pad, -pad), 0, 3);
 }
 

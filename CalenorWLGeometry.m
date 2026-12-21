@@ -127,10 +127,11 @@ simd_float3 CalenorWLSidePlacement(CGSize canvas, float desiredUnits, float dist
         centerX = fmaxf(-0.70f, fminf(0.70f, centerX));
         centerY = fmaxf(-0.80f, fminf(0.80f, centerY));
     }
-    // Reserve room for breath scaling and lift; keep a positive floor for offscreen slots.
-    float width = fmaxf(.001f, 2 * (.95f - fabsf(centerX)) * distance * invFx / fmaxf(1, (float)canvas.width));
-    float height = fmaxf(.001f, 2 * (.90f - fabsf(centerY)) * distance * invFy / fmaxf(1, (float)canvas.height));
-    *units = fminf(CalenorWLFitUnits(canvas, desiredUnits, distance, camera), fminf(width, height)) / 1.018f;
+    centerX=fmaxf(-.66f,fminf(.66f,centerX));
+    centerY=fmaxf(-.65f,fminf(.65f,centerY));
+    float width = 2 * (.94f - fabsf(centerX)) * distance * invFx / fmaxf(1, (float)canvas.width);
+    float height = 2 * (.90f - fabsf(centerY)) * distance * invFy / fmaxf(1, (float)canvas.height);
+    *units = fminf(CalenorWLFitUnits(canvas, desiredUnits, distance, camera), fminf(width, height)) / 1.10f;
     return (simd_float3){centerX * distance * invFx, centerY * distance * invFy, -distance};
 }
 

@@ -323,7 +323,11 @@ static NSString *sRoamProbePath = nil;
     if (p[@"csrf_token"] == nil) p[@"csrf_token"] = csrf;
     NSString *dedupKey = nil;
     if (!bypass) {
-        dedupKey = [NSString stringWithFormat:@"%@|%@", path, [@(p.hash) stringValue]];
+        // 去重键用参数内容（排序 JSON）而不是 NSDictionary.hash，避免不同参数碰撞误判 InFlight。
+        NSData *keyData = [NSJSONSerialization isValidJSONObject:p]
+            ? [NSJSONSerialization dataWithJSONObject:p options:NSJSONWritingSortedKeys error:NULL] : nil;
+        NSString *paramKey = keyData ? [[NSString alloc] initWithData:keyData encoding:NSUTF8StringEncoding] : [p description];
+        dedupKey = [NSString stringWithFormat:@"%@|%@", path, paramKey ?: @""];
         BOOL dup = NO;
         // R107：inflight 去重改用短临界区锁，不再从主线程 dispatch_sync 等 workQueue（JSON 解析排队时会卡 277–341ms）
         @synchronized (self.inflight) {
@@ -689,16 +693,21 @@ static NSString *sRoamProbePath = nil;
         NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
         NSArray *tids = [pd[@"trackIds"] isKindOfClass:[NSArray class]] ? pd[@"trackIds"] : nil;
         for (id t in tids) {
-            if (![t isKindOfClass:[NSDictionary class]]) continue;
-            id tid = ((NSDictionary *)t)[@"id"];
-            if ([tid respondsToSelector:@selector(longLongValue)] && [tid longLongValue] > 0)
+            // 兼容 trackIds 为 [{id:...}]、[123]、["123"] 三种服务端形态。
+            id tid = [t isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)t)[@"id"] : t;
+            if ([tid respondsToSelector:@selector(longLongValue)] && [tid longLongValue] > 0) {
                 [ids addObject:@([tid longLongValue])];
+            }
             if (ids.count >= 3000) break;
         }
         NSArray *detailTracks = [pd[@"tracks"] isKindOfClass:[NSArray class]] ? pd[@"tracks"] : @[];
         if (ids.count == 0) { completion(detailTracks, nil); return; }
         NSMutableDictionary<NSNumber *, NSDictionary *> *byId = [NSMutableDictionary dictionary];
-        for (id t in detailTracks) if ([t isKindOfClass:[NSDictionary class]] && ((NSDictionary *)t)[@"id"]) byId[((NSDictionary *)t)[@"id"]] = t;
+        for (id t in detailTracks) {
+            if (![t isKindOfClass:[NSDictionary class]]) continue;
+            id tid = ((NSDictionary *)t)[@"id"];
+            if ([tid respondsToSelector:@selector(longLongValue)]) byId[@([tid longLongValue])] = t;
+        }
         __weak typeof(self) w2 = self;
         [self fetchSongDetailChunkIds:ids map:byId start:0 done:^{
             __strong typeof(w2) s2 = w2; if (!s2) { completion(nil, nil); return; }
@@ -809,10 +818,11 @@ static NSString *sRoamProbePath = nil;
     }
     NSMutableArray *idStrs = [NSMutableArray array];
     for (NSNumber *n in batch) [idStrs addObject:[n stringValue]];
+    // 播放器侧已有 loadGeneration 代际丢弃旧回调；这里绕过全局在飞去重，避免快速切歌/重试同曲被误判 InFlight。
     [self postWeapi:@"/song/enhance/player/url/v1"
              params:@{@"ids": [NSString stringWithFormat:@"[%@]", [idStrs componentsJoinedByString:@","]],
                       @"level": quality, @"encodeType": @"flac"}
-          needLogin:NO completion:^(id result, NSError *error) {
+          needLogin:NO dedupeBypass:YES completion:^(id result, NSError *error) {
         if (error) { completion(nil, error); return; }
         completion(CalenorNemDictArray([result isKindOfClass:[NSDictionary class]] ? result[@"data"] : nil), nil);
     }];

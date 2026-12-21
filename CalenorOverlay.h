@@ -9,6 +9,8 @@ UIWindowScene *_Nullable CalenorActiveWindowScene(void);
 void CalenorNeuterWindowGates(UIWindow *window);
 // 取屏幕 bounds（优先 window.scene.screen，回退 mainScreen）。
 CGRect CalenorScreenBounds(UIWindow *_Nullable window);
+// A5：HUD/悬浮控件可见区（前台 scene 坐标空间 + 安全区/状态栏，四边至少 8pt）；用于旋转后 clamp。
+CGRect CalenorHUDVisibleBounds(UIView *_Nullable referenceView);
 // v1.1.1-hotfix：统一识别“本插件自己的 window”（CalenorOverlayWindow 体系 + Calenor.m 的 FloatingBallWindow）。
 // 用途：①mainAppWindow 找游戏主窗时排除插件窗，修复菜单关闭后 keyWindow 被误还给“即将隐藏的菜单自身”，
 // 进而导致游戏登录界面输入/焦点异常；②CPS 统计时过滤点在本插件悬浮窗/面板上的触摸，避免误计。
@@ -59,6 +61,7 @@ UIView *CalenorCreatePanelView(CGRect frame, CGFloat radius);
 @property (nonatomic, assign) BOOL immediateDrag; // v1.9.0：编辑会话即时拖动（不必长按 1 秒）
 @property (nonatomic, assign) BOOL adjustEnabled; // 仅编辑会话允许拖动/捏合
 - (void)finishEditingSession; // [修复-HUD] 强制取消活动手势、清边框、退出编辑态
+- (void)clampWindowToVisibleArea; // A5：把 HUD 窗体中心钳回当前可见安全区
 - (instancetype)initWithFrame:(CGRect)frame; // 默认缩放范围 0.7~2.2
 - (instancetype)initWithFrame:(CGRect)frame minScale:(CGFloat)minScale maxScale:(CGFloat)maxScale NS_DESIGNATED_INITIALIZER;
 - (nullable instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;

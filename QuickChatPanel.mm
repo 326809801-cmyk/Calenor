@@ -63,11 +63,17 @@ static const NSInteger QCPanelRowTagBase    = 50000;
         [[NSAttributedString alloc] initWithString:_inputField.placeholder
             attributes:@{NSForegroundColorAttributeName: CalenorTheme.tertiaryLabelColor}];
     // R93：输入框同步液态玻璃材质，替换原来的实心白底。
-    _inputField.backgroundColor = UIColor.clearColor;
     _inputField.layer.cornerRadius = 10.0;
     _inputField.clipsToBounds = YES;
     _inputField.borderStyle = UITextBorderStyleNone;
-    [[CalenorTheme shared] applyGlassToPanel:_inputField material:CalenorThemeMaterialSettingsBlock];
+    if ([[CalenorTheme shared] glassEnabled]) {
+        _inputField.backgroundColor = UIColor.clearColor;
+        [[CalenorTheme shared] applyGlassToPanel:_inputField material:CalenorThemeMaterialSettingsBlock];
+    } else {
+        _inputField.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        _inputField.layer.borderWidth = 0.5;
+        _inputField.layer.borderColor = CalenorTheme.hairlineColor.CGColor;
+    }
     _inputField.returnKeyType = UIReturnKeyDone;
     _inputField.clearButtonMode = UITextFieldViewModeWhileEditing;
     _inputField.delegate = self;
@@ -81,9 +87,17 @@ static const NSInteger QCPanelRowTagBase    = 50000;
     _addButton = [UIButton buttonWithType:UIButtonTypeCustom];
     [_addButton setTitle:@"添加发言" forState:UIControlStateNormal];
     _addButton.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
-    [_addButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    _addButton.backgroundColor = [[CalenorTheme shared] accentColor];
+    BOOL qcGlass = [[CalenorTheme shared] glassEnabled];
+    BOOL qcGlassSel = [[CalenorTheme shared] prefersGlassSelectionHighlight];
+    [_addButton setTitleColor:(qcGlassSel ? CalenorTheme.labelColor : UIColor.whiteColor) forState:UIControlStateNormal];
     _addButton.layer.cornerRadius = 10.0;
+    if (qcGlass) {
+        // 与输入框/列表行统一液态玻璃，去掉原来的整块强调色蓝按钮
+        _addButton.backgroundColor = UIColor.clearColor;
+        [[CalenorTheme shared] applyGlassToPanel:_addButton material:CalenorThemeMaterialSettingsBlock];
+    } else {
+        _addButton.backgroundColor = [[CalenorTheme shared] accentColor];
+    }
     [_addButton addTarget:self action:@selector(addTapped) forControlEvents:UIControlEventTouchUpInside];
     _addButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_addButton];
@@ -100,7 +114,7 @@ static const NSInteger QCPanelRowTagBase    = 50000;
     _adjustButton = [UIButton buttonWithType:UIButtonTypeCustom];
     [_adjustButton setTitle:@"调整位置" forState:UIControlStateNormal];
     _adjustButton.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
-    [_adjustButton setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
+    [_adjustButton setTitleColor:([[CalenorTheme shared] prefersGlassSelectionHighlight] ? CalenorTheme.secondaryLabelColor : [[CalenorTheme shared] accentColor]) forState:UIControlStateNormal];
     _adjustButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
     [_adjustButton addTarget:self action:@selector(adjustTapped) forControlEvents:UIControlEventTouchUpInside];
     _adjustButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -201,6 +215,8 @@ static const NSInteger QCPanelRowTagBase    = 50000;
     self.adjustButton.hidden = (items.count == 0);
 
     UIColor *accent = [[CalenorTheme shared] accentColor];
+    BOOL qcGlass = [[CalenorTheme shared] glassEnabled];
+    BOOL qcGlassSel = [[CalenorTheme shared] prefersGlassSelectionHighlight];
     for (NSUInteger i = 0; i < items.count; i++) {
         QuickChatItem *item = items[i];
         BOOL isCurrent = ((NSInteger)i == currentIndex);
@@ -213,16 +229,23 @@ static const NSInteger QCPanelRowTagBase    = 50000;
         select.tag = QCPanelSelectTagBase + (NSInteger)i;
         select.userInteractionEnabled = YES;
         [select setTitle:item.text forState:UIControlStateNormal];
-        [select setTitleColor:(isCurrent ? accent : CalenorTheme.labelColor) forState:UIControlStateNormal];
+        [select setTitleColor:(qcGlassSel ? CalenorTheme.labelColor : (isCurrent ? accent : CalenorTheme.labelColor)) forState:UIControlStateNormal];
         select.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:(isCurrent ? UIFontWeightSemibold : UIFontWeightRegular)];
         select.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         select.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
         select.contentEdgeInsets = UIEdgeInsetsMake(0, 12, 0, 8);
-        select.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(isCurrent ? 0.42 : 0.18)];
         select.layer.cornerRadius = 10.0;
         select.layer.masksToBounds = YES;
-        select.layer.borderWidth = isCurrent ? 1.5 : 0.5;
-        select.layer.borderColor = (isCurrent ? accent : [UIColor colorWithWhite:0.0 alpha:0.08]).CGColor;
+        if (qcGlass) {
+            // 所有话术行同一液态玻璃；当前话术用半透明高亮，不再加蓝色描边
+            select.backgroundColor = isCurrent ? [UIColor colorWithWhite:1.0 alpha:0.22] : UIColor.clearColor;
+            select.layer.borderWidth = 0.0;
+            [[CalenorTheme shared] applyGlassToPanel:select material:CalenorThemeMaterialSettingsBlock];
+        } else {
+            select.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(isCurrent ? 0.42 : 0.18)];
+            select.layer.borderWidth = isCurrent ? 1.5 : 0.5;
+            select.layer.borderColor = (isCurrent ? accent : [UIColor colorWithWhite:0.0 alpha:0.08]).CGColor;
+        }
         select.accessibilityLabel = item.text;
         select.accessibilityValue = isCurrent ? @"当前发送话术" : @"点击选为当前话术";
         [select addTarget:self action:@selector(rowSelectTapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -232,10 +255,15 @@ static const NSInteger QCPanelRowTagBase    = 50000;
         del.tag = QCPanelDeleteTagBase + (NSInteger)i;
         del.userInteractionEnabled = YES;
         [del setTitle:@"×" forState:UIControlStateNormal];
-        [del setTitleColor:[UIColor colorWithRed:1.0 green:0.35 blue:0.33 alpha:1.0] forState:UIControlStateNormal];
+        [del setTitleColor:(qcGlassSel ? CalenorTheme.labelColor : [UIColor colorWithRed:1.0 green:0.35 blue:0.33 alpha:1.0]) forState:UIControlStateNormal];
         del.titleLabel.font = [UIFont systemFontOfSize:19.0 weight:UIFontWeightMedium];
-        del.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
         del.layer.cornerRadius = 10.0;
+        if (qcGlass) {
+            del.backgroundColor = UIColor.clearColor;
+            [[CalenorTheme shared] applyGlassToPanel:del material:CalenorThemeMaterialSettingsBlock];
+        } else {
+            del.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        }
         del.accessibilityLabel = @"删除该话术";
         [del addTarget:self action:@selector(rowDeleteTapped:) forControlEvents:UIControlEventTouchUpInside];
         [row addSubview:del];

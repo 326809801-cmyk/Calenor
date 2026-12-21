@@ -7,14 +7,17 @@
 #import "CalenorTouchDiag.h"
 
 UIWindowScene *CalenorActiveWindowScene(void) {
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]] &&
-            scene.activationState == UISceneActivationStateForegroundActive) {
-            return (UIWindowScene *)scene;
+    if (@available(iOS 13.0, *)) {
+        if (![[UIApplication sharedApplication] respondsToSelector:@selector(connectedScenes)]) return nil;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]] &&
+                scene.activationState == UISceneActivationStateForegroundActive) {
+                return (UIWindowScene *)scene;
+            }
         }
-    }
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]]) return (UIWindowScene *)scene;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]]) return (UIWindowScene *)scene;
+        }
     }
     return nil;
 }
@@ -52,6 +55,51 @@ CGRect CalenorScreenBounds(UIWindow *window) {
         }
     }
     return [UIScreen mainScreen].bounds;
+}
+
+CGRect CalenorHUDVisibleBounds(UIView *referenceView) {
+    UIWindow *window = referenceView.window;
+    UIWindowScene *scene = nil;
+    CGRect bounds = CGRectZero;
+    if (@available(iOS 13.0, *)) {
+        scene = window.windowScene ?: CalenorActiveWindowScene();
+        if (scene) {
+            if ([scene respondsToSelector:@selector(coordinateSpace)]) {
+                id<UICoordinateSpace> cs = [scene valueForKey:@"coordinateSpace"];
+                if (cs && cs.bounds.size.width > 1.0 && cs.bounds.size.height > 1.0) bounds = cs.bounds;
+            }
+            if (bounds.size.width <= 1.0 || bounds.size.height <= 1.0) bounds = scene.screen.bounds;
+        }
+    }
+    if (bounds.size.width <= 1.0 || bounds.size.height <= 1.0) bounds = [UIScreen mainScreen].bounds;
+    UIEdgeInsets safe = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) {
+        UIWindow *key = nil;
+        if (@available(iOS 13.0, *)) {
+            if (scene) {
+                for (UIWindow *w in scene.windows) {
+                    if (!w || w.hidden) continue;
+                    if (w.isKeyWindow) { key = w; break; }
+                    if (!key && w.bounds.size.width >= bounds.size.width - 2.0 &&
+                        w.bounds.size.height >= bounds.size.height - 2.0) key = w;
+                }
+                CGFloat sb = scene.statusBarManager.statusBarFrame.size.height;
+                if (sb > 1.0 && sb < 90.0) safe.top = MAX(safe.top, sb);
+            }
+        }
+        if (key) {
+            UIEdgeInsets ks = key.safeAreaInsets;
+            safe.left = MAX(safe.left, ks.left);
+            safe.right = MAX(safe.right, ks.right);
+            safe.bottom = MAX(safe.bottom, ks.bottom);
+            safe.top = MAX(safe.top, ks.top);
+        }
+    }
+    safe.top = MAX(safe.top, 8.0);
+    safe.left = MAX(safe.left, 8.0);
+    safe.right = MAX(safe.right, 8.0);
+    safe.bottom = MAX(safe.bottom, 8.0);
+    return UIEdgeInsetsInsetRect(bounds, safe);
 }
 
 // v1.1.1-hotfix：插件窗统一识别。CalenorOverlayWindow 体系覆盖菜单/FPS/CPS 等；FloatingBallWindow 定义在
@@ -117,11 +165,16 @@ UIView *CalenorCreatePanelView(CGRect frame, CGFloat radius) {
     } else if (gesture.state == UIGestureRecognizerStateChanged) {
         CGPoint t = [gesture translationInView:window];
         CGPoint c = CGPointMake(_startCenter.x + t.x, _startCenter.y + t.y);
-        CGRect b = CalenorScreenBounds(window);
+        UIView *ref = window.rootViewController.view ?: handle;
+        CGRect b = CalenorHUDVisibleBounds(ref);
         CGFloat hw = window.bounds.size.width / 2.0;
         CGFloat hh = window.bounds.size.height / 2.0;
-        c.x = MAX(hw, MIN(b.size.width - hw, c.x));
-        c.y = MAX(hh + 8.0, MIN(b.size.height - hh, c.y));
+        CGFloat minX = CGRectGetMinX(b) + hw, maxX = CGRectGetMaxX(b) - hw;
+        CGFloat minY = CGRectGetMinY(b) + hh, maxY = CGRectGetMaxY(b) - hh;
+        if (minX > maxX) minX = maxX = CGRectGetMidX(b);
+        if (minY > maxY) minY = maxY = CGRectGetMidY(b);
+        c.x = MAX(minX, MIN(maxX, c.x));
+        c.y = MAX(minY, MIN(maxY, c.y));
         window.center = c;
     } else if (gesture.state == UIGestureRecognizerStateEnded ||
                gesture.state == UIGestureRecognizerStateCancelled) {
@@ -582,8 +635,69 @@ static void HudEditRecordGestureState(UIGestureRecognizerState st) {
         pinch.delaysTouchesEnded = NO;
         pinch.cancelsTouchesInView = NO;
         [self addGestureRecognizer:pinch];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self selector:@selector(hudEnvironmentDidChange:)
+                   name:UIDeviceOrientationDidChangeNotification object:nil];
+        [nc addObserver:self selector:@selector(hudEnvironmentDidChange:)
+                   name:UIApplicationDidBecomeActiveNotification object:nil];
+        [nc addObserver:self selector:@selector(hudEnvironmentDidChange:)
+                   name:UIWindowSceneDidActivateNotification object:nil];
     }
     return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self clampWindowToVisibleArea];
+}
+
+- (void)hudEnvironmentDidChange:(NSNotification *)note {
+    (void)note;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self hudEnvironmentDidChange:nil]; });
+        return;
+    }
+    __weak typeof(self) wself = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(wself) s = wself;
+        if (!s || !s.window) return;
+        CGPoint before = s.window.center;
+        [s clampWindowToVisibleArea];
+        if (!CGPointEqualToPoint(before, s.window.center) && s.onMoveEnded) s.onMoveEnded(s.window.center);
+    });
+}
+
+- (CGSize)hudScaledHalfExtent {
+    UIWindow *window = self.window;
+    if (!window) return CGSizeZero;
+    CGFloat sx = fabs(self.transform.a);
+    CGFloat sy = fabs(self.transform.d);
+    if (!isfinite(sx) || sx < 0.01) sx = 1.0;
+    if (!isfinite(sy) || sy < 0.01) sy = 1.0;
+    return CGSizeMake(window.bounds.size.width * sx / 2.0, window.bounds.size.height * sy / 2.0);
+}
+
+- (void)clampWindowToVisibleArea {
+    UIWindow *window = self.window;
+    if (!window) return;
+    CGRect visible = CalenorHUDVisibleBounds(self);
+    CGSize half = [self hudScaledHalfExtent];
+    CGFloat hw = half.width;
+    CGFloat hh = half.height;
+    CGFloat minX = CGRectGetMinX(visible) + hw;
+    CGFloat maxX = CGRectGetMaxX(visible) - hw;
+    CGFloat minY = CGRectGetMinY(visible) + hh;
+    CGFloat maxY = CGRectGetMaxY(visible) - hh;
+    if (minX > maxX) minX = maxX = CGRectGetMidX(visible);
+    if (minY > maxY) minY = maxY = CGRectGetMidY(visible);
+    CGPoint c = window.center;
+    c.x = MAX(minX, MIN(maxX, c.x));
+    c.y = MAX(minY, MIN(maxY, c.y));
+    if (!CGPointEqualToPoint(c, window.center)) window.center = c;
 }
 
 // v1.9.12：平时禁用长按拖动/捏合（视角缩放键按住=开镜，绝不允许误触拖动）；
@@ -625,11 +739,16 @@ static void HudEditRecordGestureState(UIGestureRecognizerState st) {
         CGFloat dx = p.x - _dragStartPoint.x;
         CGFloat dy = p.y - _dragStartPoint.y;
         CGPoint c = CGPointMake(_dragStartCenter.x + dx, _dragStartCenter.y + dy);
-        CGRect b = CalenorScreenBounds(window);
-        CGFloat hw = window.bounds.size.width / 2.0;
-        CGFloat hh = window.bounds.size.height / 2.0;
-        c.x = MAX(hw, MIN(b.size.width - hw, c.x));
-        c.y = MAX(hh + 8.0, MIN(b.size.height - hh, c.y));
+        CGRect b = CalenorHUDVisibleBounds(self);
+        CGSize half = [self hudScaledHalfExtent];
+        CGFloat hw = half.width;
+        CGFloat hh = half.height;
+        CGFloat minX = CGRectGetMinX(b) + hw, maxX = CGRectGetMaxX(b) - hw;
+        CGFloat minY = CGRectGetMinY(b) + hh, maxY = CGRectGetMaxY(b) - hh;
+        if (minX > maxX) minX = maxX = CGRectGetMidX(b);
+        if (minY > maxY) minY = maxY = CGRectGetMidY(b);
+        c.x = MAX(minX, MIN(maxX, c.x));
+        c.y = MAX(minY, MIN(maxY, c.y));
         window.center = c;
     } else { // Ended / Cancelled / Failed
         if (_editing) {
@@ -654,6 +773,7 @@ static void HudEditRecordGestureState(UIGestureRecognizerState st) {
                gesture.state == UIGestureRecognizerStateCancelled ||
                gesture.state == UIGestureRecognizerStateFailed) {
         // v1.2.0：取消/失败也持久化当前已应用缩放，避免视觉大小与重启恢复值不一致。
+        [self clampWindowToVisibleArea];
         if (self.onScaleEnded) self.onScaleEnded(_currentScale); // 松手/收尾才存盘
     }
 }

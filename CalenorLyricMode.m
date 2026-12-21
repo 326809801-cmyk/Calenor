@@ -127,6 +127,10 @@ NSNotificationName const CalenorLyricModeDidChangeNotification = @"CalenorLyricM
 - (void)applyPlayback:(CalenorPlaybackStore *)store {
     CalenorWorldLyrics *world = [CalenorWorldLyrics shared];
     if (!world.isEnabled) return;
+    if (store.state==CalenorPlaybackStatePaused && _lastLine && store.trackId==_lastTrack) {
+        [world setPlaybackPaused121:YES]; return;
+    }
+    [world setPlaybackPaused121:NO];
     NSString *line = nil;
     if (store.state == CalenorPlaybackStatePlaying && store.trackId > 0 && store.lyricIndex >= 0) {
         line = [store.currentLyric stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -145,6 +149,11 @@ NSNotificationName const CalenorLyricModeDidChangeNotification = @"CalenorLyricM
     NSInteger index = store.lyricIndex;
     BOOL reset = !_lastLine || store.trackId != _lastTrack || index < _lastIndex || index - _lastIndex > 1 ||
         (isfinite(songDelta) && (songDelta < -0.25 || songDelta > elapsed + 1.0));
+    if (_lastLine && store.trackId==_lastTrack && index==_lastIndex && [line isEqualToString:_lastLine]) reset=NO;
+    // Adjacent identical text can still represent a new timed lyric.
+    if (!reset && _lastLine && index==_lastIndex+1 && [line isEqualToString:_lastLine]) {
+        [world repeatTimedLine121]; _lastIndex=index; _lastSongTime=store.currentTime; _lastHostTime=now; return;
+    }
     if (reset || index != _lastIndex || ![line isEqualToString:_lastLine]) {
         [world updateLine:line resetTransition:reset];
         _lastLine = [line copy];
@@ -162,7 +171,11 @@ NSNotificationName const CalenorLyricModeDidChangeNotification = @"CalenorLyricM
 }
 
 - (void)setGamePriority:(BOOL)on {
+    if (_gamePriority==on && [CalenorWorldLyrics shared].isEnabled && ![CalenorConfig shared].pluginDisabled) return;
     _gamePriority = on;
+    if (_mode==CalenorLyricMode3D && [CalenorWorldLyrics shared].isEnabled && ![CalenorConfig shared].pluginDisabled) {
+        [[CalenorWorldLyrics shared] reloadFromConfig]; return;
+    }
     [self applyMode];
 }
 

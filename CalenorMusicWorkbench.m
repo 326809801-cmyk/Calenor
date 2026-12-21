@@ -26,7 +26,7 @@ extern void CalenorNoteMusicSettingsTap(void);
 // Dango 音乐面板观感参数集中管理；窗口默认 10pt 留白由材质组共享 frame 统一拥有。
 static const CGFloat CalenorWbDangoSidebarWidth = 212.0;
 static const CGFloat CalenorWbDangoPlaylistThumb = 16.0;
-static const CGFloat CalenorWbDangoDetailCover = 88.0;
+static const CGFloat CalenorWbDangoDetailCover = 96.0;
 static const CGFloat CalenorWbDangoBarHeight = 84.0;
 static const CGFloat CalenorWbDangoBarCover = 44.0;
 static const CGFloat CalenorWbDangoBarCoverRadius = 13.0;
@@ -87,7 +87,118 @@ static NSString *CalenorWbCoverVariant(NSString *url, NSInteger side) {
     return [u stringByAppendingFormat:@"%@param=%ldy%ld", sep, (long)side, (long)side];
 }
 
+// A2：按类型读取网易云字段，显式跳过 NSNull，避免阻断 ar/artists、al/album、dt/duration 回退。
+static NSString *CalenorWbStringValue(id v) {
+    return [v isKindOfClass:[NSString class]] ? (NSString *)v : nil;
+}
+static NSDictionary *CalenorWbDictionaryValue(id v) {
+    return [v isKindOfClass:[NSDictionary class]] ? (NSDictionary *)v : nil;
+}
+static NSArray *CalenorWbArrayValue(id v) {
+    return [v isKindOfClass:[NSArray class]] ? (NSArray *)v : nil;
+}
+static BOOL CalenorWbDoubleValue(id v, double *out) {
+    if (!out) return NO;
+    if (![v isKindOfClass:[NSNumber class]] && ![v isKindOfClass:[NSString class]]) return NO;
+    double d = [v doubleValue];
+    if (d != d || d > 1e18 || d < -1e18) return NO;
+    *out = d;
+    return YES;
+}
+static NSString *CalenorWbArtistText(NSDictionary *track) {
+    if (![track isKindOfClass:[NSDictionary class]]) return @"";
+    id ar = track[@"ar"];
+    if (![ar isKindOfClass:[NSArray class]]) ar = track[@"artists"];
+    if (![ar isKindOfClass:[NSArray class]]) return @"";
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (id a in (NSArray *)ar) {
+        if (![a isKindOfClass:[NSDictionary class]]) continue;
+        NSString *name = CalenorWbStringValue(((NSDictionary *)a)[@"name"]);
+        if (name.length) [names addObject:name];
+    }
+    return [names componentsJoinedByString:@"/"];
+}
+static NSDictionary *CalenorWbAlbumDictionary(NSDictionary *track) {
+    if (![track isKindOfClass:[NSDictionary class]]) return nil;
+    id al = track[@"al"];
+    NSDictionary *dict = CalenorWbDictionaryValue(al);
+    if (dict) return dict;
+    return CalenorWbDictionaryValue(track[@"album"]);
+}
+static NSString *CalenorWbAlbumName(NSDictionary *track) {
+    NSDictionary *al = CalenorWbAlbumDictionary(track);
+    return CalenorWbStringValue(al[@"name"]) ?: @"";
+}
+static double CalenorWbDurationMs(NSDictionary *track) {
+    if (![track isKindOfClass:[NSDictionary class]]) return 0.0;
+    double dt = 0.0, duration = 0.0;
+    BOOL hasDt = CalenorWbDoubleValue(track[@"dt"], &dt);
+    if (hasDt && dt > 0.0) return dt;
+    if (CalenorWbDoubleValue(track[@"duration"], &duration)) return duration > 0.0 ? duration : 0.0;
+    return hasDt && dt > 0.0 ? dt : 0.0;
+}
+static NSString *CalenorWbAnyCoverURL(NSDictionary *obj) {
+    if (![obj isKindOfClass:[NSDictionary class]]) return nil;
+    for (NSString *key in @[@"picUrl", @"coverImgUrl", @"img1v1Url"]) {
+        NSString *v = CalenorWbStringValue(obj[key]);
+        if (v.length) return v;
+    }
+    return nil;
+}
+static NSString *CalenorWbTrackCoverURL(NSDictionary *track) {
+    if (![track isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *al = CalenorWbAlbumDictionary(track);
+    NSString *pic = CalenorWbAnyCoverURL(al);
+    if (pic.length) return pic;
+    return CalenorWbAnyCoverURL(track);
+}
+static void CalenorWbDangoGridMetrics(CGFloat W, NSInteger *outCols, CGFloat *outW, CGFloat *outMargin) {
+    CGFloat gap = CalenorWbDangoGridGap;
+    CGFloat target = CalenorWbDangoGridTarget;
+    CGFloat safeW = MAX(1.0, W);
+    NSInteger cols = MAX(1, (NSInteger)floor((safeW + gap) / (target + gap)));
+    CGFloat cw = (safeW - gap * (cols - 1)) / cols;
+    // 网格 124–188：不够宽先减列；过宽则先增列，仍超上限时按单列居中。
+    while (cols > 1 && cw < 124.0) {
+        cols--;
+        cw = (safeW - gap * (cols - 1)) / cols;
+    }
+    while (cw > 188.0) {
+        CGFloat next = (safeW - gap * cols) / (cols + 1);
+        if (next < 124.0) break;
+        cols++;
+        cw = next;
+    }
+    CGFloat margin = 0.0;
+    if (cw > 188.0) {
+        cw = 188.0;
+        if (cols == 1) margin = MAX(0.0, (safeW - cw) / 2.0);
+    }
+    if (outCols) *outCols = cols;
+    if (outW) *outW = cw;
+    if (outMargin) *outMargin = margin;
+}
+
 #pragma mark - 异步封面加载（NSCache 去重 + URL 比对防复用错乱）
+
+// 切页清空 content 前，取消旧网格里所有在飞封面下载，避免快速切页堆积任务/解码。
+static BOOL CalenorWbContainsFirstResponder(UIView *root) {
+    if (!root) return NO;
+    if ([root isFirstResponder]) return YES;
+    for (UIView *v in root.subviews) if (CalenorWbContainsFirstResponder(v)) return YES;
+    return NO;
+}
+
+static void CalenorWbCancelImageLoadsInView(UIView *root) {
+    if (!root) return;
+    if ([root isKindOfClass:[UIImageView class]]) {
+        NSURLSessionDataTask *task = objc_getAssociatedObject(root, "wb_cover_task");
+        if (task) [task cancel];
+        objc_setAssociatedObject(root, "wb_cover_task", nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(root, "wb_cover_generation", nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIView *v in root.subviews) CalenorWbCancelImageLoadsInView(v);
+}
 
 static UIImage *CalenorWbDecodeThumbnail(NSData *data, CGFloat pointSize) {
     if (!data.length) return nil;
@@ -141,11 +252,16 @@ static void CalenorWbCoverApplyState(UIImageView *iv, NSString *state) {
         iv.image = [UIImage systemImageNamed:@"music.note"];
         iv.backgroundColor = [UIColor colorWithWhite:0.92 alpha:0.55];
         iv.tintColor = CalenorTheme.secondaryLabelColor;
+    } else if ([state isEqualToString:@"success"]) {
+        // 成功态统一恢复浅底/中性 tint，避免复用自失败态时透出灰底。
+        iv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
+        iv.tintColor = CalenorTheme.tertiaryLabelColor;
     }
 }
 
 static void CalenorWbLoadImage(UIImageView *iv, NSString *url) {
-    if ([url isKindOfClass:[NSString class]] && [url hasPrefix:@"http://"]) url = [@"https://" stringByAppendingString:[url substringFromIndex:7]];
+    if (![url isKindOfClass:[NSString class]]) url = nil;
+    if ([url hasPrefix:@"http://"]) url = [@"https://" stringByAppendingString:[url substringFromIndex:7]];
     static NSCache *cache = nil;
     static dispatch_queue_t decodeQueue = NULL;
     static NSURLSession *session = nil;
@@ -160,7 +276,11 @@ static void CalenorWbLoadImage(UIImageView *iv, NSString *url) {
         failures = [NSMutableDictionary dictionary];
     });
     NSNumber *generation = @(arc4random());
+    __weak UIImageView *wiv = iv; // 不形成 task→block→iv→task 循环持有
     NSURLSessionDataTask *oldTask = objc_getAssociatedObject(iv, "wb_cover_task");
+    // 同 URL 仍在下载：4Hz 播放通知/常驻页恢复不要取消重下；让原任务完成即可。
+    if (url.length && oldTask.state == NSURLSessionTaskStateRunning &&
+        [iv.accessibilityIdentifier isEqualToString:url]) return;
     [oldTask cancel];
     objc_setAssociatedObject(iv, "wb_cover_task", nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(iv, "wb_cover_generation", generation, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -169,6 +289,8 @@ static void CalenorWbLoadImage(UIImageView *iv, NSString *url) {
     if (url.length == 0) {
         objc_setAssociatedObject(iv, "wb_cover_success_url", nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         CalenorWbCoverApplyState(iv, @"success");
+        iv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
+        iv.tintColor = CalenorTheme.tertiaryLabelColor;
         iv.image = [UIImage systemImageNamed:@"music.note"];
         return;
     }
@@ -192,6 +314,10 @@ static void CalenorWbLoadImage(UIImageView *iv, NSString *url) {
     }
     CalenorPerfRecordCacheEvent(NO, "cover");
     CalenorWbCoverApplyState(iv, @"loading");
+    // 解码尺寸跟随实际显示尺寸（旧实现固定 160pt：大网格/高分屏封面会先被缩小再放大，显示发糊）。
+    CGFloat decodePoints = 160.0;
+    CGFloat displayMax = MAX(iv.bounds.size.width, iv.bounds.size.height);
+    if (isfinite(displayMax) && displayMax > 4.0) decodePoints = MIN(360.0, MAX(32.0, displayMax));
     NSURL *u = [NSURL URLWithString:url];
     if (!u) { CalenorWbCoverApplyState(iv, @"failed"); return; }
     NSURLRequest *request = [NSURLRequest requestWithURL:u cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15.0];
@@ -201,19 +327,24 @@ static void CalenorWbLoadImage(UIImageView *iv, NSString *url) {
             BOOL permanent404 = ([response isKindOfClass:[NSHTTPURLResponse class]] && ((NSHTTPURLResponse *)response).statusCode == 404);
             if (!data || error) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (![objc_getAssociatedObject(iv, "wb_cover_generation") isEqual:generation]) return;
+                    UIImageView *strongIV = wiv;
+                    if (!strongIV) return; // 旧页面/单元格已销毁：不再回调
+                    if (![objc_getAssociatedObject(strongIV, "wb_cover_generation") isEqual:generation]) return;
                     failures[url] = @{@"at": @([[NSDate date] timeIntervalSince1970]), @"count": @(failureCount + 1), @"permanent": @(permanent404)};
-                    CalenorWbCoverApplyState(iv, @"failed");
+                    CalenorWbCoverApplyState(strongIV, @"failed");
                 });
                 return;
             }
             dispatch_async(decodeQueue, ^{
-                UIImage *img = CalenorWbDecodeThumbnail(data, 160.0);
+                if (!wiv) return; // 已离开当前页，省掉解码
+                UIImage *img = CalenorWbDecodeThumbnail(data, decodePoints);
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (![objc_getAssociatedObject(iv, "wb_cover_generation") isEqual:generation]) return;
+                    UIImageView *strongIV = wiv;
+                    if (!strongIV) return;
+                    if (![objc_getAssociatedObject(strongIV, "wb_cover_generation") isEqual:generation]) return;
                     if (!img) {
                         failures[url] = @{@"at": @([[NSDate date] timeIntervalSince1970]), @"count": @(failureCount + 1), @"permanent": @(permanent404)};
-                        CalenorWbCoverApplyState(iv, @"failed");
+                        CalenorWbCoverApplyState(strongIV, @"failed");
                         return;
                     }
                     size_t pw = CGImageGetWidth(img.CGImage), ph = CGImageGetHeight(img.CGImage);
@@ -222,9 +353,9 @@ static void CalenorWbLoadImage(UIImageView *iv, NSString *url) {
                     CalenorPerfRecordImageDecodeBytes(pixelBytes > 0 ? pixelBytes : (double)data.length);
                     [cache setObject:img forKey:url cost:cost];
                     [failures removeObjectForKey:url];
-                    objc_setAssociatedObject(iv, "wb_cover_success_url", url, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                    CalenorWbCoverApplyState(iv, @"success");
-                    iv.image = img;
+                    objc_setAssociatedObject(strongIV, "wb_cover_success_url", url, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                    CalenorWbCoverApplyState(strongIV, @"success");
+                    strongIV.image = img;
                 });
             });
         }
@@ -232,6 +363,75 @@ static void CalenorWbLoadImage(UIImageView *iv, NSString *url) {
     objc_setAssociatedObject(iv, "wb_cover_task", task, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [task resume];
 }
+
+// A2：自管标签的非 Dango 歌曲行，layoutSubviews 按真实行高计算封面与两行文本，避免系统 subtitle cell 覆盖 frame。
+@interface CalenorWbTrackCell : UITableViewCell
+@property (nonatomic, strong, readonly) UIImageView *wbCover;
+@property (nonatomic, strong, readonly) UILabel *wbTitle;
+@property (nonatomic, strong, readonly) UILabel *wbSubtitle;
+@property (nonatomic, strong, readonly) UILabel *wbDuration;
+@end
+
+@implementation CalenorWbTrackCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:reuseIdentifier];
+    if (!self) return nil;
+    self.backgroundColor = UIColor.clearColor;
+    self.selectionStyle = UITableViewCellSelectionStyleDefault;
+    UIView *sel = [[UIView alloc] init];
+    sel.backgroundColor = [[CalenorTheme shared] prefersGlassSelectionHighlight] ? [UIColor colorWithWhite:1.0 alpha:0.22] : [[CalenorTheme shared] accentSoftColor];
+    sel.layer.cornerRadius = 10;
+    sel.layer.masksToBounds = YES;
+    self.selectedBackgroundView = sel;
+    _wbCover = [[UIImageView alloc] init];
+    _wbCover.contentMode = UIViewContentModeScaleAspectFill;
+    _wbCover.clipsToBounds = YES;
+    _wbCover.layer.cornerRadius = 10.0;
+    if ([_wbCover.layer respondsToSelector:@selector(setCornerCurve:)]) _wbCover.layer.cornerCurve = kCACornerCurveContinuous;
+    _wbCover.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
+    _wbCover.tintColor = CalenorTheme.tertiaryLabelColor;
+    [self.contentView addSubview:_wbCover];
+    _wbTitle = [[UILabel alloc] init];
+    _wbTitle.textColor = CalenorTheme.labelColor;
+    _wbTitle.numberOfLines = 1;
+    _wbTitle.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.contentView addSubview:_wbTitle];
+    _wbSubtitle = [[UILabel alloc] init];
+    _wbSubtitle.textColor = CalenorTheme.secondaryLabelColor;
+    _wbSubtitle.numberOfLines = 1;
+    _wbSubtitle.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.contentView addSubview:_wbSubtitle];
+    _wbDuration = [[UILabel alloc] init];
+    _wbDuration.textColor = CalenorTheme.tertiaryLabelColor;
+    _wbDuration.textAlignment = NSTextAlignmentRight;
+    _wbDuration.numberOfLines = 1;
+    [self.contentView addSubview:_wbDuration];
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat W = self.contentView.bounds.size.width;
+    CGFloat rowH = self.contentView.bounds.size.height;
+    if (W < 1.0 || rowH < 1.0) return;
+    BOOL pad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    CGFloat inset = 16.0;
+    CGFloat maxCover = pad ? 64.0 : 48.0;
+    CGFloat cover = MIN(MAX(24.0, rowH - 8.0), maxCover);
+    cover = MIN(cover, MAX(1.0, rowH - 4.0));
+    CGFloat coverX = inset;
+    CGFloat coverY = (rowH - cover) / 2.0;
+    _wbCover.frame = CGRectMake(coverX, coverY, cover, cover);
+    CGFloat titleX = coverX + cover + 14.0;
+    CGFloat durW = 56.0;
+    CGFloat titleW = MAX(0.0, W - inset - durW - 8.0 - titleX);
+    _wbDuration.frame = CGRectMake(W - inset - durW, (rowH - 20.0) / 2.0, durW, 20.0);
+    CGFloat blockH = 40.0;
+    CGFloat top = MAX(2.0, floor((rowH - blockH) / 2.0) + 3.0); // 歌名整体往下 3pt（收藏歌单详情可读性反馈）
+    if (top + blockH > rowH - 2.0) top = MAX(2.0, rowH - blockH - 2.0);
+    _wbTitle.frame = CGRectMake(titleX, top, titleW, 22.0);
+    _wbSubtitle.frame = CGRectMake(titleX, top + 24.0, titleW, 16.0);
+}
+@end
 
 #pragma mark - 工作台
 
@@ -258,6 +458,22 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
 @property (nonatomic, strong) NSArray<NSArray<NSDictionary *> *> *recentSections;
 @property (nonatomic, assign) BOOL showingSearchHistory;
 @property (nonatomic, assign) BOOL detailViewModeList;
+@property (nonatomic, assign) BOOL wbLastNavNarrow;
+@property (nonatomic, strong) NSArray *cachedHomePlaylists;
+@property (nonatomic, assign) CFAbsoluteTime cachedHomeAt;
+@property (nonatomic, strong) NSArray *cachedTopLists;
+@property (nonatomic, assign) CFAbsoluteTime cachedTopAt;
+@property (nonatomic, strong) UIView *cachedHomeHost;
+@property (nonatomic, strong) UIView *cachedTopHost;
+@property (nonatomic, assign) CGSize cachedHomeSize;
+@property (nonatomic, assign) CGSize cachedTopSize;
+@property (nonatomic, assign) CGSize lastNonDangoContentSize;
+@property (nonatomic, assign) NSUInteger detailRequestSeq;
+@property (nonatomic, assign) NSUInteger searchRequestSeq;
+@property (nonatomic, assign) NSUInteger dataRequestSeq;
+@property (nonatomic, assign) BOOL skipNextPageStash;
+@property (nonatomic, assign) CFAbsoluteTime lastTabSwitchAt;
+@property (nonatomic, assign) BOOL recentCoverFetching;
 @property (nonatomic, assign) CalenorWbTab tabBeforeSettings;
 @property (nonatomic, strong) NSDictionary *detailBeforeSettings;
 @property (nonatomic, copy) NSString *searchBeforeSettings;
@@ -324,6 +540,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
 @property (nonatomic, assign) NSInteger searchScope;    // 0=歌曲 1=歌手 2=歌单
 @property (nonatomic, assign) NSInteger searchPending;  // 未返回的请求数（用来显示“搜索中…”）
 @property (nonatomic, strong, nullable) UISegmentedControl *searchSeg;
+- (CGFloat)wbDangoListBottomInset;
 @end
 
 @implementation CalenorMusicWorkbench
@@ -337,6 +554,8 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     _detailViewModeList = YES;
     _detailFilter = @"";
     _tabBeforeSettings = CalenorWbTabHome;
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wbMemoryWarning:)
+                                                 name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
 
     _navScroll = [[UIScrollView alloc] init];
     _navScroll.showsVerticalScrollIndicator = NO;
@@ -423,6 +642,8 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
     _detailFilterField = nil;
     _didInitialBuild = NO;
     _hasRenderedPage = NO;
+    self.lastNonDangoContentSize = CGSizeZero;
+    [self invalidateCachedPages];
     [self.lyricsSettingsView detachFromSuperview]; // P0-1 第二轮：模式切换拆壳前先解挂复用设置视图
     [_navScroll.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
     [_content.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
@@ -442,7 +663,7 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
 
         _selectedPill = [[UIView alloc] initWithFrame:CGRectZero];
         _selectedPill.layer.cornerRadius = 12.0;
-        _selectedPill.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+        _selectedPill.backgroundColor = [[CalenorTheme shared] prefersGlassSelectionHighlight] ? [UIColor colorWithWhite:1.0 alpha:0.22] : [[CalenorTheme shared] accentSoftColor];
         _selectedPill.userInteractionEnabled = NO;
         [_sidebarPanel addSubview:_selectedPill];
         [_sidebarPanel addSubview:_navScroll];
@@ -590,17 +811,34 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
         [self layoutPlayerBarControls];
         return;
     }
-    // v1.8.0：参考图左导航为纯文字列表；Dango 阈值由 560 降到 480，iPhone 横屏也用 168pt 文字导航；
-    // 仅极窄（竖屏小窗）回退 64pt 图标模式。
-    BOOL regular = (W >= 700.0);
-    CGFloat navW = regular ? MAX(180.0, MIN(200.0, W * 0.18)) : MAX(64.0, MIN(112.0, W * 0.14));
-    CGFloat barH = regular ? MIN(64.0, H * 0.10) : 56.0;
+    // 手机（含横屏宽 >700）永远使用窄图标栏 + 56pt 底栏；只有 iPad 宽屏才用 180–200pt 文字导航。
+    // 旧实现仅按 W>=700 判定 regular，导致 iPhone 横屏被当成平板：左栏 180pt、底栏只有 ~39pt，
+    // 播放条控件按 56pt 排布而被裁掉一半。
+    BOOL phone = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPhone);
+    BOOL regular = (!phone && W >= 700.0);
+    CGFloat navW = phone ? 58.0 : (regular ? MAX(180.0, MIN(200.0, W * 0.18)) : MAX(64.0, MIN(112.0, W * 0.14)));
+    CGFloat barH = phone ? 56.0 : (regular ? MAX(56.0, MIN(64.0, H * 0.10)) : 56.0);
     // v1.7.0 修复（v1.6.1 时序 bug）：必须先把三个区域拉到真实尺寸，再懒构建内容——
     // 否则 buildHome/buildNav 按旧的 10pt bounds 计算，首页网格高度为负 → 真机“没有播放入口”。
     _navScroll.frame = CGRectMake(0, 0, navW, H - barH);
     _content.frame = CGRectMake(navW + 1, 0, W - navW - 1, H - barH);
     _playerBar.frame = CGRectMake(0, H - barH, W, barH);
-    BOOL splitHUD = CGRectGetWidth(_content.bounds) >= 560.0;
+    CGSize curContentSize = _content.bounds.size;
+    if (_didInitialBuild && !CGSizeEqualToSize(self.lastNonDangoContentSize, curContentSize)) {
+        BOOL needsRebuild = (self.tab == CalenorWbTabHome || self.tab == CalenorWbTabTop) && !self.detail &&
+                            !self.searchActive && self.searchKeyword.length == 0 && !self.showingSearchHistory;
+        self.lastNonDangoContentSize = curContentSize;
+        if (needsRebuild) {
+            [self invalidateCachedPages];
+            self.skipNextPageStash = YES;
+            [self showTab:self.tab];
+            return;
+        }
+        [self invalidateCachedPages];
+    } else if (!_didInitialBuild) {
+        self.lastNonDangoContentSize = curContentSize;
+    }
+    BOOL splitHUD = (!phone && CGRectGetWidth(_content.bounds) >= 560.0 && CGRectGetHeight(_content.bounds) >= 360.0);
     if (_didInitialBuild && _tab == CalenorWbTabSettings && _hudSplitLayout != splitHUD) {
         BOOL returnToDetail = _hudSplitLayout || _hudDetailOpen;
         _hudSplitLayout = splitHUD;
@@ -611,6 +849,14 @@ typedef NS_ENUM(NSInteger, CalenorWbTab) {
             [self clearContent];
             [self buildSettings];
         }
+    }
+    // 导航窄/宽档变化（旋转/分屏）时重建导航按钮，避免宽文字按钮塞进窄图标栏或反之。
+    BOOL navNarrowNow = (navW < 100.0);
+    if (_didInitialBuild && _wbLastNavNarrow != navNarrowNow) {
+        _wbLastNavNarrow = navNarrowNow;
+        [self buildNav];
+    } else if (!_didInitialBuild) {
+        _wbLastNavNarrow = navNarrowNow;
     }
     // v1.6.1：CalenorConsoleUI 以 10×10 创建本视图，真实尺寸到位后才首次构建（详见 didInitialBuild 注释）
     if (!_didInitialBuild && W > 100.0 && H > 100.0) {
@@ -839,10 +1085,11 @@ static NSString *const kCalenorWbNavTag = @"nav";
         thumb.layer.cornerRadius = 4;
         thumb.layer.masksToBounds = YES;
         thumb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
-        thumb.image = [UIImage systemImageNamed:@"music.note"];
         thumb.tintColor = CalenorTheme.tertiaryLabelColor;
         NSString *pic = [pl[@"picUrl"] isKindOfClass:[NSString class]] ? pl[@"picUrl"] : nil;
-        if (pic.length) CalenorWbLoadImage(thumb, CalenorWbCoverVariant(pic, 32));
+        NSInteger thumbReq = (NSInteger)ceil(CalenorWbDangoPlaylistThumb * MAX(1.0, UIScreen.mainScreen.scale));
+        thumbReq = MAX(64, MIN(160, thumbReq));
+        CalenorWbLoadImage(thumb, pic.length ? CalenorWbCoverVariant(pic, thumbReq) : nil);
         [row addSubview:thumb];
         objc_setAssociatedObject(row, "wb_sidebar_playlist", pl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [row addTarget:self action:@selector(sidebarPlaylistTapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -1164,9 +1411,10 @@ static NSString *const kCalenorWbNavTag = @"nav";
     if (_usesDangoLayout) { [self layoutDangoNavItems]; return; }
     CGFloat W = _navScroll.bounds.size.width;
     BOOL narrow = W < 100.0;
-    CGFloat y = 11.0;
-    CGFloat rowH = narrow ? 40.0 : 44.0;
-    CGFloat gap = narrow ? 10.0 : 12.0;
+    BOOL phoneNav = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPhone);
+    CGFloat y = phoneNav ? 6.0 : 11.0;
+    CGFloat rowH = phoneNav ? 40.0 : (narrow ? 40.0 : 44.0);
+    CGFloat gap = phoneNav ? 6.0 : (narrow ? 10.0 : 12.0);
     UIColor *accent = [[CalenorTheme shared] accentColor];
     for (UIView *v in _navScroll.subviews) {
         if (![v isKindOfClass:[UIButton class]]) continue;
@@ -1179,28 +1427,34 @@ static NSString *const kCalenorWbNavTag = @"nav";
         b.layer.borderWidth = 1.0;
         b.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.07].CGColor;
         BOOL sel = (tabId == (NSInteger)_tab) && !self.detail;
-        b.backgroundColor = sel ? [[CalenorTheme shared] accentSoftColor] : [UIColor colorWithWhite:1.0 alpha:0.055];
-        b.tintColor = sel ? accent : CalenorTheme.secondaryLabelColor;
-        [b setTitleColor:sel ? accent : CalenorTheme.labelColor forState:UIControlStateNormal];
+        BOOL glassSel = [[CalenorTheme shared] prefersGlassSelectionHighlight];
+        UIColor *selColor = glassSel ? CalenorTheme.labelColor : accent;
+        b.backgroundColor = sel ? (glassSel ? [UIColor colorWithWhite:1.0 alpha:0.22] : [[CalenorTheme shared] accentSoftColor])
+                                : [UIColor colorWithWhite:1.0 alpha:0.055];
+        b.tintColor = sel ? selColor : CalenorTheme.secondaryLabelColor;
+        [b setTitleColor:sel ? selColor : CalenorTheme.labelColor forState:UIControlStateNormal];
         y += rowH + gap;
     }
     // v1.8.0 滚动修复：contentSize 必须覆盖底部固定区（HUD+账号）实际底边，
     // 否则矮屏（iPhone 横屏）时底部两项滚不到/回弹——正是“滑不动只显一半”的一类根因。
     UIButton *hud = (UIButton *)[_navScroll viewWithTag:998];
     UIButton *acct = (UIButton *)[_navScroll viewWithTag:999];
-    CGFloat listBottom = 11.0 + (CGFloat)[self navSpec].count * (rowH + gap);
+    CGFloat listBottom = y - gap; // y 在循环末尾多加了一次 gap，回退得到最后一个导航项底边
     CGFloat hudY = listBottom + 8.0;
     CGFloat acctY = hudY + rowH;
     if (hud) {
         hud.frame = CGRectMake(narrow ? 6 : 8, hudY, W - (narrow ? 12 : 16), rowH);
         // r14：HUD 入口只在真正停留在 HUD 设置页时高亮（未点=中性灰字/透明底）
         BOOL hudSel = ((NSInteger)_tab == (NSInteger)CalenorWbTabSettings) && !self.detail;
-        hud.backgroundColor = hudSel ? [[CalenorTheme shared] accentSoftColor] : [UIColor colorWithWhite:1.0 alpha:0.055];
+        BOOL glassSelH = [[CalenorTheme shared] prefersGlassSelectionHighlight];
+        UIColor *hudSelColor = glassSelH ? CalenorTheme.labelColor : accent;
+        hud.backgroundColor = hudSel ? (glassSelH ? [UIColor colorWithWhite:1.0 alpha:0.22] : [[CalenorTheme shared] accentSoftColor])
+                                     : [UIColor colorWithWhite:1.0 alpha:0.055];
         hud.layer.borderWidth = 1.0;
-        hud.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.07].CGColor;
+        hud.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:glassSelH && hudSel ? 0.20 : 0.07].CGColor;
         hud.layer.cornerRadius = narrow ? 11.0 : 12.0;
-        hud.tintColor = hudSel ? accent : CalenorTheme.secondaryLabelColor;
-        [hud setTitleColor:(hudSel ? accent : CalenorTheme.labelColor) forState:UIControlStateNormal];
+        hud.tintColor = hudSel ? hudSelColor : CalenorTheme.secondaryLabelColor;
+        [hud setTitleColor:(hudSel ? hudSelColor : CalenorTheme.labelColor) forState:UIControlStateNormal];
     }
     if (acct) {
         acct.frame = CGRectMake(narrow ? 6 : 8, acctY, W - (narrow ? 12 : 16), rowH);
@@ -1233,6 +1487,7 @@ static NSString *const kCalenorWbNavTag = @"nav";
             __strong typeof(wself) self = wself;
             if (!self) return;
             if (success) {
+                [self invalidateCachedPages];
                 [[CalenorMusicAuth shared] refreshAccountInfo:^(__unused BOOL ok) {
                     [self buildNav];
                     [[CalenorNemApi shared] userPlaylists:^(id result, NSError *error) {
@@ -1289,6 +1544,7 @@ static NSString *const kCalenorWbNavTag = @"nav";
         if (!self) return;
         [[CalenorMusicAuth shared] logout];
         self.accountLists = nil;
+        [self invalidateCachedPages];
         [self buildNav];
         [self showTab:CalenorWbTabHome];
     }]];
@@ -1303,10 +1559,97 @@ static NSString *const kCalenorWbNavTag = @"nav";
     // P0-1 第二轮：先把复用的歌词设置视图从旧滚动视图上解挂（解旧约束），再清 `_content` 子树，
     // 避免旧滚动视图离层时设置视图仍挂着指向旧 guide 的激活约束，下一轮 install 才清理。
     [self.lyricsSettingsView detachFromSuperview];
+    CalenorWbCancelImageLoadsInView(_content); // 取消旧页所有在飞封面任务，防快速切页堆积
     [_content.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
     self.trackTable = nil;
     self.hudSettingsRight = nil;
     self.hudCatButtons = nil;
+}
+
+#pragma mark - 手机 Home/Top 页面常驻（切页不重建整页）
+
+- (UIView *)cacheHostForTab:(CalenorWbTab)tab {
+    if (tab == CalenorWbTabHome) {
+        if (!self.cachedHomeHost) {
+            self.cachedHomeHost = [[UIView alloc] initWithFrame:CGRectZero];
+            self.cachedHomeHost.backgroundColor = UIColor.clearColor;
+        }
+        return self.cachedHomeHost;
+    }
+    if (tab == CalenorWbTabTop) {
+        if (!self.cachedTopHost) {
+            self.cachedTopHost = [[UIView alloc] initWithFrame:CGRectZero];
+            self.cachedTopHost.backgroundColor = UIColor.clearColor;
+        }
+        return self.cachedTopHost;
+    }
+    return nil;
+}
+
+- (void)invalidateCachedPages {
+    if (self.cachedHomeHost) CalenorWbCancelImageLoadsInView(self.cachedHomeHost);
+    if (self.cachedTopHost) CalenorWbCancelImageLoadsInView(self.cachedTopHost);
+    self.cachedHomeHost = nil;
+    self.cachedTopHost = nil;
+    self.cachedHomeSize = CGSizeZero;
+    self.cachedTopSize = CGSizeZero;
+}
+
+- (void)wbMemoryWarning:(__unused NSNotification *)note {
+    // 内存警告时主动释放 Home/Top 常驻页（静态 NSCache 之外，cell 会强持有解码图）。
+    [self invalidateCachedPages];
+}
+
+// 离开 Home/Top 前把当前子树挪进缓存宿主；切回来时原样移回，只做数据/布局增量刷新。
+- (void)stashCurrentPageIfCacheable {
+    if (self.skipNextPageStash) { self.skipNextPageStash = NO; return; }
+    if (_usesDangoLayout || self.detail) return;
+    if (self.tab != CalenorWbTabHome && self.tab != CalenorWbTabTop) return;
+    if (self.searchKeyword.length > 0 || self.searchActive || self.showingSearchHistory) return;
+    if (_content.subviews.count == 0) return;
+    UIView *grid = [_content viewWithTag:700];
+    if (![grid isKindOfClass:[UIScrollView class]]) return; // 只缓存真正的 Home/Top 网格页
+    if (CalenorWbContainsFirstResponder(_content)) [_content endEditing:YES];
+    UIView *host = [self cacheHostForTab:self.tab];
+    if (!host) return;
+    [host.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    NSArray<UIView *> *children = [_content.subviews copy];
+    for (UIView *v in children) {
+        CGRect f = v.frame;
+        [v removeFromSuperview];
+        v.frame = f;
+        [host addSubview:v];
+    }
+    if (self.tab == CalenorWbTabHome) self.cachedHomeSize = _content.bounds.size;
+    else self.cachedTopSize = _content.bounds.size;
+}
+
+- (void)layoutGridSubviewsIfNeededForTab:(CalenorWbTab)tab grid:(UIScrollView *)grid {
+    if (!grid || _usesDangoLayout) return;
+    // restore 回来的网格只做数据/复用刷新（layoutGrid 复用旧 cell），不再 clearContent 重建。
+    if (tab == CalenorWbTabHome) [self loadHomeGrid:grid];
+    else if (tab == CalenorWbTabTop) [self loadTopInto:grid];
+}
+
+- (BOOL)restoreCachedPageIfAvailable:(CalenorWbTab)tab {
+    if (_usesDangoLayout) return NO;
+    UIView *host = (tab == CalenorWbTabHome) ? self.cachedHomeHost : ((tab == CalenorWbTabTop) ? self.cachedTopHost : nil);
+    if (!host || host.subviews.count == 0) return NO;
+    CGSize cachedSize = (tab == CalenorWbTabHome) ? self.cachedHomeSize : self.cachedTopSize;
+    if (!CGSizeEqualToSize(cachedSize, _content.bounds.size)) {
+        // 旋转/分屏后旧 frame 不可信：丢弃缓存，按新尺寸重建（数据缓存仍在，不重新发网络）。
+        CalenorWbCancelImageLoadsInView(host);
+        if (tab == CalenorWbTabHome) self.cachedHomeHost = nil; else self.cachedTopHost = nil;
+        return NO;
+    }
+    NSArray<UIView *> *children = [host.subviews copy];
+    for (UIView *v in children) {
+        CGRect f = v.frame;
+        [v removeFromSuperview];
+        v.frame = f;
+        [_content addSubview:v];
+    }
+    return YES;
 }
 
 // R55：液态玻璃/毛玻璃开关变化后，音乐 HUD 设置（左侧「歌词显示/灵动岛」两枚分类卡 + 右侧全部设置块）
@@ -1314,8 +1657,13 @@ static NSString *const kCalenorWbNavTag = @"nav";
 // 控制台 liquidGlassToggled: → refreshMusicWorkbenchR10 → 这里；只重建设置页，不动其它页滚动位置。
 - (void)refreshThemeAppearance {
     if (!_didInitialBuild) return;
+    [self invalidateCachedPages];
     if (_tab == CalenorWbTabSettings) {
         [self showTab:CalenorWbTabSettings];
+    } else if ((_tab == CalenorWbTabHome || _tab == CalenorWbTabTop) && !self.detail &&
+               !self.searchActive && self.searchKeyword.length == 0 && !self.showingSearchHistory) {
+        self.skipNextPageStash = YES;
+        [self showTab:_tab];
     } else {
         [self setNeedsLayout];
         [self layoutIfNeeded];
@@ -1335,10 +1683,18 @@ static NSString *const kCalenorWbNavTag = @"nav";
         self.searchKeyword = nil;
         self.mixedSearchItems = @[];
         [CalenorTheme shared].musicLastPage = [NSString stringWithFormat:@"tab:%ld", (long)tab];
-        // R91：Dango 面板切页不再做全页快照转场（snapshotViewAfterScreenUpdates 对玻璃/大列表开销大），
-        // 直接换页 + 轻微淡入，优先保证切 tab 跟手。
-        if (!_usesDangoLayout && _hasRenderedPage && [CalenorTheme shared].musicAnimationsEnabled) oldPage = [_content snapshotViewAfterScreenUpdates:NO];
+        // R91：Dango 面板切页不做全页快照转场（snapshotViewAfterScreenUpdates 对玻璃/大列表开销大）。
     }
+    [self stashCurrentPageIfCacheable];
+    self.detailRequestSeq += 1;
+    self.searchRequestSeq += 1;
+    self.dataRequestSeq += 1;
+    self.searchKeyword = nil;
+    self.searchPending = 0;
+    self.searchSeg = nil;
+    self.searchActive = NO;
+    self.showingSearchHistory = NO;
+    self.mixedSearchItems = @[];
     _tab = tab;
     _playerBar.hidden = (tab == CalenorWbTabSettings);
     [self setNeedsLayout];
@@ -1347,10 +1703,36 @@ static NSString *const kCalenorWbNavTag = @"nav";
     [self clearContent];
     [self layoutNavItems];
     switch (tab) {
-        case CalenorWbTabHome:     [self buildHome]; break;
-        case CalenorWbTabTop:      if (_usesDangoLayout) [self buildDangoTop]; else [self buildGridWithLoader:@selector(loadTopInto:) title:@"排行榜"]; break;
+        case CalenorWbTabHome:
+            if ([self restoreCachedPageIfAvailable:tab]) {
+                UIScrollView *restoredGrid = (UIScrollView *)[_content viewWithTag:700];
+                if ([restoredGrid isKindOfClass:[UIScrollView class]]) {
+                    [self layoutGridSubviewsIfNeededForTab:tab grid:restoredGrid];
+                } else {
+                    [self clearContent];
+                    [self buildHome];
+                }
+            } else {
+                [self buildHome];
+            }
+            break;
+        case CalenorWbTabTop:
+            if (_usesDangoLayout) {
+                [self buildDangoTop];
+            } else if ([self restoreCachedPageIfAvailable:tab]) {
+                UIScrollView *restoredGrid = (UIScrollView *)[_content viewWithTag:700];
+                if ([restoredGrid isKindOfClass:[UIScrollView class]]) {
+                    [self layoutGridSubviewsIfNeededForTab:tab grid:restoredGrid];
+                } else {
+                    [self clearContent];
+                    [self buildGridWithLoader:@selector(loadTopInto:) title:@"排行榜"];
+                }
+            } else {
+                [self buildGridWithLoader:@selector(loadTopInto:) title:@"排行榜"];
+            }
+            break;
         case CalenorWbTabHot:      [self buildHot]; break;
-        case CalenorWbTabRecent:   if (_usesDangoLayout) [self buildDangoRecent]; else [self buildTrackList:[self recentTracks] title:@"最近播放"]; break;
+        case CalenorWbTabRecent:   if (_usesDangoLayout) [self buildDangoRecent]; else { [self buildTrackList:[self recentTracks] title:@"最近播放"]; [self hydrateRecentCoversIfNeeded]; } break;
         case CalenorWbTabQueue:    [self buildQueue]; break;
         case CalenorWbTabRadio:    [self buildRadio]; break;
         case CalenorWbTabFM:       [self buildFM]; break;
@@ -1361,6 +1743,10 @@ static NSString *const kCalenorWbNavTag = @"nav";
     }
     if (_usesDangoLayout) [self applyDangoFontsToView:_content];
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagPageBuild);
+    CFAbsoluteTime __nowTab = CACurrentMediaTime();
+    BOOL animateIn = (!_usesDangoLayout && _hasRenderedPage && [CalenorTheme shared].musicAnimationsEnabled
+                      && (__nowTab - self.lastTabSwitchAt > 0.35));
+    self.lastTabSwitchAt = __nowTab;
     if (oldPage && [CalenorTheme shared].musicAnimationsEnabled) {
         oldPage.frame = _content.frame;
         oldPage.userInteractionEnabled = NO;
@@ -1375,8 +1761,16 @@ static NSString *const kCalenorWbNavTag = @"nav";
         } completion:^(BOOL finished) { [oldPage removeFromSuperview]; }];
     } else {
         [oldPage removeFromSuperview];
-        _content.alpha = 1.0;
         _content.transform = CGAffineTransformIdentity;
+        // 手机非 Dango 也统一短淡入；快速连点（<0.35s）不重复淡入，避免闪烁/加重卡顿。
+        if (animateIn) {
+            _content.alpha = 0.0;
+            [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                self.content.alpha = 1.0;
+            } completion:nil];
+        } else {
+            _content.alpha = 1.0;
+        }
     }
     _hasRenderedPage = YES;
     CalenorPanelPerfScopeExit(CalenorPanelPerfTagSwitchTotal);
@@ -1425,11 +1819,14 @@ static NSString *const kCalenorWbNavTag = @"nav";
 
 - (void)buildHome {
     CGFloat W = _content.bounds.size.width;
-    // Dango 侧栏已承担全局搜索；主内容不再重复顶部搜索框。
+    CGFloat refreshW = 32.0;
+    CGFloat refreshX = W - 16.0 - refreshW;
+    // 手机顶栏更紧凑：搜索框与刷新按钮提到 y=2，释放 16pt 垂直空间给歌单网格。
     if (!_usesDangoLayout) {
-        // 搜索框（参考图顶部胶囊；宽内容居左，窄内容占满）
-        CGFloat tfW = MIN(320.0, MAX(180.0, W * 0.43));
-        UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(18.0, 10.0, tfW, 32.0)];
+        // 搜索框（参考图顶部胶囊；宽内容居左，窄内容占满；不与右上刷新按钮重叠）
+        CGFloat maxTFW = MAX(120.0, refreshX - 18.0 - 10.0);
+        CGFloat tfW = MIN(320.0, MIN(maxTFW, MAX(180.0, W * 0.43)));
+        UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(18.0, 2.0, tfW, 32.0)];
         tf.placeholder = @"搜索歌曲 / 歌手 / 歌单";
         tf.font = [UIFont systemFontOfSize:13.5];
         tf.backgroundColor = [UIColor colorWithWhite:1 alpha:0.5];
@@ -1452,12 +1849,17 @@ static NSString *const kCalenorWbNavTag = @"nav";
     // 「推荐歌单」小标题紧随其下，网格起点从 140 提到 ~84，横屏一屏能多露出一整行封面。
     // v1.9.0：品牌名 Lumen → Calenor（用户口径），欢迎语去重、只留一句。
     CalenorMusicAuth *auth = [CalenorMusicAuth shared];
-    CGFloat refreshW = 32.0;
-    CGFloat refreshX = W - 16.0 - refreshW;
-    CGFloat srcW = 110.0;
+    BOOL dangoHome = _usesDangoLayout;
+    // 窄屏（如 320pt 竖屏）同步收缩“网易云”来源标签，保证欢迎语与标签不重叠；Dango 保持原表头坐标。
+    CGFloat srcW = dangoHome ? 110.0 : MIN(110.0, MAX(60.0, W * 0.28));
     CGFloat srcX = MAX(18.0, refreshX - 12.0 - srcW);
-    CGFloat textW = MAX(80.0, srcX - 12.0 - 18.0);
-    UILabel *welcome = [[UILabel alloc] initWithFrame:CGRectMake(18, 46, textW, 16)];
+    CGFloat textW = dangoHome ? MAX(80.0, srcX - 12.0 - 18.0) : MAX(40.0, srcX - 12.0 - 18.0);
+    CGFloat homeTopY = dangoHome ? 44.0 : 36.0;
+    CGFloat homeSrcY = dangoHome ? 43.0 : 34.0;
+    CGFloat homeSrcH = dangoHome ? 22.0 : 20.0;
+    CGFloat homeSubY = dangoHome ? 64.0 : 54.0;
+    CGFloat homeGridY = dangoHome ? 88.0 : 72.0;
+    UILabel *welcome = [[UILabel alloc] initWithFrame:CGRectMake(18, homeTopY, textW, 16)];
     welcome.text = auth.hasSession && auth.nickname.length
         ? [NSString stringWithFormat:@"Welcome back, %@", auth.nickname] : @"Welcome to Calenor";
     welcome.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
@@ -1465,8 +1867,8 @@ static NSString *const kCalenorWbNavTag = @"nav";
     welcome.lineBreakMode = NSLineBreakByTruncatingTail;
     [_content addSubview:welcome];
 
-    welcome.frame = CGRectMake(18, 44, textW, 16);
-    UILabel *src = [[UILabel alloc] initWithFrame:CGRectMake(srcX, 43, srcW, 22)];
+    welcome.frame = CGRectMake(18, homeTopY, textW, 16);
+    UILabel *src = [[UILabel alloc] initWithFrame:CGRectMake(srcX, homeSrcY, srcW, homeSrcH)];
     src.text = @"网易云";
     src.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
     src.textColor = CalenorTheme.secondaryLabelColor;
@@ -1477,20 +1879,20 @@ static NSString *const kCalenorWbNavTag = @"nav";
     src.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [_content addSubview:src];
 
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(18, 64, textW, 16)];
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(18, homeSubY, textW, 16)];
     sub.text = @"推荐歌单";
     sub.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     sub.textColor = CalenorTheme.secondaryLabelColor;
     [_content addSubview:sub];
 
-    UIScrollView *grid = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 88, W, _content.bounds.size.height - 88 - 12.0)];
+    UIScrollView *grid = [[UIScrollView alloc] initWithFrame:CGRectMake(0, homeGridY, W, MAX(1.0, _content.bounds.size.height - homeGridY - 12.0))];
     grid.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     grid.tag = 700;
     grid.alwaysBounceVertical = YES; // v1.8.0 滚动加固：网格始终可滚（即使只有一行），自证触摸未被吞
     [_content addSubview:grid];
     // v1.9.10：「换一批」——热门歌单池随机分类+随机偏移，每次点都是新一批
     UIButton *refresh = [UIButton buttonWithType:UIButtonTypeSystem];
-    refresh.frame = CGRectMake(refreshX, 42.0, refreshW, refreshW);
+    refresh.frame = CGRectMake(refreshX, dangoHome ? 42.0 : 2.0, refreshW, refreshW);
     refresh.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [refresh setImage:[UIImage systemImageNamed:@"arrow.clockwise"] forState:UIControlStateNormal];
     [refresh setTitleColor:[[CalenorTheme shared] accentColor] forState:UIControlStateNormal];
@@ -1504,13 +1906,33 @@ static NSString *const kCalenorWbNavTag = @"nav";
 
 // v1.9.10：主页歌单网格加载（进入与「换一批」共用；API 层每次随机化）
 - (void)loadHomeGrid:(UIScrollView *)grid {
+    if (!grid || grid.superview != _content) return;
+    NSArray *cached = [self.cachedHomePlaylists isKindOfClass:[NSArray class]] ? self.cachedHomePlaylists : nil;
+    if (cached.count > 0 && CFAbsoluteTimeGetCurrent() - self.cachedHomeAt < 180.0) {
+        // 常驻页复用：layoutGrid 复用旧 cell（仅更新 frame/标题/封面），不整页重建。
+        BOOL canReuse = (objc_getAssociatedObject(grid, "wb_grid_items") != nil);
+        if (!canReuse) [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+        [self layoutGrid:cached in:grid];
+        return;
+    }
+    CalenorWbCancelImageLoadsInView(grid);
+    objc_setAssociatedObject(grid, "wb_grid_items", nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(grid, "wb_grid_tap", nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
     [self showPlaceholder:@"加载中…" in:grid];
     __weak typeof(self) wself = self;
     [[CalenorNemApi shared] recommendPlaylists:^(id result, NSError *error) {
         __strong typeof(wself) self = wself;
-        if (!self || self.tab != CalenorWbTabHome || self.detail) return;
+        if (!self) return;
+        BOOL valid = [result isKindOfClass:[NSArray class]] && [(NSArray *)result count] > 0;
+        if (valid) {
+            self.cachedHomePlaylists = (NSArray *)result;
+            self.cachedHomeAt = CFAbsoluteTimeGetCurrent();
+        }
+        // 过期页面/已切走：不碰旧 grid，也不让旧请求把结果糊到新页；缓存已更新供下次秒开。
+        if (self.tab != CalenorWbTabHome || self.detail || grid.superview != self->_content) return;
         [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
-        if (![result isKindOfClass:[NSArray class]] || [result count] == 0) {
+        if (!valid) {
             [self showPlaceholder:error ? error.localizedDescription : @"暂无推荐内容" in:grid];
             return;
         }
@@ -1524,7 +1946,15 @@ static NSString *const kCalenorWbNavTag = @"nav";
     for (UIView *v in _content.subviews) {
         if (v.tag == 700 && [v isKindOfClass:[UIScrollView class]]) { grid = (UIScrollView *)v; break; }
     }
-    if (grid) [self loadHomeGrid:grid];
+    if (grid) {
+        self.cachedHomeAt = 0.0; // 手动换一批：强制刷新
+        [self loadHomeGrid:grid];
+    }
+}
+
+- (CGFloat)wbDangoListBottomInset {
+    // 底栏覆盖列表底部；按安全区补足 inset，避免最后一行滚不进安全区。
+    return 112.0 + MAX(0.0, self.safeAreaInsets.bottom);
 }
 
 // 歌单封面网格：5 列（窄 3 列），封面 1:1 圆角 12 + 双行标题（示例图首页布局）
@@ -1536,32 +1966,39 @@ static NSString *const kCalenorWbNavTag = @"nav";
     objc_setAssociatedObject(grid, "wb_grid_items", items, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(grid, "wb_grid_tap", NSStringFromSelector(tapAction), OBJC_ASSOCIATION_COPY_NONATOMIC);
     if (_usesDangoLayout) {
-        grid.contentInset = UIEdgeInsetsMake(0, 0, 112.0, 0);
+        grid.contentInset = UIEdgeInsetsMake(0, 0, [self wbDangoListBottomInset], 0);
         grid.scrollIndicatorInsets = grid.contentInset;
         grid.showsVerticalScrollIndicator = YES;
     }
     CGFloat W = grid.bounds.size.width;
     BOOL dango = _usesDangoLayout;
-    BOOL regular = dango || W >= 700.0;
-    BOOL phoneLand = !regular && W >= 500.0;
-    CGFloat coverMax = dango ? CalenorWbDangoGridTarget : (regular ? 130.0 : (phoneLand ? 110.0 : 80.0));
-    CGFloat gap = dango ? CalenorWbDangoGridGap : (regular ? 14.0 : 12.0);
-    CGFloat margin = dango ? 0.0 : (regular ? 16.0 : 12.0);
-    NSInteger minCols = dango ? 2 : (regular ? 5 : (phoneLand ? 6 : 4));
-    NSInteger maxCols = dango ? 20 : (regular ? 6 : (phoneLand ? 6 : 4));
-    NSInteger cols = dango ? MAX(2, (NSInteger)floor((W + gap) / (coverMax + gap)))
-                           : MAX(minCols, MIN(maxCols, (NSInteger)floor((W - margin * 2.0 + gap) / (coverMax + gap))));
-    CGFloat cw = (W - margin * 2.0 - gap * (cols - 1)) / cols;
-    if (!dango) cw = MIN(cw, coverMax);
-    if (cw < 72.0 && cols > minCols) {
-        cols--;
+    CGFloat gap = dango ? CalenorWbDangoGridGap : (W >= 700.0 ? 14.0 : 12.0);
+    NSInteger cols = 1;
+    CGFloat cw = W;
+    CGFloat margin = 0.0;
+    if (dango) {
+        CalenorWbDangoGridMetrics(W, &cols, &cw, &margin);
+    } else {
+        BOOL regular = W >= 700.0;
+        BOOL phoneLand = !regular && W >= 500.0;
+        CGFloat coverMax = regular ? 130.0 : (phoneLand ? 110.0 : 80.0);
+        margin = regular ? 16.0 : 12.0;
+        NSInteger minCols = regular ? 5 : (phoneLand ? 6 : 3);
+        NSInteger maxCols = regular ? 6 : (phoneLand ? 6 : 4);
+        cols = MAX(minCols, MIN(maxCols, (NSInteger)floor((W - margin * 2.0 + gap) / (coverMax + gap))));
         cw = (W - margin * 2.0 - gap * (cols - 1)) / cols;
+        cw = MIN(cw, coverMax);
+        if (cw < 72.0 && cols > minCols) {
+            cols--;
+            cw = (W - margin * 2.0 - gap * (cols - 1)) / cols;
+        }
     }
     CGFloat ch = dango ? cw + 46.0 : cw + 40.0;
     CGFloat y = dango ? 0.0 : 4.0;
     NSMutableDictionary<NSNumber *, UIView *> *oldCells = [NSMutableDictionary dictionary];
     for (UIView *old in grid.subviews) {
-        if ([old isKindOfClass:[UIView class]] && old.tag >= 0 && old.tag < 1000) {
+        if ([old isKindOfClass:[UIView class]] && old.tag >= 0 && old.tag < 1000 &&
+            [old viewWithTag:10] && [old viewWithTag:11]) {
             oldCells[@(old.tag)] = old;
         }
     }
@@ -1577,7 +2014,7 @@ static NSString *const kCalenorWbNavTag = @"nav";
             cov = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, cw, cw)];
             cov.tag = 10;
             cov.contentMode = UIViewContentModeScaleAspectFit;
-            cov.layer.cornerRadius = regular ? 12.0 : 10.0;
+            cov.layer.cornerRadius = dango ? 12.0 : (W >= 700.0 ? 12.0 : 10.0);
             cov.layer.masksToBounds = YES;
             cov.backgroundColor = [UIColor colorWithWhite:1 alpha:0.35];
             cov.tintColor = CalenorTheme.tertiaryLabelColor;
@@ -1596,12 +2033,14 @@ static NSString *const kCalenorWbNavTag = @"nav";
             cell.frame = f;
             cov = (UIImageView *)[cell viewWithTag:10];
             name = (UILabel *)[cell viewWithTag:11];
-            cov.layer.cornerRadius = regular ? 12.0 : 10.0;
+            cov.frame = CGRectMake(0, 0, cw, cw);
+            cov.layer.cornerRadius = dango ? 12.0 : (W >= 700.0 ? 12.0 : 10.0);
             name.frame = CGRectMake(2, cw + 5, cw - 4, dango ? 30.0 : 34);
         }
-        NSString *pic = [pl[@"picUrl"] isKindOfClass:[NSString class]] ? pl[@"picUrl"]
-                      : ([pl[@"coverImgUrl"] isKindOfClass:[NSString class]] ? pl[@"coverImgUrl"] : nil);
-        CalenorWbLoadImage(cov, pic.length ? [pic stringByAppendingString:@"?param=200y200"] : nil);
+        NSString *pic = CalenorWbAnyCoverURL(pl);
+        NSInteger coverReq = (NSInteger)ceil(cw * MAX(1.0, UIScreen.mainScreen.scale));
+        coverReq = MAX(120, MIN(640, coverReq));
+        CalenorWbLoadImage(cov, pic.length ? CalenorWbCoverVariant(pic, coverReq) : nil);
         NSString *gridTitle = [pl[@"name"] isKindOfClass:[NSString class]] ? pl[@"name"] : @"";
         if (dango) {
             NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
@@ -1646,7 +2085,7 @@ static NSString *const kCalenorWbNavTag = @"nav";
     UIScrollView *list = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 48, W, _content.bounds.size.height - 48)];
     list.tag = 701;
     list.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    list.contentInset = UIEdgeInsetsMake(0, 0, 112.0, 0);
+    list.contentInset = UIEdgeInsetsMake(0, 0, [self wbDangoListBottomInset], 0);
     list.scrollIndicatorInsets = list.contentInset;
     list.showsVerticalScrollIndicator = YES;
     [_content addSubview:list];
@@ -1690,10 +2129,11 @@ static NSString *const kCalenorWbNavTag = @"nav";
         cover.layer.cornerRadius = 8;
         cover.layer.masksToBounds = YES;
         cover.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
-        cover.image = [UIImage systemImageNamed:@"music.note"];
         cover.tintColor = CalenorTheme.tertiaryLabelColor;
         NSString *pic = [pl[@"coverImgUrl"] isKindOfClass:[NSString class]] ? pl[@"coverImgUrl"] : nil;
-        if (pic.length) CalenorWbLoadImage(cover, [pic stringByAppendingString:@"?param=88y88"]);
+        NSInteger hotReq = (NSInteger)ceil(44.0 * MAX(1.0, UIScreen.mainScreen.scale));
+        hotReq = MAX(88, MIN(220, hotReq));
+        CalenorWbLoadImage(cover, pic.length ? CalenorWbCoverVariant(pic, hotReq) : nil);
         [row addSubview:cover];
         UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(104, 9, MAX(80, W - 140), 22)];
         name.text = [pl[@"name"] isKindOfClass:[NSString class]] ? pl[@"name"] : @"榜单";
@@ -1723,26 +2163,49 @@ static NSString *const kCalenorWbNavTag = @"nav";
 
 - (void)buildGridWithLoader:(SEL)loader title:(NSString *)title {
     CGFloat W = _content.bounds.size.width;
-    UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(20, 16, W - 40, 24)];
+    CGFloat titleY = _usesDangoLayout ? 16.0 : 6.0;
+    CGFloat gridY = _usesDangoLayout ? 48.0 : 34.0;
+    UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(20, titleY, W - 40, 24)];
     t.text = title;
     t.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
     t.textColor = CalenorTheme.labelColor;
+    t.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [_content addSubview:t];
-    UIScrollView *grid = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 48, W, _content.bounds.size.height - 48)];
+    UIScrollView *grid = [[UIScrollView alloc] initWithFrame:CGRectMake(0, gridY, W, MAX(1.0, _content.bounds.size.height - gridY))];
     grid.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     grid.tag = 700;
     [_content addSubview:grid];
     [self showPlaceholder:@"加载中…" in:grid];
-    [self performSelector:loader withObject:grid afterDelay:0];
+    if (![self respondsToSelector:loader]) return;
+    IMP imp = [self methodForSelector:loader];
+    ((void (*)(id, SEL, id))imp)(self, loader, grid);
 }
 
 - (void)loadTopInto:(UIScrollView *)grid {
+    if (!grid || grid.superview != _content) return;
+    NSArray *cached = [self.cachedTopLists isKindOfClass:[NSArray class]] ? self.cachedTopLists : nil;
+    if (cached.count > 0 && CFAbsoluteTimeGetCurrent() - self.cachedTopAt < 180.0) {
+        BOOL canReuse = (objc_getAssociatedObject(grid, "wb_grid_items") != nil);
+        if (!canReuse) [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+        [self layoutGrid:cached in:grid];
+        return;
+    }
+    CalenorWbCancelImageLoadsInView(grid);
+    objc_setAssociatedObject(grid, "wb_grid_items", nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(grid, "wb_grid_tap", nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
     __weak typeof(self) wself = self;
     [[CalenorNemApi shared] topLists:^(id result, NSError *error) {
         __strong typeof(wself) self = wself;
         if (!self) return;
+        BOOL valid = [result isKindOfClass:[NSArray class]] && [(NSArray *)result count] > 0;
+        if (valid) {
+            self.cachedTopLists = (NSArray *)result;
+            self.cachedTopAt = CFAbsoluteTimeGetCurrent();
+        }
+        if (self.tab != CalenorWbTabTop || self.detail || grid.superview != self->_content) return;
         [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
-        if (![result isKindOfClass:[NSArray class]] || [result count] == 0) {
+        if (!valid) {
             [self showPlaceholder:error ? error.localizedDescription : @"榜单为空" in:grid];
             return;
         }
@@ -1754,14 +2217,17 @@ static NSString *const kCalenorWbNavTag = @"nav";
 - (void)loadAccountInto:(UIScrollView *)grid { [self loadMineInto:grid wantMine:YES]; }
 - (void)loadFavInto:(UIScrollView *)grid { [self loadMineInto:grid wantMine:NO]; }
 - (void)loadMineInto:(UIScrollView *)grid wantMine:(BOOL)wantMine {
+    if (!grid || grid.superview != _content) return;
     if (![CalenorMusicAuth shared].hasSession) {
         [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
         [self showPlaceholder:@"未登录：点左下角头像登录后展示" in:grid];
         return;
     }
     long long uid = [CalenorMusicAuth shared].accountId;
+    CalenorWbTab expectedTab = wantMine ? CalenorWbTabAccount : CalenorWbTabFav;
     NSArray *src = self.accountLists;
     if (src.count == 0) {
+        [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
         [self showPlaceholder:@"加载中…" in:grid];
         __weak typeof(self) wself = self;
         [[CalenorNemApi shared] userPlaylists:^(id result, NSError *error) {
@@ -1769,8 +2235,11 @@ static NSString *const kCalenorWbNavTag = @"nav";
             if (!self) return;
             if ([result isKindOfClass:[NSArray class]]) {
                 self.accountLists = result;
-                [self showTab:self.tab]; // 数据到达重排
-            } else {
+                // 原地重排当前 grid，不再 showTab 整页重建（避免二次转场/掉滚动/键盘类动画不一致）。
+                if (self.tab == expectedTab && !self.detail && grid.superview == self->_content) {
+                    [self loadMineInto:grid wantMine:wantMine];
+                }
+            } else if (self.tab == expectedTab && !self.detail && grid.superview == self->_content) {
                 [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
                 [self showPlaceholder:error ? error.localizedDescription : @"歌单为空" in:grid];
             }
@@ -1804,7 +2273,7 @@ static NSString *const kCalenorWbNavTag = @"nav";
     sv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     sv.tag = 700;
     if (_usesDangoLayout) {
-        sv.contentInset = UIEdgeInsetsMake(0, 0, 112.0, 0);
+        sv.contentInset = UIEdgeInsetsMake(0, 0, [self wbDangoListBottomInset], 0);
         sv.scrollIndicatorInsets = sv.contentInset;
         sv.showsVerticalScrollIndicator = YES;
     }
@@ -1880,13 +2349,16 @@ static NSString *const kCalenorWbNavTag = @"nav";
     NSDictionary *radio = objc_getAssociatedObject(g.view, "wb_playlist");
     long long rid = [radio[@"id"] respondsToSelector:@selector(longLongValue)] ? [radio[@"id"] longLongValue] : 0;
     if (rid <= 0) return;
+    self.dataRequestSeq += 1;
+    NSUInteger dataSeq = self.dataRequestSeq;
+    CalenorWbTab originTab = self.tab;
     [self clearContent];
     [self showPlaceholder:@"加载节目…" in:_content];
     NSString *rname = [radio[@"name"] isKindOfClass:[NSString class]] ? radio[@"name"] : @"电台";
     __weak typeof(self) wself = self;
     [[CalenorNemApi shared] radioPrograms:rid completion:^(id result, NSError *error) {
         __strong typeof(wself) self = wself;
-        if (!self) return;
+        if (!self || dataSeq != self.dataRequestSeq || self.tab != originTab || self.detail) return;
         if (![result isKindOfClass:[NSArray class]] || [result count] == 0) {
             [self clearContent];
             // v1.9.0：节目拉取失败友好占位（含返回入口的提示），不再裸露 404
@@ -1904,10 +2376,11 @@ static NSString *const kCalenorWbNavTag = @"nav";
         return;
     }
     [self showPlaceholder:@"FM 电波加载中…" in:_content];
+    NSUInteger dataSeq = self.dataRequestSeq;
     __weak typeof(self) wself = self;
     [[CalenorNemApi shared] personalFM:^(id result, NSError *error) {
         __strong typeof(wself) self = wself;
-        if (!self) return;
+        if (!self || dataSeq != self.dataRequestSeq || self.tab != CalenorWbTabFM || self.detail) return;
         if (![result isKindOfClass:[NSArray class]] || [result count] == 0) {
             [self clearContent];
             [self showPlaceholder:error ? error.localizedDescription : @"FM 暂无内容" in:_content];
@@ -2245,7 +2718,7 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
     // 外层仅用透明滚动容器兜底手机矮屏，iPad 上内容高度不足一屏不产生滚动，视觉与 R26 完全一致。
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:_content.bounds];
     scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    scroll.contentInset = UIEdgeInsetsMake(0, 0, _usesDangoLayout ? 112.0 : 20.0, 0);
+    scroll.contentInset = UIEdgeInsetsMake(0, 0, _usesDangoLayout ? [self wbDangoListBottomInset] : 20.0, 0);
     scroll.scrollIndicatorInsets = scroll.contentInset;
     scroll.showsVerticalScrollIndicator = NO;
     scroll.alwaysBounceVertical = YES;
@@ -2368,6 +2841,7 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
 }
 
 - (void)showSearchHistoryPage {
+    self.searchRequestSeq += 1;
     [self clearContent];
     self.detail = nil;
     self.searchActive = NO;
@@ -2401,7 +2875,7 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
     }
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 64, W, _content.bounds.size.height - 64)];
     scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    scroll.contentInset = UIEdgeInsetsMake(0, 0, 112, 0);
+    scroll.contentInset = UIEdgeInsetsMake(0, 0, [self wbDangoListBottomInset], 0);
     scroll.showsVerticalScrollIndicator = YES;
     [_content addSubview:scroll];
     CGFloat x = 24, y = 8;
@@ -2441,6 +2915,9 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
 
 - (void)runSearch:(NSString *)keywords {
     if (keywords.length == 0) return;
+    [self stashCurrentPageIfCacheable];
+    self.searchRequestSeq += 1;
+    NSUInteger seq = self.searchRequestSeq;
     [self clearContent];
     self.detail = nil;
     self.searchKeyword = keywords;
@@ -2467,19 +2944,19 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
     // 歌手从未被查询，歌单又只是一条胶囊——用户看到的就是“只能搜出歌”。
     [[CalenorNemApi shared] searchSongs:keywords page:0 completion:^(id r, __unused NSError *e) {
         __strong typeof(wself) self = wself;
-        if (!self || ![self.searchKeyword isEqualToString:keywords]) return; // 关键字已换：丢弃旧结果
+        if (!self || seq != self.searchRequestSeq || ![self.searchKeyword isEqualToString:keywords]) return; // 关键字/页面已换：丢弃旧结果
         if ([r isKindOfClass:[NSArray class]]) self.searchSongs = (NSArray *)r;
         [self yx_searchPartLoaded];
     }];
     [[CalenorNemApi shared] searchArtists:keywords page:0 completion:^(id r, __unused NSError *e) {
         __strong typeof(wself) self = wself;
-        if (!self || ![self.searchKeyword isEqualToString:keywords]) return;
+        if (!self || seq != self.searchRequestSeq || ![self.searchKeyword isEqualToString:keywords]) return;
         if ([r isKindOfClass:[NSArray class]]) self.searchArtists = (NSArray *)r;
         [self yx_searchPartLoaded];
     }];
     [[CalenorNemApi shared] searchPlaylists:keywords page:0 completion:^(id r, __unused NSError *e) {
         __strong typeof(wself) self = wself;
-        if (!self || ![self.searchKeyword isEqualToString:keywords]) return;
+        if (!self || seq != self.searchRequestSeq || ![self.searchKeyword isEqualToString:keywords]) return;
         if ([r isKindOfClass:[NSArray class]]) self.searchPlaylists = (NSArray *)r;
         [self yx_searchPartLoaded];
     }];
@@ -2512,7 +2989,11 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
     seg.selectedSegmentIndex = 0;
     seg.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     if (@available(iOS 13.0, *)) {
-        seg.selectedSegmentTintColor = [[CalenorTheme shared] accentSoftColor];
+        BOOL glassSelSeg = [[CalenorTheme shared] prefersGlassSelectionHighlight];
+        seg.selectedSegmentTintColor = glassSelSeg ? [UIColor colorWithWhite:1.0 alpha:0.22] : [[CalenorTheme shared] accentSoftColor];
+        if (glassSelSeg) {
+            [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: CalenorTheme.labelColor} forState:UIControlStateSelected];
+        }
     }
     [seg addTarget:self action:@selector(searchScopeChanged:) forControlEvents:UIControlEventValueChanged];
     [_content addSubview:seg];
@@ -2564,7 +3045,7 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
             scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             scroll.showsVerticalScrollIndicator = YES;
             if (_usesDangoLayout) {
-                scroll.contentInset = UIEdgeInsetsMake(0, 0, 112.0, 0);
+                scroll.contentInset = UIEdgeInsetsMake(0, 0, [self wbDangoListBottomInset], 0);
                 scroll.scrollIndicatorInsets = scroll.contentInset;
             }
             [card addSubview:scroll];
@@ -2634,7 +3115,7 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
     tv.dataSource = self;
     tv.delegate = self;
     tv.rowHeight = 44.0;
-    tv.contentInset = UIEdgeInsetsMake(22.0, 0, 112.0, 0);
+    tv.contentInset = UIEdgeInsetsMake(22.0, 0, [self wbDangoListBottomInset], 0);
     tv.scrollIndicatorInsets = tv.contentInset;
     tv.backgroundColor = UIColor.clearColor;
     tv.separatorStyle = UITableViewCellSeparatorStyleNone;
@@ -2779,13 +3260,15 @@ static void CLNRoamProbeStep(NSUInteger idx, NSArray<NSString *> *modes, NSMutab
 
 // 歌手页：拉该歌手歌曲（时间排序），直接进播放队列
 - (void)openArtist:(long long)aid name:(NSString *)name {
+    self.dataRequestSeq += 1;
+    NSUInteger dataSeq = self.dataRequestSeq;
     [self clearContent];
     self.detail = nil;
     [self showPlaceholder:[NSString stringWithFormat:@"加载 %@ 的歌曲…", name] in:_content];
     __weak typeof(self) wself = self;
     [[CalenorNemApi shared] artistSongs:aid limit:50 offset:0 completion:^(id r, NSError *e) {
         __strong typeof(wself) self = wself;
-        if (!self) return;
+        if (!self || dataSeq != self.dataRequestSeq || self.detail) return;
         [self clearContent];
         if (![r isKindOfClass:[NSArray class]] || [(NSArray *)r count] == 0) {
             [self showPlaceholder:(e ? e.localizedDescription : @"该歌手的歌曲暂时拉不到") in:_content];
@@ -2824,6 +3307,14 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
 }
 
 - (void)openPlaylist:(long long)pid fallbackName:(NSString *)name {
+    [self stashCurrentPageIfCacheable];
+    self.detailRequestSeq += 1;
+    NSUInteger detailSeq = self.detailRequestSeq;
+    CalenorWbTab originTab = self.tab;
+    self.searchRequestSeq += 1;
+    self.searchKeyword = nil;
+    self.searchPending = 0;
+    self.searchActive = NO;
     [self clearContent];
     self.detail = @{}; // 进入详情模式（加载中）
     self.searchActive = NO;
@@ -2837,7 +3328,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
     __weak typeof(self) wself = self;
     [[CalenorNemApi shared] playlistDetail:pid completion:^(id result, NSError *error) {
         __strong typeof(wself) self = wself;
-        if (!self) return;
+        if (!self || detailSeq != self.detailRequestSeq || self.tab != originTab || self.detail == nil) return;
         if (![result isKindOfClass:[NSDictionary class]]) {
             [self clearContent];
             [self showPlaceholder:error ? error.localizedDescription : @"歌单加载失败" in:_content];
@@ -2857,7 +3348,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
         // 覆盖前校验 pid 未变，防止用户已切走时把旧歌单的全量列表糊到新页面上。
         [[CalenorNemApi shared] playlistAllTracks:pid referenceTotal:refTotal completion:^(id all, NSError *ea) {
             __strong typeof(wself) sf = wself;
-            if (!sf) return;
+            if (!sf || detailSeq != sf.detailRequestSeq || sf.tab != originTab || sf.detail == nil) return;
             NSInteger fetched = [all isKindOfClass:[NSArray class]] ? (NSInteger)[all count] : 0;
             if (![all isKindOfClass:[NSArray class]] || fetched == 0) { // 异常就保留首屏
                 [CalenorNemApi playlistAuditNote:[NSString stringWithFormat:@"playlist pid=%lld ③fetched=0 err=%@",
@@ -2957,14 +3448,25 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
 
     UIButton *playAll = [UIButton buttonWithType:UIButtonTypeCustom];
     playAll.frame = CGRectMake(ix, narrowDetail ? 90.0 : 74.0, narrowDetail ? 96.0 : 104.0, 30);
-    playAll.backgroundColor = [[CalenorTheme shared] accentColor];
     playAll.layer.cornerRadius = 15;
     playAll.layer.masksToBounds = YES;
     [playAll setImage:[UIImage systemImageNamed:@"play.fill"] forState:UIControlStateNormal];
     [playAll setTitle:@" 播放全部" forState:UIControlStateNormal];
     playAll.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-    [playAll setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    playAll.tintColor = UIColor.whiteColor;
+    playAll.titleEdgeInsets = UIEdgeInsetsMake(2.0, 0.0, -2.0, 0.0);
+    playAll.imageEdgeInsets = UIEdgeInsetsMake(2.0, 0.0, -2.0, 0.0);
+    if ([[CalenorTheme shared] glassEnabled]) {
+        BOOL glassSelPlay = [[CalenorTheme shared] prefersGlassSelectionHighlight];
+        playAll.backgroundColor = UIColor.clearColor;
+        UIColor *fg = glassSelPlay ? CalenorTheme.labelColor : [[CalenorTheme shared] accentColor];
+        [playAll setTitleColor:fg forState:UIControlStateNormal];
+        playAll.tintColor = fg;
+        [[CalenorTheme shared] applyGlassToPanel:playAll material:CalenorThemeMaterialSettingsBlock];
+    } else {
+        playAll.backgroundColor = [[CalenorTheme shared] accentColor];
+        [playAll setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        playAll.tintColor = UIColor.whiteColor;
+    }
     [playAll addTarget:self action:@selector(playAllTapped) forControlEvents:UIControlEventTouchUpInside];
     [_content addSubview:playAll];
 
@@ -3012,7 +3514,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
         ? CGRectMake(W - 16.0 - switchW, toolbarY + 36.0, switchW, 28)
         : CGRectMake(W - 24 - 132, toolbarY, 132, 26);
     viewSwitch.selectedSegmentIndex = self.detailViewModeList ? 0 : 1;
-    if (@available(iOS 13.0, *)) viewSwitch.selectedSegmentTintColor = [[CalenorTheme shared] accentSoftColor];
+    if (@available(iOS 13.0, *)) viewSwitch.selectedSegmentTintColor = [[CalenorTheme shared] prefersGlassSelectionHighlight] ? [UIColor colorWithWhite:1.0 alpha:0.22] : [[CalenorTheme shared] accentSoftColor];
     [viewSwitch addTarget:self action:@selector(detailViewChanged:) forControlEvents:UIControlEventValueChanged];
     [_content addSubview:viewSwitch];
     self.detailViewSwitch = viewSwitch;
@@ -3023,7 +3525,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
         tv.dataSource = self;
         tv.delegate = self;
         tv.rowHeight = 44.0;
-        tv.contentInset = UIEdgeInsetsMake(22.0, 0, 112.0, 0);
+        tv.contentInset = UIEdgeInsetsMake(22.0, 0, [self wbDangoListBottomInset], 0);
         tv.scrollIndicatorInsets = tv.contentInset;
         tv.backgroundColor = UIColor.clearColor;
         tv.separatorStyle = UITableViewCellSeparatorStyleNone;
@@ -3035,7 +3537,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
     } else {
         UIScrollView *grid = [[UIScrollView alloc] initWithFrame:CGRectMake(0, listY, W, _content.bounds.size.height - listY)];
         grid.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        grid.contentInset = UIEdgeInsetsMake(0, 0, 112.0, 0);
+        grid.contentInset = UIEdgeInsetsMake(0, 0, [self wbDangoListBottomInset], 0);
         grid.scrollIndicatorInsets = grid.contentInset;
         grid.tag = 0xD100;
         [_content addSubview:grid];
@@ -3050,13 +3552,10 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
     NSMutableArray *filtered = [NSMutableArray array];
     NSString *key = self.detailFilter.lowercaseString;
     for (NSDictionary *track in self.allTracks) {
-        NSString *title = [track[@"name"] isKindOfClass:[NSString class]] ? track[@"name"] : @"";
-        id ar = track[@"ar"] ?: track[@"artists"];
-        NSMutableArray *names = [NSMutableArray array];
-        if ([ar isKindOfClass:[NSArray class]]) {
-            for (id a in (NSArray *)ar) if ([a isKindOfClass:[NSDictionary class]] && [a[@"name"] isKindOfClass:[NSString class]]) [names addObject:a[@"name"]];
-        }
-        if (key.length == 0 || [title.lowercaseString containsString:key] || [[names componentsJoinedByString:@"/"].lowercaseString containsString:key]) {
+        if (![track isKindOfClass:[NSDictionary class]]) continue;
+        NSString *title = CalenorWbStringValue(track[@"name"]) ?: @"";
+        NSString *artists = CalenorWbArtistText(track);
+        if (key.length == 0 || [title.lowercaseString containsString:key] || [artists.lowercaseString containsString:key]) {
             [filtered addObject:track];
         }
     }
@@ -3103,24 +3602,23 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
 - (void)layoutTrackCoverWall:(NSArray<NSDictionary *> *)tracks in:(UIScrollView *)grid {
     [grid.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
     CGFloat W = grid.bounds.size.width;
-    CGFloat gap = CalenorWbDangoGridGap, target = CalenorWbDangoGridTarget;
-    NSInteger cols = MAX(2, (NSInteger)floor((W + gap) / (target + gap)));
-    CGFloat cw = (W - gap * (cols - 1)) / cols;
+    CGFloat gap = CalenorWbDangoGridGap;
+    NSInteger cols = 1;
+    CGFloat cw = W, margin = 0.0;
+    CalenorWbDangoGridMetrics(W, &cols, &cw, &margin);
     CGFloat ch = cw + 46.0;
     for (NSInteger i = 0; i < (NSInteger)tracks.count; i++) {
         NSDictionary *track = tracks[i];
         NSInteger row = i / cols, col = i % cols;
-        UIView *cell = [[UIView alloc] initWithFrame:CGRectMake(col * (cw + gap), row * (ch + gap), cw, ch)];
+        UIView *cell = [[UIView alloc] initWithFrame:CGRectMake(margin + col * (cw + gap), row * (ch + gap), cw, ch)];
         UIImageView *cover = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, cw, cw)];
         cover.contentMode = UIViewContentModeScaleAspectFill;
         cover.layer.cornerRadius = 12;
         cover.layer.masksToBounds = YES;
         cover.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
         cover.tintColor = CalenorTheme.tertiaryLabelColor;
-        id al = track[@"al"] ?: track[@"album"];
-        NSString *pic = ([al isKindOfClass:[NSDictionary class]] && [al[@"picUrl"] isKindOfClass:[NSString class]]) ? al[@"picUrl"] : nil;
-        if (pic.length) CalenorWbLoadImage(cover, CalenorWbCoverVariant(pic, 300));
-        else cover.image = [UIImage systemImageNamed:@"music.note"];
+        NSString *pic = CalenorWbTrackCoverURL(track);
+        CalenorWbLoadImage(cover, pic.length ? CalenorWbCoverVariant(pic, 300) : nil);
         [cell addSubview:cover];
         UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(2, cw + 5, cw - 4, 30)];
         title.font = [UIFont systemFontOfSize:12];
@@ -3166,7 +3664,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
 
     // v1.8.0 对齐参考图2：顶部左上返回；封面「适中偏小」随内容宽自适应；右侧歌单信息列；下方歌曲列表。
     UIButton *back = [UIButton buttonWithType:UIButtonTypeCustom];
-    back.frame = CGRectMake(14, 12, 64, 30);
+    back.frame = CGRectMake(12, 0, 66, 30);
     [back setImage:[UIImage systemImageNamed:@"chevron.left"] forState:UIControlStateNormal];
     [back setTitle:@" 返回" forState:UIControlStateNormal];
     back.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
@@ -3177,8 +3675,8 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
     [_content addSubview:back];
 
     BOOL padDetail = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat covS = padDetail ? 96.0 : MIN(72.0, MAX(56.0, W - 176.0));
-    CGFloat covY = 50.0;
+    CGFloat covS = padDetail ? 96.0 : MIN(64.0, MAX(56.0, W - 176.0));
+    CGFloat covY = 30.0;
     UIImageView *cov = [[UIImageView alloc] initWithFrame:CGRectMake(20, covY, covS, covS)];
     cov.contentMode = UIViewContentModeScaleAspectFit;
     cov.layer.cornerRadius = 12;
@@ -3191,7 +3689,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
 
     CGFloat ix = 20 + covS + 14.0;
     NSArray *tracks = [pl[@"tracks"] isKindOfClass:[NSArray class]] ? pl[@"tracks"] : @[];
-    UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(ix, covY, W - ix - 20, 40)];
+    UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(ix, covY, W - ix - 20, 44)];
     name.text = [pl[@"name"] isKindOfClass:[NSString class]] ? pl[@"name"] : @"歌单";
     name.font = [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
     name.textColor = CalenorTheme.labelColor;
@@ -3211,26 +3709,40 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
     [_content addSubview:meta];
 
     UIButton *playAll = [UIButton buttonWithType:UIButtonTypeCustom];
-    playAll.frame = CGRectMake(ix, covY + 66, 116, 32);
-    playAll.backgroundColor = [[CalenorTheme shared] accentColor];
-    playAll.layer.cornerRadius = 16;
+    playAll.frame = CGRectMake(ix, covY + 62, 116, 30);
+    playAll.layer.cornerRadius = 15;
     playAll.layer.masksToBounds = YES;
     [playAll setImage:[UIImage systemImageNamed:@"play.fill"] forState:UIControlStateNormal];
     [playAll setTitle:@" 播放歌单" forState:UIControlStateNormal];
     playAll.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-    [playAll setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    playAll.tintColor = UIColor.whiteColor;
+    // 播放歌单胶囊文字/图标整体下移 2pt（哥反馈字略偏上）
+    playAll.titleEdgeInsets = UIEdgeInsetsMake(2.0, 0.0, -2.0, 0.0);
+    playAll.imageEdgeInsets = UIEdgeInsetsMake(2.0, 0.0, -2.0, 0.0);
+    if ([[CalenorTheme shared] glassEnabled]) {
+        // 播放歌单胶囊同步液态玻璃（不再是一整块纯强调色）
+        playAll.backgroundColor = UIColor.clearColor;
+        UIColor *playFG = [[CalenorTheme shared] prefersGlassSelectionHighlight] ? CalenorTheme.labelColor : [[CalenorTheme shared] accentColor];
+        [playAll setTitleColor:playFG forState:UIControlStateNormal];
+        playAll.tintColor = playFG;
+        [[CalenorTheme shared] applyGlassToPanel:playAll material:CalenorThemeMaterialSettingsBlock];
+    } else {
+        playAll.backgroundColor = [[CalenorTheme shared] accentColor];
+        [playAll setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        playAll.tintColor = UIColor.whiteColor;
+    }
     [playAll addTarget:self action:@selector(playAllTapped) forControlEvents:UIControlEventTouchUpInside];
     [_content addSubview:playAll];
 
+    self.allTracks = tracks;
     self.tracks = tracks;
     self.tracksTitle = name.text;
-    CGFloat tvY = covY + covS + 14.0;
+    CGFloat tvY = MAX(covY + covS, covY + 62 + 30) + 8.0;
+    if (tvY > _content.bounds.size.height - 80.0) tvY = MAX(0.0, _content.bounds.size.height - 80.0);
     UITableView *tv = [[UITableView alloc] initWithFrame:
-        CGRectMake(0, tvY, W, _content.bounds.size.height - tvY) style:UITableViewStylePlain];
+        CGRectMake(0, tvY, W, MAX(1.0, _content.bounds.size.height - tvY)) style:UITableViewStylePlain];
     tv.dataSource = self;
     tv.delegate = self;
-    tv.rowHeight = 52;
+    tv.rowHeight = 58; // 收藏/歌单详情：封面略大、行距略增（手机封面 48pt）
     tv.backgroundColor = UIColor.clearColor;
     tv.separatorStyle = UITableViewCellSeparatorStyleNone;
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -3243,9 +3755,11 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
 
 - (void)playAllTapped {
     if (_usesDangoLayout) [CalenorUISfx play:CalenorSfxClick];
-    NSArray *queue = _usesDangoLayout && self.allTracks.count ? self.allTracks : self.tracks;
+    NSArray *queue = (_usesDangoLayout && self.allTracks.count) ? self.allTracks : (self.tracks.count ? self.tracks : self.allTracks);
     if (queue.count) {
         [[CalenorPlayerEngine shared] playQueue:queue startIndex:0 queueTitle:self.tracksTitle];
+    } else {
+        [CalenorToastView showToast:@"播放列表为空，请稍后刷新歌单重试" isError:YES];
     }
 }
 
@@ -3287,7 +3801,7 @@ static NSString *WbTrackCountLabel(NSDictionary *pl, NSInteger loaded) {
     tv.delegate = self;
     tv.rowHeight = _usesDangoLayout ? 44.0 : 52;
     if (_usesDangoLayout) {
-        tv.contentInset = UIEdgeInsetsMake(22.0, 0, 112.0, 0);
+        tv.contentInset = UIEdgeInsetsMake(22.0, 0, [self wbDangoListBottomInset], 0);
         tv.scrollIndicatorInsets = tv.contentInset;
         tv.showsVerticalScrollIndicator = YES;
     }
@@ -3310,9 +3824,11 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     if (s.trackId <= 0 || s.title.length == 0) return;
     if (self.lastRecentTrackId == s.trackId) return; // v1.9.2.2：同曲跳过——原 1Hz 每秒谓词过滤+数组拷贝+NSUserDefaults 写盘
     self.lastRecentTrackId = s.trackId;
+    NSString *cover = [s.coverURL isKindOfClass:[NSString class]] ? s.coverURL : @"";
     NSDictionary *item = @{@"id": @(s.trackId), @"name": s.title,
                            @"ar": @[@{@"name": s.artist ?: @""}],
-                           @"al": @{@"name": s.album ?: @""},
+                           @"al": @{@"name": s.album ?: @"", @"picUrl": cover},
+                           @"picUrl": cover,
                            @"dt": @(s.duration * 1000.0),
                            @"pt": @([[NSDate date] timeIntervalSince1970])};
     NSMutableArray *arr = [[self recentTracks] mutableCopy];
@@ -3330,9 +3846,75 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
     }
 }
 
+// 旧版最近播放记录没存封面：进入最近播放时按缺失的曲目 id 拉一次 song/detail 补齐并回写本地。
+- (void)hydrateRecentCoversIfNeeded {
+    if (self.recentCoverFetching) return;
+    NSArray *arr = [self recentTracks];
+    if (arr.count == 0) return;
+    NSMutableArray<NSNumber *> *missing = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+    for (NSDictionary *t in arr) {
+        if (![t isKindOfClass:[NSDictionary class]]) continue;
+        if (CalenorWbTrackCoverURL(t).length > 0) continue;
+        id tid = t[@"id"];
+        if (![tid respondsToSelector:@selector(longLongValue)] || [tid longLongValue] <= 0) continue;
+        NSNumber *key = @([tid longLongValue]);
+        if ([seen containsObject:key]) continue;
+        [seen addObject:key];
+        [missing addObject:key];
+        if (missing.count >= 50) break;
+    }
+    if (missing.count == 0) return;
+    self.recentCoverFetching = YES;
+    __weak typeof(self) wself = self;
+    [[CalenorNemApi shared] songDetailIds:missing completion:^(id result, NSError *error) {
+        __strong typeof(wself) self = wself;
+        if (!self) return;
+        self.recentCoverFetching = NO;
+        if (![result isKindOfClass:[NSArray class]] || [(NSArray *)result count] == 0) return;
+        NSMutableDictionary<NSNumber *, NSString *> *covers = [NSMutableDictionary dictionary];
+        for (id item in (NSArray *)result) {
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            NSString *pic = CalenorWbTrackCoverURL((NSDictionary *)item);
+            id tid = ((NSDictionary *)item)[@"id"];
+            if (pic.length && [tid respondsToSelector:@selector(longLongValue)]) covers[@([tid longLongValue])] = pic;
+        }
+        if (covers.count == 0) return;
+        NSMutableArray *updated = [NSMutableArray array];
+        BOOL changed = NO;
+        for (id obj in [self recentTracks]) {
+            if (![obj isKindOfClass:[NSDictionary class]]) { [updated addObject:obj]; continue; }
+            NSMutableDictionary *m = [obj mutableCopy];
+            id tid = m[@"id"];
+            NSNumber *key = [tid respondsToSelector:@selector(longLongValue)] ? @([tid longLongValue]) : nil;
+            NSString *pic = key ? covers[key] : nil;
+            if (pic.length && CalenorWbTrackCoverURL(m).length == 0) {
+                NSMutableDictionary *al = [m[@"al"] isKindOfClass:[NSDictionary class]] ? [m[@"al"] mutableCopy] : [NSMutableDictionary dictionary];
+                al[@"picUrl"] = pic;
+                m[@"al"] = al;
+                m[@"picUrl"] = pic;
+                changed = YES;
+            }
+            [updated addObject:m];
+        }
+        if (!changed) return;
+        [[NSUserDefaults standardUserDefaults] setObject:[updated copy] forKey:kCalenorWbRecent];
+        if (self.tab == CalenorWbTabRecent && !self.detail) {
+            self.tracks = [updated copy];
+            if (_usesDangoLayout) [self rebuildDangoRecentSections];
+            if (self.trackTable) {
+                CalenorPanelPerfScopeEnter(CalenorPanelPerfTagReloadData);
+                [self.trackTable reloadData];
+                CalenorPanelPerfScopeExit(CalenorPanelPerfTagReloadData);
+            }
+        }
+    }];
+}
+
 - (void)buildDangoRecent {
     self.tracks = [self recentTracks];
     [self buildTrackList:self.tracks title:@"最近播放"];
+    [self hydrateRecentCoversIfNeeded];
     [self rebuildDangoRecentSections];
     CalenorPanelPerfScopeEnter(CalenorPanelPerfTagReloadData);
     [self.trackTable reloadData];
@@ -3443,20 +4025,30 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
         bg.layer.masksToBounds = YES;
         c.backgroundView = bg;
         UIView *sel = [[UIView alloc] init];
-        sel.backgroundColor = [[CalenorTheme shared] accentSoftColor];
+        sel.backgroundColor = [[CalenorTheme shared] prefersGlassSelectionHighlight] ? [UIColor colorWithWhite:1.0 alpha:0.22] : [[CalenorTheme shared] accentSoftColor];
         sel.layer.cornerRadius = 10;
         sel.layer.masksToBounds = YES;
         c.selectedBackgroundView = sel;
+        UIImageView *cover = [[UIImageView alloc] init];
+        cover.tag = 0x8106;
+        cover.contentMode = UIViewContentModeScaleAspectFill;
+        cover.clipsToBounds = YES;
+        cover.layer.cornerRadius = 8.0;
+        if ([cover.layer respondsToSelector:@selector(setCornerCurve:)]) cover.layer.cornerCurve = kCACornerCurveContinuous;
+        cover.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
+        cover.tintColor = CalenorTheme.tertiaryLabelColor;
+        cover.userInteractionEnabled = NO;
+        [c.contentView addSubview:cover];
         NSArray *tags = @[@0x8101, @0x8102, @0x8103, @0x8104];
         for (NSInteger i = 0; i < tags.count; i++) {
             UILabel *label = [[UILabel alloc] init];
             label.tag = [tags[i] integerValue];
-            label.font = (i == 1) ? CalenorWbUIFont(13.0, UIFontWeightMedium)
+            label.font = (i == 1) ? CalenorWbUIFont(14.0, UIFontWeightMedium)
                               : ((i == 0 || i == 3) ? CalenorWbMonoUIFont(11.0, UIFontWeightRegular)
-                                                   : CalenorWbUIFont(11.0, UIFontWeightRegular));
+                                                   : CalenorWbUIFont(11.5, UIFontWeightRegular));
             label.textColor = (i == 1) ? CalenorTheme.labelColor : CalenorTheme.secondaryLabelColor;
             label.lineBreakMode = NSLineBreakByTruncatingTail;
-            label.textAlignment = (i == 3) ? NSTextAlignmentRight : NSTextAlignmentLeft;
+            label.textAlignment = (i == 3) ? NSTextAlignmentRight : ((i == 0) ? NSTextAlignmentCenter : NSTextAlignmentLeft);
             [c.contentView addSubview:label];
         }
         UIView *eq = [[UIView alloc] init];
@@ -3472,66 +4064,114 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
         [c.contentView addSubview:eq];
     }
     UIView *bg = (UIView *)c.backgroundView;
+    UIImageView *cover = (UIImageView *)[c.contentView viewWithTag:0x8106];
     UILabel *num = (UILabel *)[c.contentView viewWithTag:0x8101];
     UILabel *title = (UILabel *)[c.contentView viewWithTag:0x8102];
     UILabel *artist = (UILabel *)[c.contentView viewWithTag:0x8103];
     UILabel *duration = (UILabel *)[c.contentView viewWithTag:0x8104];
     UIView *eq = (UIView *)[c.contentView viewWithTag:0x8105];
     CGFloat W = tv.bounds.size.width;
-    CGFloat artistX = MAX(180.0, W * 0.52);
-    CGFloat durationX = W - 70.0;
-    num.frame = CGRectMake(12, 12, 30, 20);
-    title.frame = CGRectMake(54, 12, MAX(80.0, artistX - 54 - 12), 20);
-    artist.frame = CGRectMake(artistX, 12, MAX(60.0, durationX - artistX - 34), 20);
-    duration.frame = CGRectMake(durationX, 12, 58, 20);
-    eq.frame = CGRectMake(durationX - 30, 12, 22, 20);
-    for (UIView *bar in eq.subviews) [bar.layer removeAllAnimations];
+    CGFloat rowH = 44.0;
+    CGFloat gap = 6.0;
+    CGFloat inset = 12.0;
+    BOOL large = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    CGFloat coverSide = MIN(MAX(24.0, rowH - 8.0), large ? 64.0 : 44.0);
+    CGFloat numW = 24.0;
+    CGFloat coverX = inset + numW + gap;
+    CGFloat textX = coverX + coverSide + gap;
+    CGFloat durationW = 48.0;
+    CGFloat playW = 22.0;
+    CGFloat durationX = W - inset - durationW;
+    CGFloat playX = durationX - gap - playW;
+    CGFloat textW = MAX(0.0, playX - gap - textX);
+    num.frame = CGRectMake(inset, (rowH - 20.0) / 2.0, numW, 20.0);
+    cover.frame = CGRectMake(coverX, (rowH - coverSide) / 2.0, coverSide, coverSide);
+    duration.frame = CGRectMake(durationX, (rowH - 20.0) / 2.0, durationW, 20.0);
+    eq.frame = CGRectMake(playX, (rowH - 20.0) / 2.0, playW, 20.0);
+    if (W < 460.0) {
+        // 窄内容宽：歌名/歌手两行；时长固定 48、播放态 22、列间 6。
+        title.frame = CGRectMake(textX, 4.0, textW, 21.0);
+        artist.frame = CGRectMake(textX, 24.0, textW, 16.0);
+    } else {
+        // 宽屏：歌名/歌手分列，中间列间 6。
+        CGFloat split = MAX(0.0, textW - gap);
+        CGFloat titleW = floor(split * 0.55);
+        CGFloat artistW = MAX(0.0, split - titleW);
+        title.frame = CGRectMake(textX, (rowH - 20.0) / 2.0, titleW, 20.0);
+        artist.frame = CGRectMake(textX + titleW + gap, (rowH - 20.0) / 2.0, artistW, 20.0);
+    }
+    num.font = CalenorWbMonoUIFont(11.0, UIFontWeightRegular);
+    title.font = CalenorWbUIFont(14.0, UIFontWeightMedium);
+    artist.font = CalenorWbUIFont(11.5, UIFontWeightRegular);
+    duration.font = CalenorWbMonoUIFont(11.0, UIFontWeightRegular);
+    num.textColor = CalenorTheme.tertiaryLabelColor;
+    title.textColor = CalenorTheme.labelColor;
+    artist.textColor = CalenorTheme.secondaryLabelColor;
+    duration.textColor = CalenorTheme.tertiaryLabelColor;
+    num.text = @"";
+    title.text = @"";
+    artist.text = @"";
+    duration.text = @"";
+    for (UIView *bar in eq.subviews) {
+        [bar.layer removeAllAnimations];
+        bar.layer.transform = CATransform3DIdentity;
+    }
     eq.hidden = YES;
     bg.backgroundColor = UIColor.clearColor;
 
     NSDictionary *track = nil;
+    NSString *coverURL = nil;
     if (self.searchActive) {
+        if (ip.row >= (NSInteger)self.mixedSearchItems.count) return c;
         NSDictionary *item = self.mixedSearchItems[ip.row];
-        NSString *kind = item[@"kind"];
-        NSDictionary *data = item[@"data"];
+        NSString *kind = CalenorWbStringValue(item[@"kind"]);
+        NSDictionary *data = CalenorWbDictionaryValue(item[@"data"]) ?: @{};
         if ([kind isEqualToString:@"song"]) {
             track = data;
             num.text = [NSString stringWithFormat:@"%ld", (long)[item[@"index"] integerValue] + 1];
-            title.text = [data[@"name"] isKindOfClass:[NSString class]] ? data[@"name"] : @"未知曲目";
-            artist.text = [self dangoArtistText:data];
-            double ms = [data[@"dt"] respondsToSelector:@selector(doubleValue)] ? [data[@"dt"] doubleValue] : 0;
+            title.text = CalenorWbStringValue(data[@"name"]) ?: @"未知曲目";
+            artist.text = CalenorWbArtistText(data);
+            double ms = CalenorWbDurationMs(data);
             NSInteger sec = (NSInteger)(ms / 1000.0);
             duration.text = sec > 0 ? [NSString stringWithFormat:@"%ld:%02ld", (long)(sec / 60), (long)(sec % 60)] : @"";
+            coverURL = CalenorWbTrackCoverURL(data);
         } else if ([kind isEqualToString:@"artist"]) {
             num.text = @"歌手";
             num.font = CalenorWbMonoUIFont(9, UIFontWeightSemibold);
-            title.text = [data[@"name"] isKindOfClass:[NSString class]] ? data[@"name"] : @"未知歌手";
+            title.text = CalenorWbStringValue(data[@"name"]) ?: @"未知歌手";
             artist.text = @"艺人";
             duration.text = @"";
+            coverURL = CalenorWbAnyCoverURL(data);
         } else {
             num.text = @"歌单";
             num.font = CalenorWbMonoUIFont(9, UIFontWeightSemibold);
-            title.text = [data[@"name"] isKindOfClass:[NSString class]] ? data[@"name"] : @"未知歌单";
+            title.text = CalenorWbStringValue(data[@"name"]) ?: @"未知歌单";
             artist.text = @"歌单";
             duration.text = @"";
+            coverURL = CalenorWbAnyCoverURL(data);
         }
     } else {
-        if (_tab == CalenorWbTabRecent && ip.section < self.recentSections.count) {
-            track = self.recentSections[ip.section][ip.row];
+        if (_tab == CalenorWbTabRecent && !self.searchActive) {
+            if (ip.section >= (NSInteger)self.recentSections.count) return c;
+            NSArray *section = self.recentSections[ip.section];
+            if (ip.row >= (NSInteger)section.count) return c;
+            track = section[ip.row];
         } else {
+            if (ip.row >= (NSInteger)self.tracks.count) return c;
             track = self.tracks[ip.row];
         }
-        num.font = CalenorWbMonoUIFont(11, UIFontWeightRegular);
+        if (![track isKindOfClass:[NSDictionary class]]) track = @{};
         num.text = [NSString stringWithFormat:@"%ld", (long)(ip.row + 1)];
-        title.text = [track[@"name"] isKindOfClass:[NSString class]] ? track[@"name"] : @"未知曲目";
-        artist.text = [self dangoArtistText:track];
-        double ms = [track[@"dt"] respondsToSelector:@selector(doubleValue)] ? [track[@"dt"] doubleValue]
-                  : ([track[@"duration"] respondsToSelector:@selector(doubleValue)] ? [track[@"duration"] doubleValue] : 0);
+        title.text = CalenorWbStringValue(track[@"name"]) ?: @"未知曲目";
+        artist.text = CalenorWbArtistText(track);
+        double ms = CalenorWbDurationMs(track);
         NSInteger sec = (NSInteger)(ms / 1000.0);
         duration.text = sec > 0 ? [NSString stringWithFormat:@"%ld:%02ld", (long)(sec / 60), (long)(sec % 60)] : @"";
+        coverURL = CalenorWbTrackCoverURL(track);
     }
-    num.textColor = CalenorTheme.tertiaryLabelColor;
-    duration.textColor = CalenorTheme.tertiaryLabelColor;
+    NSInteger coverReq = MAX(80, (NSInteger)ceil(coverSide * MAX(1.0, UIScreen.mainScreen.scale)));
+    // 不预置占位图：CalenorWbLoadImage 内部处理 loading/success/空 URL，并在同 URL 快速返回时保留成功图。
+    CalenorWbLoadImage(cover, coverURL.length ? CalenorWbCoverVariant(coverURL, coverReq) : nil);
     if (track) {
         long long tid = [track[@"id"] respondsToSelector:@selector(longLongValue)] ? [track[@"id"] longLongValue] : 0;
         if (tid > 0 && tid == [CalenorPlaybackStore shared].trackId) {
@@ -3541,7 +4181,8 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
             BOOL playing = [CalenorPlaybackStore shared].state == CalenorPlaybackStatePlaying;
             for (NSInteger i = 0; i < 3; i++) {
                 UIView *bar = [eq viewWithTag:0x8110 + i];
-                bar.frame = CGRectMake(i * 8, 20 - [heights[i] doubleValue], 4, [heights[i] doubleValue]);
+                CGFloat h = [heights[(NSUInteger)i] doubleValue];
+                bar.frame = CGRectMake(i * 8.0, 20.0 - h, 4.0, h);
                 if (playing) {
                     CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"transform.scale.y"];
                     anim.fromValue = @0.35; anim.toValue = @1.0;
@@ -3557,112 +4198,61 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    return _usesDangoLayout ? 44.0 : tableView.rowHeight;
+    CGFloat h = tableView.rowHeight;
+    if (!(h > 0.0)) h = _usesDangoLayout ? 44.0 : 52.0;
+    return h;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     if (_usesDangoLayout) return [self tableView:tv dangoCellForRowAtIndexPath:ip];
     static NSString *cid = @"trk";
-    UITableViewCell *c = [tv dequeueReusableCellWithIdentifier:cid];
-    if (!c) {
-        c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
-        c.backgroundColor = UIColor.clearColor;
-        c.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
-        c.textLabel.textColor = CalenorTheme.labelColor;
-        c.detailTextLabel.font = [UIFont systemFontOfSize:11.5];
-        c.detailTextLabel.textColor = CalenorTheme.secondaryLabelColor;
-        c.imageView.hidden = YES;
-        c.selectionStyle = UITableViewCellSelectionStyleDefault;
-        UIView *sel = [[UIView alloc] init];
-        sel.backgroundColor = [[CalenorTheme shared] accentSoftColor];
-        sel.layer.cornerRadius = 10;
-        c.selectedBackgroundView = sel;
-    }
-    NSDictionary *t = self.tracks[ip.row];
-    CGFloat W = tv.bounds.size.width;
+    CalenorWbTrackCell *c = (CalenorWbTrackCell *)[tv dequeueReusableCellWithIdentifier:cid];
+    if (!c) c = [[CalenorWbTrackCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cid];
+    if (ip.row < 0 || ip.row >= (NSInteger)self.tracks.count) return c;
+    NSDictionary *t = self.tracks[(NSUInteger)ip.row];
+    if (![t isKindOfClass:[NSDictionary class]]) t = @{};
+    CGFloat rowH = [self tableView:tv heightForRowAtIndexPath:ip];
+    if (!(rowH > 1.0)) rowH = tv.rowHeight > 1.0 ? tv.rowHeight : 52.0;
     BOOL pad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
-    CGFloat rowInset = 16.0;
-    CGFloat thumbSize = pad ? 80.0 : 52.0;
-    CGFloat titleGap = 12.0;
-    CGFloat rightCluster = 56.0;
-    CGFloat thumbX = rowInset;
-    CGFloat titleX = thumbX + thumbSize + titleGap;
-    CGFloat titleW = MAX(60.0, (W - rowInset) - rightCluster - titleGap - titleX);
-    UIImageView *thumb = (UIImageView *)[c.contentView viewWithTag:0x7731];
-    if (!thumb) {
-        thumb = [[UIImageView alloc] init];
-        thumb.tag = 0x7731;
-        thumb.contentMode = UIViewContentModeScaleAspectFit;
-        thumb.layer.cornerRadius = 10.0;
-        thumb.layer.masksToBounds = YES;
-        thumb.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.35];
-        [c.contentView addSubview:thumb];
-    }
-    thumb.frame = CGRectMake(thumbX, (pad ? 4.0 : 2.0), thumbSize, thumbSize);
-    c.textLabel.font = pad ? [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium] : c.textLabel.font;
-    c.detailTextLabel.font = pad ? [UIFont systemFontOfSize:12.0] : c.detailTextLabel.font;
-    c.textLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    c.detailTextLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    c.textLabel.frame = CGRectMake(titleX, pad ? 28.0 : 7.0, titleW, 20.0);
-    c.detailTextLabel.frame = CGRectMake(titleX, pad ? 54.0 : 29.0, titleW, 16.0);
+    CGFloat coverSide = MIN(MAX(24.0, rowH - 8.0), pad ? 64.0 : 48.0);
+    c.wbTitle.font = pad ? [UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium]
+                         : [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+    c.wbSubtitle.font = pad ? [UIFont systemFontOfSize:12.0] : [UIFont systemFontOfSize:11.5];
+    c.wbDuration.font = [UIFont systemFontOfSize:11.5];
     // v1.8.0 对齐参考图2：序号 + 歌名，VIP 改为歌名后行内「VIP」小胶囊（原 "[VIP] " 文本前缀弃用）
-    NSString *name = [t[@"name"] isKindOfClass:[NSString class]] ? t[@"name"] : @"未知曲目";
-    long long fee = [t[@"fee"] respondsToSelector:@selector(longLongValue)] ? [t[@"fee"] longLongValue] : 0;
+    NSString *name = CalenorWbStringValue(t[@"name"]) ?: @"未知曲目";
+    double feeValue = 0.0;
+    long long fee = CalenorWbDoubleValue(t[@"fee"], &feeValue) ? (long long)feeValue : 0;
     BOOL vip = (fee == 1 || fee == 4);
     NSString *num = [NSString stringWithFormat:@"%2ld", (long)(ip.row + 1)];
+    NSMutableAttributedString *as = nil;
     if (vip) {
-        NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:
-            [NSString stringWithFormat:@"%@  %@  VIP", num, name]];
-        [as addAttribute:NSFontAttributeName value:c.textLabel.font range:NSMakeRange(0, as.length)];
-        [as addAttribute:NSForegroundColorAttributeName value:CalenorTheme.tertiaryLabelColor
-                    range:NSMakeRange(0, num.length)];
-        // VIP 胶囊：强调色 8.5pt 粗体
+        as = [[NSMutableAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@  %@  VIP", num, name]];
+        [as addAttribute:NSFontAttributeName value:c.wbTitle.font range:NSMakeRange(0, as.length)];
+        [as addAttribute:NSForegroundColorAttributeName value:CalenorTheme.tertiaryLabelColor range:NSMakeRange(0, num.length)];
         NSRange vr = [as.string rangeOfString:@"VIP" options:NSBackwardsSearch];
-        [as addAttribute:NSFontAttributeName
-                   value:[UIFont systemFontOfSize:8.5 weight:UIFontWeightHeavy] range:vr];
-        [as addAttribute:NSForegroundColorAttributeName value:[[CalenorTheme shared] accentColor] range:vr];
-        [as addAttribute:NSBaselineOffsetAttributeName value:@(1.5) range:vr];
-        c.textLabel.attributedText = as;
-    } else {
-        NSMutableAttributedString *as = [[NSMutableAttributedString alloc] initWithString:
-            [NSString stringWithFormat:@"%@  %@", num, name]];
-        [as addAttribute:NSFontAttributeName value:c.textLabel.font range:NSMakeRange(0, as.length)];
-        [as addAttribute:NSForegroundColorAttributeName value:CalenorTheme.tertiaryLabelColor
-                    range:NSMakeRange(0, num.length)];
-        c.textLabel.attributedText = as;
-    }
-    NSString *artists = @"";
-    id ar = t[@"ar"] ?: t[@"artists"];
-    if ([ar isKindOfClass:[NSArray class]]) {
-        NSMutableArray *ns = [NSMutableArray array];
-        for (id a in (NSArray *)ar) {
-            if ([a isKindOfClass:[NSDictionary class]] && [a[@"name"] isKindOfClass:[NSString class]]) [ns addObject:a[@"name"]];
+        if (vr.location != NSNotFound) {
+            [as addAttribute:NSFontAttributeName value:[UIFont systemFontOfSize:8.5 weight:UIFontWeightHeavy] range:vr];
+            [as addAttribute:NSForegroundColorAttributeName value:[[CalenorTheme shared] accentColor] range:vr];
+            [as addAttribute:NSBaselineOffsetAttributeName value:@(1.5) range:vr];
         }
-        artists = [ns componentsJoinedByString:@"/"];
+    } else {
+        as = [[NSMutableAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@  %@", num, name]];
+        [as addAttribute:NSFontAttributeName value:c.wbTitle.font range:NSMakeRange(0, as.length)];
+        [as addAttribute:NSForegroundColorAttributeName value:CalenorTheme.tertiaryLabelColor range:NSMakeRange(0, num.length)];
     }
-    id al = t[@"al"] ?: t[@"album"];
-    NSString *album = ([al isKindOfClass:[NSDictionary class]] && [al[@"name"] isKindOfClass:[NSString class]]) ? al[@"name"] : @"";
-    c.detailTextLabel.text = album.length ? [NSString stringWithFormat:@"%@ · %@", artists, album] : artists;
-    // 时长
-    double ms = [t[@"dt"] respondsToSelector:@selector(doubleValue)] ? [t[@"dt"] doubleValue]
-              : ([t[@"duration"] respondsToSelector:@selector(doubleValue)] ? [t[@"duration"] doubleValue] : 0);
+    c.wbTitle.attributedText = as;
+    NSString *artists = CalenorWbArtistText(t);
+    NSString *album = CalenorWbAlbumName(t);
+    if (artists.length && album.length) c.wbSubtitle.text = [NSString stringWithFormat:@"%@ · %@", artists, album];
+    else c.wbSubtitle.text = artists.length ? artists : album;
+    double ms = CalenorWbDurationMs(t);
     int sec = (int)(ms / 1000.0);
-    c.accessoryView = nil;
-    c.accessoryType = UITableViewCellAccessoryNone;
-    UILabel *dur = [[UILabel alloc] initWithFrame:CGRectMake(W - rowInset - rightCluster, pad ? 34.0 : 16.0, rightCluster, 20.0)];
-    dur.text = sec > 0 ? [NSString stringWithFormat:@"%d:%02d", sec / 60, sec % 60] : @"";
-    dur.font = [UIFont systemFontOfSize:11.5];
-    dur.textColor = CalenorTheme.tertiaryLabelColor;
-    dur.textAlignment = NSTextAlignmentRight;
-    c.accessoryView = dur;
-    // 封面缩略
-    NSString *pic = ([al isKindOfClass:[NSDictionary class]] && [al[@"picUrl"] isKindOfClass:[NSString class]]) ? al[@"picUrl"] : nil;
-    if (pic.length == 0) pic = [t[@"picUrl"] isKindOfClass:[NSString class]] ? t[@"picUrl"] : ([t[@"coverImgUrl"] isKindOfClass:[NSString class]] ? t[@"coverImgUrl"] : nil);
-    thumb.image = [UIImage systemImageNamed:@"music.note"];
-    thumb.tintColor = CalenorTheme.tertiaryLabelColor;
-    if (pic.length) {
-        CalenorWbLoadImage(thumb, CalenorWbCoverVariant(pic, 80));
-    }
+    c.wbDuration.text = sec > 0 ? [NSString stringWithFormat:@"%d:%02d", sec / 60, sec % 60] : @"";
+    NSString *pic = CalenorWbTrackCoverURL(t);
+    NSInteger req = MAX(80, (NSInteger)ceil(coverSide * MAX(1.0, UIScreen.mainScreen.scale)));
+    // 空 URL 也调用 CalenorWbLoadImage：取消旧任务、清 successURL 并恢复占位，避免复用串图。
+    CalenorWbLoadImage(c.wbCover, pic.length ? CalenorWbCoverVariant(pic, req) : nil);
     return c;
 }
 
@@ -3697,12 +4287,18 @@ static NSString *const kCalenorWbRecent = @"music_recent_v1";
         NSArray *queue = self.tracks;
         NSInteger index = ip.row;
         if (self.detail && self.allTracks.count) {
-            long long tid = [self.tracks[ip.row][@"id"] longLongValue];
-            for (NSInteger i = 0; i < (NSInteger)self.allTracks.count; i++) {
-                if ([self.allTracks[i][@"id"] longLongValue] == tid) { queue = self.allTracks; index = i; break; }
+            id rowId = self.tracks[ip.row][@"id"];
+            long long tid = [rowId respondsToSelector:@selector(longLongValue)] ? [rowId longLongValue] : 0;
+            for (NSInteger i = 0; tid > 0 && i < (NSInteger)self.allTracks.count; i++) {
+                id curId = self.allTracks[i][@"id"];
+                if ([curId respondsToSelector:@selector(longLongValue)] && [curId longLongValue] == tid) { queue = self.allTracks; index = i; break; }
             }
         }
-        [[CalenorPlayerEngine shared] playQueue:queue startIndex:index queueTitle:self.tracksTitle];
+        if (queue.count > 0 && index >= 0 && index < (NSInteger)queue.count) {
+            [[CalenorPlayerEngine shared] playQueue:queue startIndex:index queueTitle:self.tracksTitle];
+        } else {
+            [CalenorToastView showToast:@"播放列表为空，请稍后刷新歌单重试" isError:YES];
+        }
     }
 }
 
@@ -3735,7 +4331,8 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     CFAbsoluteTime __areaT0 = CACurrentMediaTime();
     CGFloat W = _content.bounds.size.width;
     CGFloat H = _content.bounds.size.height;
-    self.hudSplitLayout = W >= 560.0;
+    BOOL phoneHud = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPhone);
+    self.hudSplitLayout = (!phoneHud && W >= 560.0 && H >= 360.0);
     self.hudDetailOpen = NO;
     if (!self.hudSearch) self.hudSearch = @"";
     UIButton *settingsBack = nil;
@@ -3791,7 +4388,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
         right.showsVerticalScrollIndicator = YES;
         right.alwaysBounceVertical = YES;
         if (_usesDangoLayout) {
-            CGFloat bottomInset = _playerBar.hidden ? 24.0 : 112.0;
+            CGFloat bottomInset = (_playerBar.hidden ? 24.0 : 112.0) + MAX(0.0, self.safeAreaInsets.bottom);
             right.contentInset = UIEdgeInsetsMake(0, 0, bottomInset, 0);
             right.scrollIndicatorInsets = right.contentInset;
         }
@@ -3880,7 +4477,6 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     cov.layer.masksToBounds = YES;
     cov.contentMode = UIViewContentModeScaleAspectFill;
     cov.backgroundColor = [UIColor colorWithWhite:1 alpha:0.4];
-    cov.image = [UIImage systemImageNamed:@"music.note"];
     cov.tintColor = CalenorTheme.tertiaryLabelColor;
     [chip addSubview:cov];
     UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(42, 0, W - 68 - 50, 38)];
@@ -3892,7 +4488,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     t.text = s.title.length ? [NSString stringWithFormat:@"%@ - %@", s.title, s.artist ?: @""] : @"";
     [chip addSubview:t];
     [_content addSubview:chip];
-    if (s.coverURL.length) CalenorWbLoadImage(cov, s.coverURL);
+    CalenorWbLoadImage(cov, s.coverURL.length ? s.coverURL : nil);
 }
 
 // R96：设置页内切「歌词显示 / 灵动岛 / 网易云账号」只重建右栏内容，不再整页 clearContent+buildSettings
@@ -4884,7 +5480,9 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
             [b setTitle:names[i] forState:UIControlStateNormal];
             b.titleLabel.font = CalenorWbUIFont(11, UIFontWeightMedium);
             b.layer.cornerRadius = 8;
-            b.backgroundColor = [keys[i] isEqualToString:current] ? [[CalenorTheme shared] accentSoftColor] : [UIColor colorWithWhite:1 alpha:0.18];
+            b.backgroundColor = [keys[i] isEqualToString:current]
+                ? ([[CalenorTheme shared] prefersGlassSelectionHighlight] ? [UIColor colorWithWhite:1.0 alpha:0.22] : [[CalenorTheme shared] accentSoftColor])
+                : [UIColor colorWithWhite:1 alpha:0.18];
             [b setTitleColor:CalenorTheme.labelColor forState:UIControlStateNormal];
             [b addTarget:self action:@selector(pbQualityTapped:) forControlEvents:UIControlEventTouchUpInside];
             [_pbMoreContent addSubview:b];
@@ -5071,10 +5669,11 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     CGFloat W = _playerBar.bounds.size.width;
     BOOL narrow = (W < 480.0);
     _pbCover.frame = CGRectMake(14, 12, 40, 40);
-    CGFloat infoX = 64.0, infoW = narrow ? (W * 0.42 - 64.0) : (W * 0.30 - 64.0);
-    if (infoW < 60.0) infoW = 60.0;
-    _pbTitle.frame = CGRectMake(infoX, 10, infoW, 18);
-    _pbArtist.frame = CGRectMake(infoX, 30, infoW, 14);
+    CGFloat infoX = 64.0;
+    CGFloat infoW = narrow ? MAX(60.0, W - 200.0) : MAX(80.0, W * 0.30 - 64.0);
+    _pbTitle.frame = CGRectMake(infoX, 6, infoW, 18);
+    _pbArtist.frame = CGRectMake(infoX, 24, infoW, 14);
+    _pbTime.frame = CGRectMake(infoX, 38, infoW, 14);
     _pbLyric.hidden = narrow;
     _pbSlider.hidden = narrow;
     UIButton *prev = (UIButton *)[_playerBar viewWithTag:0x7702];
@@ -5087,7 +5686,6 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
         prev.frame = CGRectMake(cx, 16, 32, 32);
         play.frame = CGRectMake(cx + 38, 14, 36, 36);
         next.frame = CGRectMake(cx + 80, 16, 32, 32);
-        _pbTime.frame = CGRectMake(W - 60, 8, 50, 14);
     } else {
         _pbLyric.frame = CGRectMake(W * 0.40, 14, W * 0.30, 16);
         _pbSlider.frame = CGRectMake(W * 0.40, 34, W * 0.30, 20);
@@ -5095,7 +5693,6 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
         prev.frame = CGRectMake(cx, 16, 32, 32);
         play.frame = CGRectMake(cx + 38, 14, 36, 36);
         next.frame = CGRectMake(cx + 80, 16, 32, 32);
-        _pbTime.frame = CGRectMake(W - 62, 8, 56, 14);
     }
     CalenorThemeApplyLiquidFinish(_playerBar, 0.0); // v1.7.0：bounds 变化后收尾层跟随
     (void)prev; (void)play; (void)next;
@@ -5139,8 +5736,8 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     if (![_pbTitle.text isEqualToString:t1]) _pbTitle.text = t1;              // v1.9.12d：4Hz 广播同值跳过
     if (![_pbArtist.text isEqualToString:(s.artist ?: @"")]) _pbArtist.text = s.artist ?: @"";
     if (![_pbLyric.text isEqualToString:(s.currentLyric ?: @"")]) _pbLyric.text = s.currentLyric ?: @"";
-    if (s.coverURL.length) CalenorWbLoadImage(_pbCover, s.coverURL);
-    else if (_pbCover.image == nil) _pbCover.image = [UIImage systemImageNamed:@"music.note"];
+    // 空 URL 也走加载器：取消上一首未完成请求并复位占位，避免切歌后残留旧封面。
+    CalenorWbLoadImage(_pbCover, s.coverURL.length ? s.coverURL : nil);
     NSString *sym = (s.state == CalenorPlaybackStatePlaying) ? @"pause.fill" : @"play.fill";
     if (![(_pbPlayBtn.currentImage.accessibilityIdentifier ?: @"") isEqualToString:sym]) { // 同态不重建系统图标
         UIImage *ic = [UIImage systemImageNamed:sym];
@@ -5180,8 +5777,7 @@ static void CalenorWbStripAnnotationLabels(UIView *root) {
     }
     UIImageView *chipC = (UIImageView *)[_content viewWithTag:0x8804];
     if ([chipC isKindOfClass:[UIImageView class]]) {
-        if (s.coverURL.length) CalenorWbLoadImage(chipC, s.coverURL);
-        else { chipC.image = [UIImage systemImageNamed:@"music.note"]; }
+        CalenorWbLoadImage(chipC, s.coverURL.length ? s.coverURL : nil);
     }
     // v1.9.2.2：列表高亮当前曲——仅换歌时整表刷新。
     // 原 1Hz reloadData 会打断用户滚动并全量重排可见行；换歌瞬间一次刷新足够（新页面构建时各自刷新）。
