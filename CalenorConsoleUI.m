@@ -404,7 +404,7 @@ static char kCalenorPageCfgVersionKey; // R107：缓存页构建时的 configVer
 
 #pragma mark - 导航
 
-- (NSArray<NSString *> *)navTitles { return @[@"首页", @"辅助功能", @"视觉美化", @"音乐", @"资源注入", @"关于"]; }
+- (NSArray<NSString *> *)navTitles { return @[@"首页", @"辅助功能", @"视觉", @"音乐", @"资源注入", @"关于"]; }
 - (NSArray<NSString *> *)navIcons  { return @[@"house", @"slider.horizontal.3", @"paintbrush", @"music.note", @"shippingbox", @"info.circle"]; }
 
 - (void)buildNavItems {
@@ -1757,39 +1757,6 @@ static char kCalenorAssistSectionKwKey;
                 on:[CalenorTheme shared].musicAnimationsEnabled action:@selector(musicAnimationToggled:)];
         musicAnimationSwitch.enabled = !cfg.perfMode;
     }
-    // -43 R17：MotionGlass 动态模糊入口放在辅助功能-高级；默认关，性能模式自动降采样运行（L3/L4）。
-    [self sectionTitle:@"Motion blur" in:sv y:&y width:w];
-    [self assistTagSection:sv keywords:@"动态 模糊 聚焦 拖影 拖尾 半径 过渡 Motion blur"];
-    MGSettings *mgSettings = [MGSettings sharedSettings];
-    UIView *c4b = [self cardIn:sv y:&y width:w height:392.0];
-    c4b.tag = 0x7101;
-    [self switchRowIn:c4b y:8 title:@"动态模糊"
-        subtitle:@"性能优先 · 细腻方向拖影 · 与原画面混合"
-              on:mgSettings.masterEnabled action:@selector(motionBlurToggled:)];
-    double mgIntensity = MIN(MAX(mgSettings.intensity, 0.0), 1.0);
-    UISlider *motionSlider = [self sliderRowIn:c4b y:64.0 title:@"动态模糊强度"
-        valueText:[NSString stringWithFormat:@"%.0f%%", mgIntensity * 100.0]
-            min:0.0 max:1.0 value:(float)mgIntensity action:@selector(motionIntensityChanged:)];
-    motionSlider.enabled = mgSettings.masterEnabled;
-    UISwitch *focusSwitch = [self switchRowIn:c4b y:122 title:@"聚焦"
-        subtitle:@"中心圆形清晰 · 外围模糊可独立于动态模糊"
-              on:mgSettings.focusEnabled action:@selector(motionFocusToggled:)];
-    focusSwitch.enabled = mgSettings.masterEnabled;
-    double mgFocusIntensity = MIN(MAX(mgSettings.focusIntensity, 0.0), 1.0);
-    UISlider *focusIntensitySlider = [self sliderRowIn:c4b y:174.0 title:@"聚焦强度"
-        valueText:[NSString stringWithFormat:@"%.0f%%", mgFocusIntensity * 100.0]
-            min:0.0 max:1.0 value:(float)mgFocusIntensity action:@selector(motionFocusIntensityChanged:)];
-    focusIntensitySlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
-    UISlider *focusRadiusSlider = [self sliderRowIn:c4b y:226.0 title:@"清晰区半径"
-        valueText:[NSString stringWithFormat:@"%.0f%%", mgSettings.focusRadius * 100.0]
-            min:0.01 max:0.60 value:(float)mgSettings.focusRadius action:@selector(motionFocusRadiusChanged:)];
-    UISlider *focusFeatherSlider = [self sliderRowIn:c4b y:278.0 title:@"清晰区边缘过渡"
-        valueText:[NSString stringWithFormat:@"%.0f%%", mgSettings.focusFeather * 100.0]
-            min:0.01 max:0.30 value:(float)mgSettings.focusFeather action:@selector(motionFocusFeatherChanged:)];
-    focusRadiusSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
-    focusFeatherSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
-    // R73：按用户要求删除动态模糊下方「测试拖影」UI 入口。
-
     // r6：插件内直接查看日志（免翻沙盒）：浮层展示最近 24KB，支持刷新/清空
     [self sectionTitle:@"性能日志" in:sv y:&y width:w];
     [self assistTagSection:sv keywords:@"性能 日志 帧率 掉帧 卡顿 内存 记录"];
@@ -2460,7 +2427,7 @@ static BOOL s_hudEditActive = NO;
     [CalenorToastView showToast:sw.isOn ? @"性能日志已开启（10 秒采样一次）" : @"性能日志已停止" isError:NO];
 }
 
-#pragma mark - ③ 视觉美化（液态玻璃四档 / 面板氛围 / 全屏穿透效果 / 强调色）
+#pragma mark - ③ 视觉（液态玻璃四档 / 面板氛围 / 全屏穿透效果 / 动态模糊 / 强调色）
 
 - (UIView *)buildBeautyPage {
     UIScrollView *sv = [self newPageScroll];
@@ -2591,6 +2558,36 @@ static BOOL s_hudEditActive = NO;
         valueText:[NSString stringWithFormat:@"%.0f%%", pGlow * 100]
               min:0.4 max:1.6 value:pGlow action:@selector(fxSnowGlowChanged:)];
     glowSlider.tag = 0x6605;
+
+    // R143：动态模糊整块从辅助功能迁到视觉页（保留配置键与逻辑，辅助功能原区块已删除）。
+    [self sectionTitle:@"动态模糊" in:sv y:&y width:w];
+    MGSettings *mgSettings = [MGSettings sharedSettings];
+    UIView *g3m = [self cardIn:sv y:&y width:w height:392.0];
+    [self switchRowIn:g3m y:8 title:@"动态模糊"
+        subtitle:nil
+              on:mgSettings.masterEnabled action:@selector(motionBlurToggled:)];
+    double mgIntensity = MIN(MAX(mgSettings.intensity, 0.0), 1.0);
+    UISlider *motionSlider = [self sliderRowIn:g3m y:64.0 title:@"动态模糊强度"
+        valueText:[NSString stringWithFormat:@"%.0f%%", mgIntensity * 100.0]
+            min:0.0 max:1.0 value:(float)mgIntensity action:@selector(motionIntensityChanged:)];
+    motionSlider.enabled = mgSettings.masterEnabled;
+    UISwitch *focusSwitch = [self switchRowIn:g3m y:122 title:@"聚焦"
+        subtitle:nil
+              on:mgSettings.focusEnabled action:@selector(motionFocusToggled:)];
+    focusSwitch.enabled = mgSettings.masterEnabled;
+    double mgFocusIntensity = MIN(MAX(mgSettings.focusIntensity, 0.0), 1.0);
+    UISlider *focusIntensitySlider = [self sliderRowIn:g3m y:174.0 title:@"聚焦强度"
+        valueText:[NSString stringWithFormat:@"%.0f%%", mgFocusIntensity * 100.0]
+            min:0.0 max:1.0 value:(float)mgFocusIntensity action:@selector(motionFocusIntensityChanged:)];
+    focusIntensitySlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
+    UISlider *focusRadiusSlider = [self sliderRowIn:g3m y:226.0 title:@"清晰区半径"
+        valueText:[NSString stringWithFormat:@"%.0f%%", mgSettings.focusRadius * 100.0]
+            min:0.01 max:0.60 value:(float)mgSettings.focusRadius action:@selector(motionFocusRadiusChanged:)];
+    UISlider *focusFeatherSlider = [self sliderRowIn:g3m y:278.0 title:@"清晰区边缘过渡"
+        valueText:[NSString stringWithFormat:@"%.0f%%", mgSettings.focusFeather * 100.0]
+            min:0.01 max:0.30 value:(float)mgSettings.focusFeather action:@selector(motionFocusFeatherChanged:)];
+    focusRadiusSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
+    focusFeatherSlider.enabled = mgSettings.masterEnabled && mgSettings.focusEnabled;
 
     [self sectionTitle:@"强调色" in:sv y:&y width:w];
     UIView *g4 = [self cardIn:sv y:&y width:w height:44 + 8];

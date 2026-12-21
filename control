@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-108-R142
+Version: 1.9.21-109-R143
 Architecture: iphoneos-arm64
-Description: Calenor R142 · VAN流式解压大包兼容（总上限16GB/单文件3GB，不整文件吃内存）+切换/导入加锁
+Description: Calenor R143 · 启动动画重写（毛玻璃铺满→竖向扫描→玻璃名标→缓慢消散→音乐淡出余韵）+设置面板合并客户端切换(.van)+视觉/辅助分类迁移
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks
