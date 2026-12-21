@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-100-R134
+Version: 1.9.21-101-R135
 Architecture: iphoneos-arm64
-Description: Calenor R134 · 启动卡死自愈（上次未完成自动跳过启动页）+ 启动自动重建MCPacks/MCP_plugins/Skin_packs/Calenor_Music + 含R133全部
+Description: Calenor R135 · 启动动画恢复R125稳定链（去R130/R133过早兜底）+小角标同步布局防半截 + R134启动卡死跳过/重建MCPacks目录
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

@@ -283,11 +283,6 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 - (void)startStage1Assembly {
     CGRect big = _frames.wordmarkBig;
     if (big.size.width <= 0 || big.size.height <= 0) { return; }
-    // R133：字标上推前强制同步布局/字形蒙版，避免左侧半个字标等系统玻璃/蒙版异步补图
-    _wordmarkBig.hidden = NO;
-    [_wordmarkBig setNeedsLayout];
-    [_wordmarkBig layoutIfNeeded];
-    [_wordmarkBig.layer displayIfNeeded];
     NSTimeInterval t0 = _cfg.clnBarAppearDelay;
     NSTimeInterval growDur = MAX(_cfg.clnWordmarkGrowDuration, 0.05);
     NSTimeInterval now = CACurrentMediaTime();
@@ -881,6 +876,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkBigFontSize]];
     [_wordmarkSmall setText:_cfg.wordmark font:[self wordmarkFontOfSize:frames.wordmarkSmallFontSize]];
     _wordmarkSmall.frame = frames.wordmarkSmall;
+    [_wordmarkSmall setNeedsLayout];
+    [_wordmarkSmall layoutIfNeeded]; // R135：小角标进游戏前同步完成字形/玻璃蒙版，避免左侧卡半截
 
     CGFloat welcomeSize = MIN(MAX(_cfg.welcomeFontRatio * height, _cfg.welcomeFontMin), _cfg.welcomeFontMax);
     _welcomeLabel.font = [UIFont systemFontOfSize:welcomeSize weight:UIFontWeightRegular];
@@ -1282,6 +1279,9 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         layer.position = toPos;
         layer.transform = CATransform3DMakeScale(scale, scale, 1);
         self->_wordmarkBig.hidden = YES;
+        [self->_wordmarkSmall setNeedsLayout];
+        [self->_wordmarkSmall layoutIfNeeded];
+        [self->_wordmarkSmall.layer displayIfNeeded];
         self->_wordmarkSmall.alpha = 1;
         if (self->_cfg.wordmarkSheenEnabled) { [self->_wordmarkSmall playSheen]; }
     }];
@@ -2361,7 +2361,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         self->_capsule.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         self->_capsule.cornerRadius = 32;
         // R124：统一单层浅透毛玻璃（不再 0.55 厚叠）；高透但不消失。
-        self->_revealFrostView.alpha = 0.44; // R128：磨砂通透统一档（比纯透多一点磨砂）
+        self->_revealFrostView.alpha = 0.44; // R135：磨砂通透统一档
         self->_revealFrostView.transform = CGAffineTransformIdentity;
         self->_revealFrostView.center = CGPointMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds));
         // 镜头轻微推进：玻璃铺开时底下的画面缓缓压近，制造“准备进入游戏”的镜头感
@@ -2447,24 +2447,15 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
 /// 阶段 3 高潮：中央玻璃字标重现——淡入、轻扫高光、再缓缓放大淡出，像一场小小的开幕。
 - (void)runExitWordmarkWithCompletion:(void (^_Nullable)(void))completion {
     if (!_wordmarkBig) { if (completion) { completion(); } return; }
-    __block BOOL finishedOnce = NO;
-    void (^finishOnce)(void) = ^{
-        if (finishedOnce) return;
-        finishedOnce = YES;
-        if (completion) completion();
-    };
     CALayer *layer = _wordmarkBig.layer;
     [layer removeAllAnimations];
     _wordmarkBig.alpha = 0;
     _wordmarkBig.hidden = NO;
-    _wordmarkBig.transform = CGAffineTransformMakeScale(0.94, 0.94);
+    _wordmarkBig.transform = CGAffineTransformMakeScale(0.94, 0.94); // R93：简化收束开场，不做夸张缩放
     [_wordmarkBig setText:_cfg.wordmark font:[self wordmarkFontOfSize:_frames.wordmarkBigFontSize]];
     _wordmarkBig.frame = _frames.wordmarkBig;
+    // R76：退场字标严格居中（按视图中心校正，消除视觉偏心）
     _wordmarkBig.center = CGPointMake(CGRectGetMidX(self.view.bounds), _wordmarkBig.center.y);
-    _wordmarkBig.hidden = NO;
-    [_wordmarkBig setNeedsLayout];
-    [_wordmarkBig layoutIfNeeded];
-    [_wordmarkBig.layer displayIfNeeded];
     NSInteger token = _teardownToken;
     __weak typeof(self) weakSelf = self;
     [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
@@ -2476,7 +2467,8 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
         __strong typeof(weakSelf) self = weakSelf;
         if (!self || token != self->_teardownToken) { return; }
         if (self->_cfg.wordmarkSheenEnabled) { [self->_wordmarkBig playSheen]; }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self2 = weakSelf;
             if (!self2 || token != self2->_teardownToken) { return; }
             [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
@@ -2488,20 +2480,10 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
                 self3->_wordmarkBig.hidden = YES;
                 self3->_wordmarkBig.alpha = 1.0;
                 self3->_wordmarkBig.transform = CGAffineTransformIdentity;
-                finishOnce();
+                if (completion) { completion(); }
             }];
         });
     }];
-    // R130：动画链 completion 被系统打断时 0.85s 后强制推进，避免停在毛玻璃/空白页不跳游戏。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) self = weakSelf;
-        if (!self || token != self->_teardownToken) { return; }
-        if (!finishedOnce) {
-            CLNLog(@"退场字标动画超时，强制推进");
-            self->_wordmarkBig.hidden = YES;
-            finishOnce();
-        }
-    });
 }
 
 /// 阶段 3：触点涟漪——一圈极淡白环从触点扩散到屏宽 ＋ 按钮位置向外绽放柔光，opacity 0.34→0。
@@ -2681,16 +2663,7 @@ static NSString *const kCLNMediaVideoChoiceKey = @"calenor_launch_video_choice";
     [_capsule beginMorph];
     _capsule.glassStrength = 0.5;
     _capsule.tintAlpha = 0;
-    // R130：收束动画兜底，任何中断 1.6s 后强制 finish
-    NSInteger collapseToken = _teardownToken;
-    __weak typeof(self) collapseWeak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(collapseWeak) self2 = collapseWeak;
-        if (self2 && collapseToken == self2->_teardownToken && self2->_phase == CLNPhaseRevealing) {
-            CLNLog(@"收束超时，强制 finish");
-            [self2 finish];
-        }
-    });
+
     [UIView animateWithDuration:_cfg.revealCollapseDuration delay:hold + 0.10
          usingSpringWithDamping:0.90 initialSpringVelocity:0.45
                         options:UIViewAnimationOptionAllowUserInteraction animations:^{
