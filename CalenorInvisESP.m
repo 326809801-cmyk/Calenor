@@ -215,8 +215,8 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
 
 @interface CalenorESPTarget : NSObject
 @property (nonatomic, assign) uint64_t entity;
-@property (nonatomic, assign) float center[3];
-@property (nonatomic, assign) float half[3];
+@property (nonatomic, assign) simd_float3 center;
+@property (nonatomic, assign) simd_float3 half;
 @property (nonatomic, copy, nullable) NSString *name;
 @property (nonatomic, assign) BOOL hidden;
 @property (nonatomic, assign) CFTimeInterval lastSpoken;
@@ -483,13 +483,12 @@ static BOOL ESPIsHiddenTarget(__unused uint64_t entity, __unused uint64_t base) 
         if (!t) {
             t = [CalenorESPTarget new];
             t.entity = ent;
-            t.half[0] = 0.3f; t.half[1] = 0.9f; t.half[2] = 0.3f; // 默认玩家半盒兜底
         }
-        memcpy(t.center, center, sizeof(center));
-        memcpy(t.half, half, sizeof(half));
-        if (t.half[0] < 0.2f) t.half[0] = 1.7f; // 有些实体盒可能只给位置：保底玩家宽度
-        if (t.half[1] < 0.6f) t.half[1] = 0.9f;
-        if (t.half[2] < 0.2f) t.half[2] = 1.7f;
+        if (half[0] < 0.2f) half[0] = 1.7f; // 有些实体盒可能只给位置：保底玩家宽度
+        if (half[1] < 0.6f) half[1] = 0.9f;
+        if (half[2] < 0.2f) half[2] = 1.7f;
+        t.center = simd_make_float3(center[0], center[1], center[2]);
+        t.half = simd_make_float3(half[0], half[1], half[2]);
         if (!t.name) t.name = ESPFindPlayerName(ent, base);
         t.hidden = ESPIsHiddenTarget(ent, base);
         if (t.hidden) hiddenCount++;
@@ -528,7 +527,9 @@ static AVSpeechSynthesisVoice *ESPBestChineseVoice(void) {
         if (![v.language hasPrefix:@"zh-CN"] && ![v.language hasPrefix:@"zh_CN"]) continue;
         NSInteger score = 0;
         if (v.quality == AVSpeechSynthesisVoiceQualityEnhanced) score += 4;
-        else if (v.quality == AVSpeechSynthesisVoiceQualityPremium) score += 6;
+        if (@available(iOS 16.0, *)) {
+            if (v.quality == AVSpeechSynthesisVoiceQualityPremium) score += 6;
+        }
         if (@available(iOS 13.0, *)) {
             if (v.gender == AVSpeechSynthesisVoiceGenderFemale) score += 3;
         }
@@ -546,7 +547,7 @@ static AVSpeechSynthesisVoice *ESPBestChineseVoice(void) {
     float bestD2 = 35.0f * 35.0f;
     for (CalenorESPTarget *t in speakable) {
         if (now - t.lastSpoken < 8.0) continue;
-        float dx = t.center[0] - origin[0], dy = t.center[1] - origin[1], dz = t.center[2] - origin[2];
+        float dx = t.center.x - origin[0], dy = t.center.y - origin[1], dz = t.center.z - origin[2];
         float d2 = dx * dx + dy * dy + dz * dz;
         if (d2 <= bestD2) { bestD2 = d2; pick = t; }
     }
@@ -616,8 +617,8 @@ static AVSpeechSynthesisVoice *ESPBestChineseVoice(void) {
         if (h[0] < 0.2f) h[0] = 1.7f;
         if (h[1] < 0.6f) h[1] = 0.9f;
         if (h[2] < 0.2f) h[2] = 1.7f;
-        memcpy(t.center, c, sizeof(c));
-        memcpy(t.half, h, sizeof(h));
+        t.center = simd_make_float3(c[0], c[1], c[2]);
+        t.half = simd_make_float3(h[0], h[1], h[2]);
         BOOL show = t.hidden || debugAll;
         if (!show) continue;
         float ex = h[0] * (float)boxScale, ey = h[1] * (float)boxScale, ez = h[2] * (float)boxScale;
