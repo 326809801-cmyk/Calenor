@@ -165,7 +165,7 @@ UIView *CalenorCreatePanelView(CGRect frame, CGFloat radius) {
     } else if (gesture.state == UIGestureRecognizerStateChanged) {
         CGPoint t = [gesture translationInView:window];
         CGPoint c = CGPointMake(_startCenter.x + t.x, _startCenter.y + t.y);
-        UIView *ref = window.rootViewController.view ?: handle;
+        UIView *ref = window.rootViewController.view ?: self.handle;
         CGRect b = CalenorHUDVisibleBounds(ref);
         CGFloat hw = window.bounds.size.width / 2.0;
         CGFloat hh = window.bounds.size.height / 2.0;
