@@ -324,8 +324,6 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 - (void)restoreFromConfigIfNeeded;
 - (void)ensureWindowAndView;
 - (void)applyCurrentAppearance;
-- (void)startLink;
-- (void)stopLink;
 @end
 
 @implementation CalenorFogCenter {
