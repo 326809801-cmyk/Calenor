@@ -78,9 +78,8 @@ static uintptr_t CLNStripPointer(uintptr_t p) {
 }
 
 /// 命中 vanilla_netease 前缀则返回 malloc 出来的 overlay 路径（调用者 free）；否则 NULL。
-static char *CLNMapAlloc(const char *path) {
+static char *CLNMapAllocWithOverlay(const char *path, const char *ov) {
     if (!path || !*path) return NULL;
-    const char *ov = atomic_load_explicit(&gOverlayDir, memory_order_acquire);
     if (!ov || !*ov) return NULL;
     const char *hit = strstr(path, kVanillaNeedle);
     if (!hit) return NULL;
@@ -100,10 +99,15 @@ static char *CLNMapAlloc(const char *path) {
     return out;
 }
 
+static char *CLNMapAlloc(const char *path) {
+    return CLNMapAllocWithOverlay(path, atomic_load_explicit(&gOverlayDir, memory_order_acquire));
+}
+
 NSString *CalenorVANRedirectMapPath(NSString *path, NSString *overlayDir) {
     if (![path isKindOfClass:NSString.class] || !path.length) return nil;
     if (![overlayDir isKindOfClass:NSString.class] || !overlayDir.length) return nil;
-    const char *mapped = CLNMapAlloc(path.UTF8String);
+    // R154：按参数里的 overlayDir 映射（R153 误用了全局 overlay，导致自检 6 项映射在默认客户端时必失败）。
+    const char *mapped = CLNMapAllocWithOverlay(path.UTF8String, overlayDir.UTF8String);
     if (!mapped) return nil;
     NSString *out = [NSString stringWithUTF8String:mapped];
     free((void *)mapped);
