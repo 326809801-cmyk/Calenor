@@ -297,7 +297,7 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
 
 - (NSString *)diagnosticReport {
     NSMutableString *s = [NSMutableString string];
-    [s appendFormat:@"模式=路径重定向(R153，不搬目录)\n"];
+    [s appendFormat:@"模式=路径重定向(R154，导入表定位+链式接管，不搬目录)\n"];
     [s appendString:CalenorVANRedirectReport()];
     [s appendFormat:@"active=%@ pending=%@ 默认=%d\n", [self activeID], [self pendingID].length ? [self pendingID] : @"(无)", [self isUsingDefaultClient] ? 1 : 0];
     [s appendFormat:@"overlay=%@\n", [self overlaySummary]];
@@ -600,6 +600,11 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
         CalenorVANRedirectSetOverlay(NULL);
         return;
     }
+    if (!CalenorVANRedirectAvailable()) {
+        CalenorVANRedirectSetOverlay(NULL);
+        CalenorDiagLog(@"VAN", @"路径重定向未就绪（核心槽不足），overlay 关闭；active=%@ 暂不生效", active);
+        return;
+    }
     NSString *packDir = [[self packsDir] stringByAppendingPathComponent:active];
     if (CLNDirExists(packDir) && CLNDirNonEmpty(packDir)) {
         CalenorVANRedirectSetOverlay(packDir.fileSystemRepresentation);
@@ -633,6 +638,12 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
             [ud synchronize];
             [self syncRedirectOverlay];
             return @{ @"ok": @YES, @"message": @"已是当前客户端", @"active": active };
+        }
+        if (![pending isEqualToString:kVANOriginalID] && !CalenorVANRedirectAvailable()) {
+            [ud removeObjectForKey:kVANPendingKey];
+            [ud synchronize];
+            CalenorDiagLog(@"VAN", @"apply 失败：路径重定向未就绪（核心槽不足），保持当前客户端 active=%@", active);
+            return @{ @"ok": @NO, @"message": @"路径重定向未就绪，保持当前客户端", @"active": active };
         }
         if (![pending isEqualToString:kVANOriginalID]) {
             NSString *packDir = [[self packsDir] stringByAppendingPathComponent:pending];
@@ -695,8 +706,8 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
             [ud synchronize];
         }
         [self syncRedirectOverlay];
-        CalenorDiagLog(@"VAN", @"activateRedirectAtStartup: 槽=%d active=%@ overlay=%@", slots, [self activeID], [self overlaySummary]);
-        NSLog(@"[CalenorVAN] redirect installed slots=%d active=%@ overlay=%@", slots, [self activeID], [self overlaySummary]);
+        CalenorDiagLog(@"VAN", @"activateRedirectAtStartup R154: 槽=%d ready=%d active=%@ overlay=%@", slots, CalenorVANRedirectAvailable() ? 1 : 0, [self activeID], [self overlaySummary]);
+        NSLog(@"[CalenorVAN] redirect installed slots=%d ready=%d active=%@ overlay=%@", slots, CalenorVANRedirectAvailable() ? 1 : 0, [self activeID], [self overlaySummary]);
     }
 }
 
@@ -817,6 +828,7 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
     record(CalenorVANRedirectMapPath(@"/tmp/other/foo.txt", ov) == nil, @"非目标路径不拦截");
     record(CalenorVANRedirectMapPath(@"data/resource_packs/vanilla_netease/../secret", ov) == nil, @"越界..拒绝");
     record(CalenorVANRedirectMapPath(abs, @"") == nil, @"overlay空不生效");
+    record(CalenorVANRedirectAvailable(), @"重定向核心槽就绪");
     const char *prev = CalenorVANRedirectOverlay();
     NSString *prevCopy = prev ? [NSString stringWithUTF8String:prev] : nil;
     CalenorVANRedirectSetOverlay(ov.fileSystemRepresentation);

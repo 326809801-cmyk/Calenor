@@ -1,8 +1,8 @@
 Package: com.yuxiang.minecraftmusic
 Name: Calenor
-Version: 1.9.21-119-R153
+Version: 1.9.21-120-R154
 Architecture: iphoneos-arm64
-Description: Calenor R153 · 客户端切换重做：文件读取路径重定向（不搬目录/不动App包，默认即原版，缺文件回退原版，旧版残留启动自动还原）+ 启动页毛玻璃圆形扩散/波浪弯带更通透 + 雾团窗口修复与诊断 + 隐身形显形面板诊断（目标/候选字节/日志）
+Description: Calenor R154 · ① 3D歌词修复：屏幕固定（前进/转视角/镜头晃动不再动、不再颤；每句按准星落位，随机刷新开=六槽随机位置）+ 换位拖尾改为旧位置→新位置屏幕坐标（仅随机位置刷新开启且位置真变才出，关闭随机不冒拖尾）+ 去掉逐帧相机投影（更省）；② 客户端切换重定向加固：按 Mach-O 导入表精确定位 GOT 槽 + 链式接管已有 Hook（兼容 libYuChen_Encryption 等）+ 补齐 open_dprotected_np/statfs/faccessat/__opendir2 + 核心槽不足自动降级 + 诊断/自检增强；③ 雾团重构：团尺寸/浓度/分布修正（不再大团糊成整屏白雾）+ 自然淡入淡出寿命重生 + 平移/转视角视差跟随 + 按新参数离线渲染核对；④ 修正版本宏与 deb 版本不一致（About 页不再显示 R142）
 Maintainer: Calenor
 Author: Calenor
 Section: Tweaks

@@ -106,6 +106,8 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 @property (nonatomic, assign) CGFloat phase;
 @property (nonatomic, assign) CGFloat swayAmp;
 @property (nonatomic, assign) CGFloat swaySpeed;
+@property (nonatomic, assign) CGFloat age;
+@property (nonatomic, assign) CGFloat life;
 @property (nonatomic, assign) BOOL high;
 @end
 @implementation CalenorFogPuff
@@ -121,6 +123,8 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 
 @interface CalenorFogView ()
 - (void)rebuildPuffs;
+- (void)randomizePuff:(CalenorFogPuff *)p index:(NSInteger)i initial:(BOOL)initial;
+- (CGFloat)envelopeForAge:(CGFloat)age life:(CGFloat)life;
 - (void)updateCameraFollow;
 - (CGFloat)rnd;
 - (void)tick:(CADisplayLink *)link;
@@ -134,6 +138,7 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
     NSInteger _camTick;
     BOOL _hasCam;
     float _lastCam[3];
+    float _lastFwdX, _lastFwdZ;
     BOOL _perfPaused;
     NSString *_colorHex;
     CGFloat _opacity;
@@ -174,42 +179,64 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
     [self rebuildPuffs];
 }
 
+- (CGFloat)envelopeForAge:(CGFloat)age life:(CGFloat)life {
+    // 自然淡入淡出：出生 1.5s 渐显、寿终前 2.4s 渐隐（smoothstep），不再整团突然出现/消失。
+    CGFloat inT = fmin(1.0, fmax(0.0, age / 1.5));
+    CGFloat outT = fmin(1.0, fmax(0.0, (life - age) / 2.4));
+    CGFloat eIn = inT * inT * (3.0 - 2.0 * inT);
+    CGFloat eOut = outT * outT * (3.0 - 2.0 * outT);
+    return eIn * eOut;
+}
+
+- (void)randomizePuff:(CalenorFogPuff *)p index:(NSInteger)i initial:(BOOL)initial {
+    CGSize sz = self.bounds.size;
+    CGFloat base = MIN(sz.width, sz.height);
+    BOOL high = p.high;
+    // R154：R143 的团太大（低团 54%~98% 屏高）且 12 团叠在一起会糊成整屏白雾；
+    // 收到低团 20%~36%、高空团 10%~17%，落在屏幕下半/上方，才是“圆滚滚小团雾”。
+    p.size = high ? (base * (0.10 + [self rnd] * 0.07)) : (base * (0.20 + [self rnd] * 0.16));
+    p.squash = high ? (0.72 + [self rnd] * 0.16) : (0.50 + [self rnd] * 0.28);
+    p.alpha = _opacity * (high ? (0.26 * (0.70 + [self rnd] * 0.30)) : (0.62 + [self rnd] * 0.34));
+    CGFloat dir = [self rnd] < 0.5 ? -1.0 : 1.0;
+    p.vel = CGVectorMake(dir * (high ? (4.0 + [self rnd] * 6.0) : (9.0 + [self rnd] * 15.0)),
+                         ([self rnd] - 0.5) * 3.0);
+    p.phase = [self rnd] * 6.2831853f;
+    p.swayAmp = 1.5 + [self rnd] * 4.0;
+    p.swaySpeed = 0.35 + [self rnd] * 0.55;
+    p.pos = CGPointMake(-0.05 * sz.width + [self rnd] * 1.10 * sz.width,
+                        high ? (0.08 * sz.height + [self rnd] * 0.24 * sz.height)
+                             : (0.52 * sz.height + [self rnd] * 0.42 * sz.height));
+    p.life = 7.0 + [self rnd] * 7.0;
+    // 初始团随机落在寿命中段，保证打开就能看见；后续重生从 age=0 淡入。
+    p.age = initial ? (0.15 * p.life + [self rnd] * 0.65 * p.life) : 0.0;
+    UIColor *color = CalenorColorFromHex(_colorHex);
+    CALayer *layer = p.layer;
+    layer.bounds = CGRectMake(0, 0, p.size, p.size);
+    layer.contents = (__bridge id)CalenorFogSprite(color, i % 3).CGImage;
+    layer.contentsGravity = kCAGravityResizeAspect;
+    layer.position = p.pos;
+    layer.affineTransform = CGAffineTransformMakeScale(1.0, p.squash);
+    CGFloat env = [self envelopeForAge:p.age life:p.life];
+    layer.opacity = (float)(p.alpha * env);
+}
+
 - (void)rebuildPuffs {
     for (CalenorFogPuff *p in _puffs) { [p.layer removeFromSuperlayer]; }
     [_puffs removeAllObjects];
     CGSize sz = self.bounds.size;
     if (sz.width < 10.0 || sz.height < 10.0) return;
     _laidSize = sz;
-    UIColor *color = CalenorColorFromHex(_colorHex);
     NSInteger count = 8 + 4 * _quality; // 低 8 / 中 12 / 高 16
-    NSInteger highCount = MAX(1, count / 5); // 少量高空雾（4~6 格高度观感：画面上部小团、更淡）
-    CGFloat base = MIN(sz.width, sz.height);
+    NSInteger highCount = MAX(2, count / 5); // 少量高空雾（画面上部小团、更淡）
+    if (highCount > count / 2) highCount = count / 2;
     for (NSInteger i = 0; i < count; i++) {
         CalenorFogPuff *p = [CalenorFogPuff new];
-        BOOL high = (i < highCount);
-        p.high = high;
-        p.size = high ? (base * (0.26 + [self rnd] * 0.18)) : (base * (0.54 + [self rnd] * 0.44));
-        p.squash = high ? (0.74 + [self rnd] * 0.16) : (0.52 + [self rnd] * 0.30);
-        p.alpha = _opacity * (high ? 0.46 : 1.0) * (0.72 + [self rnd] * 0.38);
-        CGFloat dir = [self rnd] < 0.5 ? -1.0 : 1.0;
-        p.vel = CGVectorMake(dir * (high ? (4.0 + [self rnd] * 6.0) : (9.0 + [self rnd] * 15.0)),
-                             ([self rnd] - 0.5) * 3.0);
-        p.phase = [self rnd] * 6.2831853f;
-        p.swayAmp = 1.5 + [self rnd] * 4.0;
-        p.swaySpeed = 0.35 + [self rnd] * 0.55;
-        p.pos = CGPointMake(-0.08 * sz.width + [self rnd] * 1.16 * sz.width,
-                            high ? (0.10 * sz.height + [self rnd] * 0.30 * sz.height)
-                                 : (0.46 * sz.height + [self rnd] * 0.62 * sz.height));
+        p.high = (i < highCount);
         CALayer *layer = [CALayer layer];
-        layer.bounds = CGRectMake(0, 0, p.size, p.size);
-        layer.contents = (__bridge id)CalenorFogSprite(color, i % 3).CGImage;
-        layer.contentsGravity = kCAGravityResizeAspect;
-        layer.opacity = (float)p.alpha; // R153：建团即给初始透明度，不等第一帧 tick 也可见
-        layer.position = p.pos;
-        layer.affineTransform = CGAffineTransformMakeScale(1.0, p.squash);
         layer.allowsGroupOpacity = YES;
-        [self.layer addSublayer:layer];
         p.layer = layer;
+        [self.layer addSublayer:layer];
+        [self randomizePuff:p index:i initial:YES];
         [_puffs addObject:p];
     }
     _camTick = 0;
@@ -258,36 +285,56 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
 
 - (void)updateCameraFollow {
     _camTick++;
-    if ((_camTick % 8) != 0) return;
+    if ((_camTick % 4) != 0) return;
     CalenorWLCamera cam;
     CalenorGameCameraFrame fr;
     memset(&cam, 0, sizeof(cam));
     memset(&fr, 0, sizeof(fr));
     if (CalenorGameCameraCopyFrame(&cam, &fr) != CalenorGameCameraReady) { _hasCam = NO; return; }
+    // R154：视差跟随 = 平移横向分量 + 转视角（水平偏航）滑动，让雾团像贴在世界里而不是粘在屏幕上。
+    simd_float3 right = { cam.cameraToWorld.columns[0].x, cam.cameraToWorld.columns[0].y, cam.cameraToWorld.columns[0].z };
+    simd_float3 back = { cam.cameraToWorld.columns[2].x, cam.cameraToWorld.columns[2].y, cam.cameraToWorld.columns[2].z };
+    float fwdX = -back.x, fwdZ = -back.z;
+    CGFloat shiftX = 0.0, shiftY = 0.0;
+    CGSize sz = self.bounds.size;
     if (_hasCam) {
         float dx = fr.origin[0] - _lastCam[0];
+        float dy = fr.origin[1] - _lastCam[1];
         float dz = fr.origin[2] - _lastCam[2];
-        float d = sqrtf(dx * dx + dz * dz);
-        if (d > 0.02f && d < 16.0f) {
-            CGFloat sx = -(CGFloat)dx * 16.0;
-            CGFloat sy = -(CGFloat)dz * 2.0;
-            sx = MIN(MAX(sx, -140.0), 140.0);
-            sy = MIN(MAX(sy, -24.0), 24.0);
-            CGSize sz = self.bounds.size;
+        if (isfinite(dx) && isfinite(dy) && isfinite(dz) && hypotf(dx, dz) < 16.0f) {
+            // 横向位移（相机右方向上的分量）：相机右移，世界里的雾在屏上左移。
+            float lateral = dx * right.x + dz * right.z;
+            shiftX -= (CGFloat)lateral * 26.0;
+            // 前进/后退：雾团略微向下/向上扫（近地雾被甩到脚下）。
+            float forward = dx * fwdX + dz * fwdZ;
+            shiftY += (CGFloat)forward * 6.0;
+            (void)dy;
+            // 水平转视角：旧前方在新相机右方向上的投影为正=左转 → 雾团整体右移。
+            float turn = right.x * _lastFwdX + right.z * _lastFwdZ;
+            if (isfinite(turn)) shiftX += (CGFloat)turn * (sz.width / 1.05);
+        }
+        CGFloat maxShift = sz.width * 0.30;
+        if (shiftX > maxShift) shiftX = maxShift;
+        if (shiftX < -maxShift) shiftX = -maxShift;
+        if (shiftY > 36.0) shiftY = 36.0;
+        if (shiftY < -36.0) shiftY = -36.0;
+        if (fabs(shiftX) > 0.01 || fabs(shiftY) > 0.01) {
             for (CalenorFogPuff *p in _puffs) {
                 CGPoint pos = p.pos;
-                pos.x += sx;
-                pos.y += sy;
+                pos.x += shiftX;
+                pos.y += shiftY;
                 CGFloat half = p.size * 0.5;
                 if (pos.x + half < 0.0) pos.x = sz.width + half * 0.7;
                 else if (pos.x - half > sz.width) pos.x = -half * 0.7;
-                if (pos.y + half * 0.5 < 0.0) pos.y = sz.height * 0.90;
-                else if (pos.y - half * 0.5 > sz.height) pos.y = sz.height * 0.54;
+                if (pos.y + half * 0.5 < 0.0) pos.y = p.high ? 0.30 * sz.height : sz.height * 0.90;
+                else if (pos.y - half * 0.5 > sz.height) pos.y = p.high ? 0.08 * sz.height : sz.height * 0.55;
                 p.pos = pos;
             }
         }
     }
     memcpy(_lastCam, fr.origin, sizeof(_lastCam));
+    _lastFwdX = fwdX;
+    _lastFwdZ = fwdZ;
     _hasCam = YES;
 }
 
@@ -308,19 +355,25 @@ static UIImage *CalenorFogSprite(UIColor *color, NSInteger variant) {
     CGSize sz = self.bounds.size;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (CalenorFogPuff *p in _puffs) {
+    for (NSUInteger idx = 0; idx < _puffs.count; idx++) {
+        CalenorFogPuff *p = _puffs[idx];
+        p.age += dt;
+        if (p.age >= p.life) {
+            [self randomizePuff:p index:(NSInteger)idx initial:NO]; // 寿命到：换位置/大小重新淡入
+        }
         CGPoint pos = p.pos;
         pos.x += p.vel.dx * dt;
         pos.y += (p.vel.dy + sinf((float)(now * p.swaySpeed + p.phase)) * p.swayAmp) * dt;
         CGFloat half = p.size * 0.5;
         if (pos.x - half > sz.width + half * 0.5) pos.x = -half * 0.8;
         else if (pos.x + half < -half * 0.5) pos.x = sz.width + half * 0.8;
-        if (pos.y - half * 0.4 > sz.height + half * 0.5) pos.y = p.high ? 0.10 * sz.height : 0.46 * sz.height;
-        else if (pos.y + half * 0.4 < -half * 0.5) pos.y = p.high ? 0.38 * sz.height : 1.02 * sz.height;
+        if (pos.y - half * 0.4 > sz.height + half * 0.5) pos.y = p.high ? 0.10 * sz.height : 0.52 * sz.height;
+        else if (pos.y + half * 0.4 < -half * 0.5) pos.y = p.high ? 0.30 * sz.height : 0.94 * sz.height;
         p.pos = pos;
         p.layer.position = pos;
-        CGFloat flick = 0.80 + 0.20 * sinf((float)(now * 0.55 + p.phase * 1.7));
-        p.layer.opacity = (float)(p.alpha * flick);
+        CGFloat env = [self envelopeForAge:p.age life:p.life];
+        CGFloat flick = 0.86 + 0.14 * sinf((float)(now * 0.55 + p.phase * 1.7));
+        p.layer.opacity = (float)(p.alpha * env * flick);
     }
     [CATransaction commit];
 }
