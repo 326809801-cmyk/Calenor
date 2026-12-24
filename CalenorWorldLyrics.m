@@ -1,3 +1,4 @@
+
 // Whole-line typesetting + two reusable 3D planes; only their transform/alpha change per frame.
 #import "CalenorWorldLyrics.h"
 #import "CalenorWLTextView.h"
@@ -66,12 +67,10 @@ enum { CalenorWLSlotCount = 2 };
     uintptr_t _world, _client, _pendingWorld, _pendingClient;
     NSInteger _cameraMissFrames, _identityConfirmFrames;
     double _lastFrameTime;
-    // R154：歌词固定在屏幕/相机空间 → 用本地固定相机做投影，不再依赖游戏相机位姿（只保留“是否在世界内”的门控）。
-    CalenorWLCamera _localCamera;
-    float _localAspect;
-    BOOL _localCameraReady;
-    BOOL _renderDirty, _performanceMode;
+    CalenorWLCamera _lastCamera;
+    BOOL _hasCamera, _renderDirty, _performanceMode;
     BOOL _settling[CalenorWLSlotCount];
+    BOOL _cameraChanged;
     BOOL _frameDirty;
     BOOL _motionActive[CalenorWLSlotCount];
     BOOL _randomSpawn;
@@ -87,12 +86,8 @@ enum { CalenorWLSlotCount = 2 };
     UIImageView *_fxGlow[CalenorWLSlotCount];
     CAEmitterLayer *_fxEmitter[CalenorWLSlotCount];
     CLNAurora *_aurora;
-    // R154：换位拖尾 = 旧句在屏中心 → 新句在屏中心（屏幕坐标，换位那刻算好后固定；不再逐帧跟相机重算）。
-    CGPoint _screenCenter[CalenorWLSlotCount];
-    BOOL _screenValid[CalenorWLSlotCount];
-    CGPoint _trailFromScreen, _trailToScreen;
-    BOOL _pendingTrail, _trailActive;
-    BOOL _repeatTimed121, _wantFx, _trailEnabled, _paused121;
+    CalenorWLPlane _trailOrigin;
+    BOOL _repeatTimed121, _wantTrail, _wantFx, _trailEnabled, _paused121;
     float _trailHue, _trailIntensity, _trailAlpha, _trailLength;
     int _trailStars;
     NSUInteger _burstGeneration[2];
@@ -121,7 +116,7 @@ enum { CalenorWLSlotCount = 2 };
         [center removeObserver:self];
         [self stopRendering];
         [_manager stop];
-        _aurora=nil; _pendingTrail=NO; _trailActive=NO; _screenValid[0]=_screenValid[1]=NO; _paused121=NO; _world=_client=0; [self forgetPlacement121];
+        _aurora=nil; _paused121=NO; _world=_client=0; [self forgetPlacement121];
         for (NSUInteger i = 0; i < CalenorWLSlotCount; i++) {
             [_fxGlow[i] removeFromSuperview]; _fxGlow[i] = nil;
             [_fxContainer[i] removeFromSuperview]; _fxContainer[i] = nil;
@@ -186,30 +181,21 @@ enum { CalenorWLSlotCount = 2 };
     _manager.exitDuration = clampSetting(cfg.worldLyricsExit, 0.05f, 1.5f, 0.30f);
     _reduceMotion = UIAccessibilityIsReduceMotionEnabled();
     _fxGlowOn = [cfg boolForKey:@"wl_fx_glow" default:YES] && !_performanceMode;
-    _fxBounceOn = NO; // R132：刷新弹跳移除
-    _fxBurstOn = NO; // R132：旧刷新微粒移除，星屑由拖尾星屑承担
-    BOOL oldTrailEnabled=_trailEnabled; float oldHue=_trailHue, oldPower=_trailIntensity, oldAlpha=_trailAlpha, oldLength=_trailLength; int oldStars=_trailStars;
+    _fxBounceOn = [cfg boolForKey:@"wl_fx_bounce" default:YES] && !_reduceMotion && !_performanceMode;
+    _fxBurstOn = [cfg boolForKey:@"wl_fx_burst" default:NO] && !_performanceMode && !_reduceMotion;
     _trailEnabled=[cfg boolForKey:@"wl_trail121" default:YES] && !_reduceMotion;
     _trailHue=clampSetting([cfg floatForKey:@"wl_trailHue" default:.56],0,1,.56);
-    _trailIntensity=clampSetting([cfg floatForKey:@"wl_trailPower" default:1.15],.25,1.5,1.15);
-    _trailAlpha=clampSetting([cfg floatForKey:@"wl_trailAlpha" default:1.0],.1,1,1.0);
-    _trailLength=clampSetting([cfg floatForKey:@"wl_trailLength" default:.85],.15,1,.85);
-    _trailStars=(int)clampSetting([cfg floatForKey:@"wl_trailStars" default:24],0,28,24);
-    if(!_trailEnabled){[self hideTrails121];}
-    else {
-        BOOL trailChanged=(oldTrailEnabled!=_trailEnabled || fabsf(oldHue-_trailHue)>.001f || fabsf(oldPower-_trailIntensity)>.001f ||
-                           fabsf(oldAlpha-_trailAlpha)>.001f || fabsf(oldLength-_trailLength)>.001f || oldStars!=_trailStars);
-        // 参数变化本身不再凭空生成拖尾；若它导致歌词在屏位置变化，下一帧跟随拖尾会自然跟过来。
-        if(trailChanged && _link && _manager.model.currentLine) _renderDirty=YES;
-    }
+    _trailIntensity=clampSetting([cfg floatForKey:@"wl_trailPower" default:1],.25,1.5,1);
+    _trailAlpha=clampSetting([cfg floatForKey:@"wl_trailAlpha" default:.92],.1,1,.92);
+    _trailLength=clampSetting([cfg floatForKey:@"wl_trailLength" default:.72],.15,1,.72);
+    _trailStars=(int)clampSetting([cfg floatForKey:@"wl_trailStars" default:8],0,12,8);
+    if(!_trailEnabled || _performanceMode){_aurora.hidden=YES; _wantTrail=NO;}
     _manager.breathPeriod = cfg.worldLyricsBreathOn && !_reduceMotion && !_performanceMode
         ? clampSetting(cfg.worldLyricsBreath, 0, 12, 3.6f) : 0;
     if (_link) _link.preferredFramesPerSecond = _performanceMode ? 30 : 60;
     BOOL glow = cfg.worldLyricsGlow && !_performanceMode;
-    // R132：歌词固定白色（沿用用户要求）
-    NSInteger desiredPalette = 0;
-    if (_palette != desiredPalette || _glow != glow || !_tint) {
-        _palette = desiredPalette;
+    if (_palette != cfg.worldLyricsColor || _glow != glow || !_tint) {
+        _palette = cfg.worldLyricsColor;
         _glow = glow;
         _tint = CalenorWLTextColor(_palette);
         [self invalidateText];
@@ -234,7 +220,6 @@ enum { CalenorWLSlotCount = 2 };
 - (void)invalidateText {
     _renderDirty = YES;
     for (NSUInteger i = 0; i < CalenorWLSlotCount; i++) _laidOutText[i] = nil;
-    // 字体/颜色/布局变化若导致在屏位置移动，由下一帧位置跟随拖尾自动触发；位置不变则不生造拖尾。
 }
 
 - (void)applyFxConfigForSlot:(NSUInteger)slot {
@@ -380,15 +365,9 @@ enum { CalenorWLSlotCount = 2 };
     NSString *s=_manager.model.currentLine.text;
     if (!s.length) return;
     _repeatTimed121=YES; [self updateLine:s resetTransition:NO]; _repeatTimed121=NO;
-    // 位置没变就不凭空加拖尾；同句刷新若换位，位置跟随拖尾会在下一帧触发。
 }
-- (void)hideTrails121 {
-    _pendingTrail=NO; _trailActive=NO;
-    _aurora.hidden=YES;
-}
-
 - (void)cancelFx121 {
-    _aurora.hidden=YES; _wantFx=NO; _pendingTrail=NO; _trailActive=NO;
+    _aurora.hidden=YES; _wantFx=_wantTrail=NO;
     for(NSUInteger i=0;i<2;i++) {
         ++_burstGeneration[i]; [_fxEmitter[i] removeFromSuperlayer]; _fxEmitter[i]=nil;
         [_fxContainer[i].layer removeAnimationForKey:@"calenor.fx.bounce"];
@@ -401,7 +380,6 @@ enum { CalenorWLSlotCount = 2 };
     _identityConfirmFrames=_cameraMissFrames=0;
     _placement[0].placed=_placement[1].placed=NO;
     _placedLine[0]=_placedLine[1]=nil;
-    _screenValid[0]=_screenValid[1]=NO;
     _lastSlot=-1; _sideRun=0; _lastSide=0;
 }
 - (void)setPlaybackPaused121:(BOOL)paused {
@@ -418,10 +396,6 @@ enum { CalenorWLSlotCount = 2 };
         [self stopRendering];
         return;
     }
-    CalenorWorldLyricsLine *old = _manager.model.currentLine;
-    // R154：换位拖尾用“旧句当前在屏中心”做起点；先取出来，reset 会清掉屏幕缓存。
-    BOOL oldScreenValid = (old && old.slot < CalenorWLSlotCount && _screenValid[old.slot]);
-    CGPoint oldScreenCenter = oldScreenValid ? _screenCenter[old.slot] : CGPointZero;
     if (reset) {
         [_manager stop];
         [self forgetPlacement121];
@@ -432,16 +406,14 @@ enum { CalenorWLSlotCount = 2 };
         NSRange first = [line rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 320)];
         line = [[line substringWithRange:first] stringByAppendingString:@"…"];
     }
+    CalenorWorldLyricsLine *old = _manager.model.currentLine;
     if (_repeatTimed121) [_manager.model pushTimedText121:line atHostTime:CACurrentMediaTime()];
     else [_manager pushText:line atHostTime:CACurrentMediaTime()];
     CalenorWorldLyricsLine *current = _manager.model.currentLine;
     if (reset || current != old) {
-        _pendingTrail=NO; _trailActive=NO; _aurora.hidden=YES;
-        // R154：只有“开启随机位置刷新”且这一句确实换位（新句位置算出来后会比较）才拉拖尾；
-        // 关闭随机位置时每句都在准星原位刷新，位置没变 → 不产生拖尾。视角/前进不再触发任何拖尾。
-        if (!reset && _trailEnabled && _randomSpawn && old && oldScreenValid) {
-            _pendingTrail=YES;
-            _trailFromScreen=oldScreenCenter;
+        _wantTrail=NO; _aurora.hidden=YES;
+        if(old && !reset && _trailEnabled && _hasCamera && !_planes[old.slot].hidden && _placement[old.slot].placed) {
+            _trailOrigin=_placement[old.slot]; _wantTrail=YES;
         }
         if(_manager.model.previousLine && !_placement[_manager.model.previousLine.slot].placed) [_manager.model clearPrevious];
         _placement[current.slot].placed = NO;
@@ -477,9 +449,7 @@ enum { CalenorWLSlotCount = 2 };
         // 仅在真正换句（或强制复位）时重播入场特效；同句重复上报不再触发 pulse/bounce/burst。
         _wantFx=YES;
         if (_link) _link.preferredFramesPerSecond=_performanceMode?30:60;
-        _renderDirty=YES;
     }
-    // 同句刷新但位置未变：无拖尾；位置变化由 showLine 在换句帧按旧/新屏幕中心判定。
     [self startRenderingIfNeeded];
 }
 
@@ -525,6 +495,7 @@ enum { CalenorWLSlotCount = 2 };
     _link = nil;
     for (NSUInteger i = 0; i < CalenorWLSlotCount; i++) _planes[i].hidden = YES;
     _lastFrameTime = 0;
+    _hasCamera = NO;
     _renderDirty = YES;
     _settling[0] = _settling[1] = NO;
     [self cancelFx121]; [_manager.model clearPrevious];
@@ -566,45 +537,27 @@ enum { CalenorWLSlotCount = 2 };
     _sizeDirty[slot] = YES;
 }
 
-- (CalenorWLCamera)localCamera {
-    // R154：歌词固定在屏幕/相机空间。用一台固定的本地相机（单位位姿 + 当前视口比例）来算投影：
-    // 相机位姿永远不变，所以同一句歌词在屏上的位置/大小/透视在整句期间完全不随玩家移动、转视角、镜头晃动改变。
-    CGFloat w = _lastViewport.width, h = _lastViewport.height;
-    float aspect = (float)(w / fmax(1.0, h));
-    if (!isfinite(aspect) || aspect <= 0.01f) aspect = 16.0f / 9.0f;
-    if (!_localCameraReady || fabsf(aspect - _localAspect) > 0.0005f) {
-        _localCamera = CalenorWLMakeLocalCamera(0, 0, aspect);
-        _localAspect = aspect;
-        _localCameraReady = YES;
-        // 横竖屏/窗口比例变了：按新比例重新落位（这是窗口变化，不是镜头运动）。
-        _placement[0].placed = _placement[1].placed = NO;
-        _sizeDirty[0] = _sizeDirty[1] = YES;
-        _renderDirty = YES;
-    }
-    return _localCamera;
-}
-
-- (void)showLine:(CalenorWorldLyricsLine *)line
+- (void)showLine:(CalenorWorldLyricsLine *)line camera:(CalenorWLCamera)camera
               dt:(float)dt alpha:(float)alpha lift:(float)lift breath:(float)breath {
     NSUInteger slot = line.slot;
     UIView *plane = _planes[slot];
     [self prepareLine:line];
-    // R154：每句只在出现时按“当前准星对应的屏幕位置”落位一次（随机刷新开=六槽随机位置，关=准星正中+手动偏移）；
-    // 整句期间屏幕位置固定，下一句（新 line 对象）才重新落位。
+    // R98：一句歌词只在首次出现这一帧按当前准星方向锚定；唱的过程中世界固定，准星再移也不跟。
+    // 下一句（新 line 对象）落到同一槽位时重置 placed，才会在下一句开始时重新锚到新准星方向。
     if (_placedLine[slot] != line) {
         _placedLine[slot] = line;
         _placement[slot].placed = NO;
         _sizeDirty[slot] = YES;
-        _screenValid[slot] = NO;
     }
-    // 稳态复用：镜头不再参与投影，只有布局/尺寸/入场淡入/呼吸等自身动画变化时才需要重算。
-    if (_placement[slot].placed && !_frameDirty && !_sizeDirty[slot] && !_motionActive[slot]) {
+    // LH1 L3: after a placed line has settled and neither camera, layout, viewport, fade,
+    // exit, nor breath motion changed, reuse the published transform/opacity and skip
+    // projection and layer writes for that frame.
+    if (_placement[slot].placed && !_cameraChanged && !_frameDirty && !_sizeDirty[slot] && !_motionActive[slot]) {
+        // Keep a culled plane hidden until projection is recomputed.
         return;
     }
-    CalenorWLCamera camera = [self localCamera];
     float fx = camera.projection.columns[0].x, fy = camera.projection.columns[1].y;
-    if (_sizeDirty[slot] || !_placement[slot].placed || fx != _projectionX[slot] || fy != _projectionY[slot] ||
-        _projectionX[slot] <= 0 || _projectionY[slot] <= 0) {
+    if (_sizeDirty[slot] || !_placement[slot].placed || _projectionX[slot]<=0 || _projectionY[slot]<=0) {
         CGFloat textHeight = fmax(1, plane.bounds.size.height);
         float desiredUnits = _blockHeight / (float)textHeight;
         _offset[slot] = CalenorWLSidePlacement(plane.bounds.size, desiredUnits,
@@ -631,54 +584,39 @@ enum { CalenorWLSlotCount = 2 };
     float units = _baseUnits[slot] * (1 + 0.018f * breath);
     CATransform3D transform;
     float depth = 0;
-    // R154：本地固定相机投影 —— 屏幕位置只由槽位/尺寸/呼吸决定，与游戏相机移动、旋转、晃动无关。
+    // R109：固定世界锁定，投影直接用防撕裂原始相机（无眼位低通/无跟随），
+    // 刷新帧按当前准星落位后，句内镜头移动不会带着歌词走。
     BOOL projOK = CalenorWLProjectPlane(_placement[slot], camera, _lastViewport,
                                          plane.bounds.size, units, lift, &transform, &depth);
+    // R98：去掉 R95 的“视野外自动重新锚回准星”——它会让没唱完的句子跟着视角刷新；
+    // 现在转走就是暂时离开画面，下一句开始才会在新准星方向重新出现。
     if (alpha <= 0.01f || !projOK) {
         plane.hidden = YES;
-        _screenValid[slot] = NO;
-        if (line == _manager.model.currentLine) { _trailActive = NO; _aurora.hidden = YES; }
         return;
     }
     alpha *= 1 - fmaxf(0, fminf(1, (depth - _fadeNear) / (_fadeFar - _fadeNear)));
-    if (alpha <= 0.01f) {
-        plane.hidden = YES;
-        _screenValid[slot] = NO;
-        if (line == _manager.model.currentLine) { _trailActive = NO; _aurora.hidden = YES; }
-        return;
-    }
-    CGPoint centerPoint = CGPointMake((CGFloat)transform.m41, (CGFloat)transform.m42);
-    _screenCenter[slot] = centerPoint;
-    _screenValid[slot] = YES;
-    if (line == _manager.model.currentLine) {
-        if (_wantFx) { _wantFx = NO; [self refreshFx:slot]; }
-        // R154 换位拖尾：只有“新句落位后的屏幕中心”与“旧句在屏中心”真的不同才产生（随机刷新开才会不同）。
-        // 起点/终点都是屏幕坐标，换位那一帧定好后整段拖尾固定播完，不跟随镜头重算。
-        if (_pendingTrail) {
-            _pendingTrail = NO;
-            _trailToScreen = centerPoint;
-            CGFloat pathLength = hypot(_trailToScreen.x - _trailFromScreen.x, _trailToScreen.y - _trailFromScreen.y);
-            BOOL fromIn = CGRectContainsPoint(_canvas.bounds, _trailFromScreen);
-            BOOL toIn = CGRectContainsPoint(_canvas.bounds, _trailToScreen);
-            if (fromIn && toIn && pathLength > 16.0) {
-                if (!_aurora) {
-                    _aurora = [CLNAurora layer];
-                    [_canvas.layer insertSublayer:_aurora atIndex:0];
+    if (alpha <= 0.01f) { plane.hidden = YES; return; }
+    if(line==_manager.model.currentLine) {
+        if(_wantFx){_wantFx=NO; [self refreshFx:slot];}
+        if(_wantTrail || (_aurora && !_aurora.hidden)) {
+            CATransform3D origin; float z=0;
+            CGPoint to=CGPointMake(transform.m41,transform.m42);
+            BOOL ok=CGRectContainsPoint(_canvas.bounds,to) && CalenorWLProjectPlane(_trailOrigin,camera,_lastViewport,CGSizeMake(1,1),.001f,0,&origin,&z);
+            CGPoint from=ok?CGPointMake(origin.m41,origin.m42):CGPointZero;
+            if(ok && CGRectContainsPoint(_canvas.bounds,from)) {
+                if(_wantTrail) {
+                    if(!_aurora){ _aurora=[CLNAurora layer]; [_canvas.layer insertSublayer:_aurora atIndex:0]; }
+                    [_aurora beginAt:_lastFrameTime tint:_trailHue density:_trailStars lean:_performanceMode];
                 }
-                [_aurora beginAt:_lastFrameTime tint:_trailHue density:_trailStars lean:_performanceMode];
-                _trailActive = YES;
-            }
-        }
-        if (_trailActive && _aurora) {
-            CGPoint from = _trailFromScreen, to = _trailToScreen;
-            CGFloat pathLength = hypot(to.x - from.x, to.y - from.y);
-            if (pathLength > 22.0) {
-                CGFloat trim = MIN(0.19, 20.0 / pathLength);
-                CGPoint gap = CGPointMake((to.x - from.x) * trim, (to.y - from.y) * trim);
-                from.x += gap.x; from.y += gap.y; to.x -= gap.x; to.y -= gap.y;
-            }
-            [_aurora sample:_lastFrameTime start:from end:to strength:_trailIntensity alpha:_trailAlpha length:_trailLength];
-            if (_aurora.hidden) _trailActive = NO;
+                CGFloat pathLength=hypot(to.x-from.x,to.y-from.y);
+                if (pathLength>22) {
+                    CGFloat trim=MIN(.19,20/pathLength);
+                    CGPoint gap=CGPointMake((to.x-from.x)*trim,(to.y-from.y)*trim);
+                    from.x+=gap.x; from.y+=gap.y; to.x-=gap.x; to.y-=gap.y;
+                }
+                [_aurora sample:_lastFrameTime start:from end:to strength:_trailIntensity alpha:_trailAlpha length:_trailLength];
+            } else _aurora.hidden=YES;
+            _wantTrail=NO;
         }
     }
     if (!CATransform3DEqualToTransform(plane.layer.transform, transform)) plane.layer.transform = transform;
@@ -693,32 +631,31 @@ enum { CalenorWLSlotCount = 2 };
     double now = CACurrentMediaTime();
     float dt = _lastFrameTime > 0 ? (float)fmin(0.10, now - _lastFrameTime) : (float)link.duration;
     _lastFrameTime = now;
+    // 先取模型状态，判定本帧是否还需要抓相机（锁定稳态跳过 vm_read_overwrite + getter 链）。
     CalenorWorldLyricsModel *model = _manager.model;
+    CalenorWorldLyricsLine *outgoing = model.previousLine;
     CalenorLyricFrameState frame = [_manager tickAtHostTime:now];
     CalenorWorldLyricsLine *current = model.currentLine;
-    CalenorWorldLyricsLine *outgoing = model.previousLine;
+    outgoing=model.previousLine; // tick may have released the old pool entry
     BOOL hadPrevious = outgoing != nil;
 
-    // R154：歌词位置/投影改用本地固定相机（见 localCamera），游戏相机只用于“是否在世界内”的门控；
-    // 不再把游戏相机位姿喂给歌词投影，所以前进、转视角、镜头晃动都不会让歌词动或颤。
-    CalenorWLCamera ignored = {0};
+    // R109：始终世界锁定，投影只用防撕裂原始相机（不使用平滑/跟随相机）。
+    BOOL skipGrab = NO;
+    CalenorWLCamera camera = _lastCamera;
     uintptr_t world = _world, client = _client;
-    CalenorGameCameraStatus status = CalenorGameCameraCopyRawCamera(&ignored, &world, &client);
+    CalenorGameCameraStatus status = CalenorGameCameraCopyRawCamera(&camera, &world, &client);
     if (status != CalenorGameCameraReady) {
+        _renderDirty = YES;
         _cameraMissFrames++;
         _pendingWorld = 0;
         _pendingClient = 0;
         _identityConfirmFrames = 0;
         if (_cameraMissFrames >= CalenorWLMissFrameLimit) {
             [_manager.model clearPrevious];
-            [self hideTrails121];
+            _aurora.hidden=YES; _wantTrail=NO;
+            // Do not re-anchor on transient failures. Only a confirmed identity change invalidates the anchor.
         }
-        _planes[0].hidden = _planes[1].hidden = YES;
-        if (_link.preferredFramesPerSecond != 5) _link.preferredFramesPerSecond = 5;
-        return;
-    }
-    _cameraMissFrames = 0;
-    if (world != _world || client != _client) {
+    } else if (!skipGrab && (_world != world || _client != client)) {
         if (_pendingWorld != world || _pendingClient != client) {
             _pendingWorld = world;
             _pendingClient = client;
@@ -730,7 +667,6 @@ enum { CalenorWLSlotCount = 2 };
             if (_world || _client) { [self cancelFx121]; _placedLine[0]=_placedLine[1]=nil; }
             _renderDirty = YES;
             _placement[0].placed = _placement[1].placed = NO;
-            _screenValid[0] = _screenValid[1] = NO;
             [_manager.model clearPrevious];
             _world = world;
             _client = client;
@@ -738,20 +674,34 @@ enum { CalenorWLSlotCount = 2 };
             _pendingClient = 0;
             _identityConfirmFrames = 0;
         }
-    } else {
+    } else if (!skipGrab) {
         _pendingWorld = 0;
         _pendingClient = 0;
         _identityConfirmFrames = 0;
     }
-    if (world != _world || client != _client) {
-        // 世界身份还在二次确认中：短暂隐藏，确认后按新世界重新落位。
+    if (status==CalenorGameCameraReady) {
+        _cameraMissFrames=0;
+        if (world!=_world || client!=_client) {
+            _planes[0].hidden=_planes[1].hidden=YES; _aurora.hidden=YES;
+            _hasCamera=NO; _renderDirty=YES; return;
+        }
+        outgoing=model.previousLine; hadPrevious=outgoing!=nil;
+    } else { _aurora.hidden=YES; _wantTrail=NO; }
+    if (status != CalenorGameCameraReady) {
         _planes[0].hidden = _planes[1].hidden = YES;
-        [self hideTrails121];
-        _renderDirty = YES;
+        _hasCamera = NO;
+        // Await a world at 5 Hz, then restore the active render rate on the first valid sample.
+        if (_link.preferredFramesPerSecond != 5) _link.preferredFramesPerSecond = 5;
         return;
     }
     NSInteger fps = _performanceMode ? 30 : 60;
     if (!_idleLowFps && _link.preferredFramesPerSecond != fps) _link.preferredFramesPerSecond = fps;
+    // R90：撤掉 R84 的 eye-only 低通；世界锁定（follow=0）严格用原始相机逐帧投影，
+    // 不对位置/旋转做任何平滑或预测，避免前行拖尾与转视角跟转。
+    BOOL cameraChanged = !_hasCamera || memcmp(&_lastCamera, &camera, sizeof(camera)) != 0;
+    _cameraChanged = cameraChanged;
+    _lastCamera = camera;
+    _hasCamera = YES;
     if (!CGSizeEqualToSize(viewport, _lastViewport)) {
         _lastViewport = viewport;
         _renderDirty = YES;
@@ -759,9 +709,10 @@ enum { CalenorWLSlotCount = 2 };
         if (_layoutWidth != width) { _layoutWidth = width; [self invalidateText]; }
     }
     BOOL settling = (current && _settling[current.slot]) || (outgoing && _settling[outgoing.slot]);
-    BOOL animating = hadPrevious || frame.appear < 1 || _manager.breathPeriod > .01 ||
-        (_aurora && !_aurora.hidden) || (current && _motionActive[current.slot]);
-    BOOL idle = !_renderDirty && !settling && !animating;
+    BOOL animating = hadPrevious || frame.appear < 1 || _manager.breathPeriod > .01 || (_aurora && !_aurora.hidden) ||
+        (current && _motionActive[current.slot]);
+    BOOL idle = !cameraChanged && !_renderDirty && !settling && !animating;
+    // R90：恢复 R84 前基线——静止稳态直接降到 5Hz 空轮询；一旦有活动立即回标称 30/60Hz。
     if (idle) {
         if (!_idleLowFps) { _idleLowFps = YES; _link.preferredFramesPerSecond = 30; }
     } else {
@@ -769,27 +720,28 @@ enum { CalenorWLSlotCount = 2 };
     }
     if (idle) return;
     _frameDirty = _renderDirty;
-    if (current && (_motionActive[current.slot] || (_aurora && !_aurora.hidden))) _frameDirty = YES;
+    if (current && (_motionActive[current.slot] || (_aurora && !_aurora.hidden))) _frameDirty=YES;
     _renderDirty = NO;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    // Mark only the unused/culled slots as hidden, leaving a steady line's backing store intact.
     if (outgoing) {
         _motionActive[outgoing.slot] = YES;
         float lift = _reduceMotion ? 0 : 0.15f + 0.18f * (1 - frame.prevFade);
-        [self showLine:outgoing dt:dt alpha:0.62f * frame.prevFade lift:lift breath:0];
+        [self showLine:outgoing camera:camera dt:dt alpha:0.62f * frame.prevFade lift:lift breath:0];
     }
     for (NSUInteger i = 0; i < CalenorWLSlotCount; i++) {
         if ((!outgoing || outgoing.slot != i) && (!current || current.slot != i)) {
             _planes[i].hidden = YES;
+            // 闲置槽位清掉遗留的运动活跃标记，否则下一帧 showLine 的静止早退门控会一直被旧值挡住。
             _motionActive[i] = NO;
-            _screenValid[i] = NO;
         }
     }
     if (current) {
         _motionActive[current.slot] = frame.appear < 1.0f || frame.breath > 0.001f;
         float lift = _reduceMotion ? 0 : 0.06f * frame.breath - 0.12f * (1 - frame.appear);
-        [self showLine:current dt:dt alpha:frame.appear lift:lift breath:frame.breath];
-        if (_planes[current.slot].hidden) { _aurora.hidden = YES; _trailActive = NO; }
+        [self showLine:current camera:camera dt:dt alpha:frame.appear lift:lift breath:frame.breath];
+        if(_planes[current.slot].hidden) _aurora.hidden=YES;
     }
     [CATransaction commit];
 }
@@ -801,3 +753,4 @@ enum { CalenorWLSlotCount = 2 };
 - (NSInteger)currentFps { return _link ? (NSInteger)_link.preferredFramesPerSecond : 0; }
 
 @end
+
