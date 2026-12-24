@@ -1,0 +1,161 @@
+    for (NSString *ext in @[@"png", @"jpg"]) {
+        NSString *cand = [caches stringByAppendingPathComponent:[key stringByAppendingPathExtension:ext]];
+        if ([fm fileExistsAtPath:cand]) return cand;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:zipPath options:NSDataReadingMappedIfSafe error:nil];
+    if (!data || data.length < 22) return nil;
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    NSUInteger len = data.length;
+    NSUInteger searchStart = (len > 65557) ? (len - 65557) : 0;
+    NSInteger eocd = -1;
+    for (NSUInteger i = len - 22; ; i--) {
+        if (RIReadU32(bytes + i) == 0x06054b50u) { eocd = (NSInteger)i; break; }
+        if (i == searchStart) break;
+    }
+    if (eocd < 0) return nil;
+    const uint8_t *e = bytes + eocd;
+    uint16_t entries = RIReadU16(e + 10);
+    uint32_t cdSize = RIReadU32(e + 12);
+    uint32_t cdOff = RIReadU32(e + 16);
+    if (entries == 0 || cdOff > len || cdSize > len - cdOff) return nil;
+    NSUInteger pos = cdOff, cdEnd = (NSUInteger)cdOff + cdSize;
+    for (uint16_t i = 0; i < entries; i++) {
+        if (pos + 46 > cdEnd || RIReadU32(bytes + pos) != 0x02014b50u) break;
+        const uint8_t *c = bytes + pos;
+        uint16_t method = RIReadU16(c + 10);
+        uint32_t csize = RIReadU32(c + 20), usize = RIReadU32(c + 24);
+        uint16_t nlen = RIReadU16(c + 28), elen = RIReadU16(c + 30), clen = RIReadU16(c + 32);
+        uint32_t localOff = RIReadU32(c + 42);
+        if (pos + 46 + nlen + elen + clen > cdEnd) break;
+        NSString *rawName = [[NSString alloc] initWithBytes:c + 46 length:nlen encoding:NSUTF8StringEncoding];
+        if (!rawName) rawName = [[NSString alloc] initWithBytes:c + 46 length:nlen encoding:NSISOLatin1StringEncoding];
+        pos += 46 + nlen + elen + clen;
+        NSString *base = rawName.lastPathComponent.lowercaseString;
+        if (!([base isEqualToString:@"pack_icon.png"] || [base isEqualToString:@"pack_icon.jpg"])) continue;
+        if (usize == 0 || usize > 16ULL * 1024ULL * 1024ULL) continue;
+        if ((uint64_t)localOff + 30 > len || RIReadU32(bytes + localOff) != 0x04034b50u) continue;
+        uint16_t lnlen = RIReadU16(bytes + localOff + 26), lelen = RIReadU16(bytes + localOff + 28);
+        uint64_t dataOff = (uint64_t)localOff + 30 + lnlen + lelen;
+        if (dataOff > len || (uint64_t)csize > len - dataOff) continue;
+        const uint8_t *src = bytes + dataOff;
+        NSData *outData = nil;
+        if (method == 0) {
+            if (usize != csize) continue;
+            outData = [NSData dataWithBytes:src length:csize];
+        } else if (method == 8) {
+            NSMutableData *out = [NSMutableData dataWithLength:usize];
+            z_stream zs; memset(&zs, 0, sizeof(zs));
+            zs.next_in = (Bytef *)src; zs.avail_in = (uInt)csize;
+            zs.next_out = (Bytef *)out.mutableBytes; zs.avail_out = (uInt)usize;
+            if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) continue;
+            int zr = inflate(&zs, Z_FINISH); uLong produced = zs.total_out; inflateEnd(&zs);
+            if (zr != Z_STREAM_END || produced == 0) continue;
+            out.length = (NSUInteger)produced; outData = out;
+        } else continue;
+        NSString *ext = [base.pathExtension isEqualToString:@"jpg"] ? @"jpg" : @"png";
+        NSString *outPath = [caches stringByAppendingPathComponent:[key stringByAppendingPathExtension:ext]];
+        if ([outData writeToFile:outPath options:NSDataWritingAtomic error:nil]) return outPath;
+        return nil;
+    }
+    return nil;
+}
+
+static NSString *RIFindPackRootDepth(NSString *dir, int depth) {
+    if (!RIIsDirectory(dir)) return nil;
+    if (RILooksLikePackRoot(dir)) return dir;
+    if (depth <= 0) return nil;
+    NSArray<NSString *> *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+    for (NSString *item in items ?: @[]) {
+        if ([item hasPrefix:@"."] || [item isEqualToString:@"__MACOSX"]) continue;
+        NSString *full = [dir stringByAppendingPathComponent:item];
+        if ([[[NSFileManager defaultManager] attributesOfItemAtPath:full error:nil][NSFileType] isEqual:NSFileTypeDirectory]) [dirs addObject:full];
+    }
+    for (NSString *d in dirs) {
+        NSString *hit = RIFindPackRootDepth(d, depth - 1);
+        if (hit) return hit;
+    }
+    return nil;
+}
+static NSString *RIFindPackRoot(NSString *extractedDir) {
+    // R110：普通/国际版材质包常见“压缩包内多套一层/两层目录”，递归下钻最多 3 层再判定。
+    return RIFindPackRootDepth(extractedDir, 3) ?: extractedDir;
+}
+
+// R110：自动优先级评分（越高越后合并、冲突时覆盖低优先级）。
+// 显式 manifest priority > pack_manifest > manifest > 功能型内容(entity/render_controllers/ui/font...) > 纯贴图。
+static NSInteger RIPackPriorityScore(NSString *packRoot, NSString *name) {
+    if(!RIIsDirectory(packRoot) && RIIsArchivePath(packRoot)) {
+        NSData *data=[NSData dataWithContentsOfFile:packRoot options:NSDataReadingMappedIfSafe error:nil];
+        NSUInteger count=data.length; if(count<22)return 0;
+        const uint8_t *b=data.bytes; NSUInteger off=count-22,limit=count>65557?count-65557:0;
+        while(off>limit && RIReadU32(b+off)!=0x06054b50u)--off;
+        if(RIReadU32(b+off)!=0x06054b50u)return 0;
+        NSUInteger pos=RIReadU32(b+off+16),entries=RIReadU16(b+off+10);
+        NSMutableSet *markers=[NSMutableSet set]; NSInteger points=0;
+        for(NSUInteger i=0;i<entries;i++) @autoreleasepool {
+            if(pos+46>off || RIReadU32(b+pos)!=0x02014b50u)return 0;
+            NSUInteger len=RIReadU16(b+pos+28), next=pos+46+len+RIReadU16(b+pos+30)+RIReadU16(b+pos+32);
+            if(next>off)return 0;
+            NSString *path=[[NSString alloc] initWithBytes:b+pos+46 length:len encoding:NSUTF8StringEncoding]; pos=next;
+            for(NSString *part in path.lowercaseString.pathComponents) if(![markers containsObject:part]) {
+                if ([part isEqual:@"pack_manifest.json"]) points+=1000;
+                else if ([part isEqual:@"manifest.json"]) points+=500;
+                else if ([@[@"entity",@"render_controllers",@"attachables",@"animation_controllers",@"animations",@"shaders",@"lighting",@"atmospherics",@"materials",@"fogs",@"models",@"ui",@"font",@"texts",@"particles",@"sounds"] containsObject:part]) points+=30;
+                else continue;
+                [markers addObject:part];
+            }
+        }
+        if ([markers containsObject:@"pack_manifest.json"] && [markers containsObject:@"manifest.json"]) points-=500;
+        return points;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSInteger score = 0;
+    for (NSString *mf in @[@"pack_manifest.json", @"manifest.json"]) {
+        NSString *mp = [packRoot stringByAppendingPathComponent:mf];
+        if (![fm fileExistsAtPath:mp]) continue;
+        score += [mf isEqualToString:@"pack_manifest.json"] ? 1000 : 500;
+        NSData *d = [NSData dataWithContentsOfFile:mp];
+        if (!d) break;
+        id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *dict = (NSDictionary *)obj;
+            for (NSString *pk in @[@"priority", @"pack_priority", @"inject_priority"]) {
+                id v = dict[pk];
+                if (!v) { id h = dict[@"header"]; if ([h isKindOfClass:[NSDictionary class]]) v = ((NSDictionary *)h)[pk]; }
+                if ([v respondsToSelector:@selector(doubleValue)]) {
+                    double pv = [v doubleValue];
+                    if (isfinite(pv)) score += 10000 + (NSInteger)llround(fmax(-100000.,fmin(100000.,pv)) * 100.0);
+                }
+            }
+        }
+        break;
+    }
+    for (NSString *marker in @[@"entity", @"render_controllers", @"attachables", @"animation_controllers", @"animations",
+                               @"shaders", @"lighting", @"atmospherics", @"materials", @"fogs", @"models", @"ui", @"font", @"texts", @"particles", @"sounds"]) {
+        if ([fm fileExistsAtPath:[packRoot stringByAppendingPathComponent:marker]]) score += 30;
+    }
+    if ([name.lowercaseString containsString:@"hitbox"] || [name.lowercaseString containsString:@"碰撞"]) score += 20;
+    if ([name.lowercaseString containsString:@"cape"] || [name.lowercaseString containsString:@"披风"]) score += 20;
+    return score;
+}
+
+#pragma mark - 合并复制 + 备份/撤销记录
+
+static BOOL RIBackupDestination(NSString *dst, NSString *backupFilesDir, NSString *rel,
+                                NSMutableArray<NSString *> *replaced, NSError **error) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:dst]) return YES;
+    NSString *bk = [backupFilesDir stringByAppendingPathComponent:rel];
+    NSString *parent = bk.stringByDeletingLastPathComponent;
+    if (![fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+    if ([fm fileExistsAtPath:bk]) {
+        NSString *alt = [bk stringByAppendingFormat:@"-%08x", arc4random()];
+        bk = alt;
+    }
+    if (![fm moveItemAtPath:dst toPath:bk error:error]) return NO;
+    [replaced addObject:rel];
+    return YES;
+}
+
+static BOOL RICopyFileWithBackup(NSString *src, NSString *dst, NSString *backupFilesDir, NSString *rel,
