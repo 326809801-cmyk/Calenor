@@ -1,0 +1,161 @@
+    id so = [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil];
+    id dobj = [NSJSONSerialization JSONObjectWithData:dd options:0 error:nil];
+    if (!so || !dobj) return NO;
+    // 仅处理根容器为 object/array 的合法 JSON；其它/损坏 JSON 走普通文件覆盖兜底
+    if (!([so isKindOfClass:[NSDictionary class]] || [so isKindOfClass:[NSArray class]])) return NO;
+    if (!([dobj isKindOfClass:[NSDictionary class]] || [dobj isKindOfClass:[NSArray class]])) return NO;
+    NSInteger conflicts = 0;
+    id merged = RIDeepMergeJSON(dobj, so, &conflicts);
+    if (!merged) return NO;
+    NSData *outData = [NSJSONSerialization dataWithJSONObject:merged options:0 error:nil];
+    if (!outData) return NO;
+    NSString *tmp = [dst stringByAppendingString:@".calenor_merge_tmp"];
+    if (![outData writeToFile:tmp options:NSDataWritingAtomic error:nil]) return NO;
+    NSError *err = nil;
+    BOOL alreadyBacked = [replaced containsObject:rel];
+    if (alreadyBacked) {
+        [fm removeItemAtPath:dst error:nil];
+    } else if (!RIBackupDestination(dst, backupFilesDir, rel, replaced, &err)) {
+        [fm removeItemAtPath:tmp error:nil];
+        return NO;
+    }
+    if (![fm moveItemAtPath:tmp toPath:dst error:&err]) {
+        // 写回失败：尽力恢复原文件，避免丢失原版
+        if (!alreadyBacked) {
+            NSString *bk = [backupFilesDir stringByAppendingPathComponent:rel];
+            if ([fm fileExistsAtPath:bk]) [fm moveItemAtPath:bk toPath:dst error:nil];
+        }
+        [fm removeItemAtPath:tmp error:nil];
+        return NO;
+    }
+    if (conflictsOut) *conflictsOut += conflicts;
+    return YES;
+}
+
+/// 递归合并 src 到 dst：目录只合并不整体替换，同名文件先备份再覆盖，绝不丢原版其余文件。
+static void RIMergeDirectory(NSString *srcDir, NSString *dstDir, NSString *backupFilesDir, NSString *relPrefix,
+                             BOOL rootLevel, NSMutableArray<NSString *> *added, NSMutableArray<NSString *> *replaced,
+                             NSInteger *success, NSInteger *fail,
+                             NSInteger *jsonMerged, NSInteger *jsonConflicts) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:srcDir error:nil];
+    if (!items) { (*fail)++; return; }
+    if (![fm fileExistsAtPath:dstDir]) {
+        [fm createDirectoryAtPath:dstDir withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    for (NSString *item in items) {
+        if (RIIsSkippedName(item, rootLevel)) continue;
+        NSString *src = [srcDir stringByAppendingPathComponent:item];
+        NSString *dst = [dstDir stringByAppendingPathComponent:item];
+        NSString *rel = relPrefix.length ? [relPrefix stringByAppendingPathComponent:item] : item;
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:src isDirectory:&isDir]) continue;
+        // 符号链接不跟随、不注入，避免越界读到游戏沙盒外。
+        NSDictionary *attrs = [fm attributesOfItemAtPath:src error:nil];
+        if ([attrs[NSFileType] isEqual:NSFileTypeSymbolicLink]) continue;
+        if (isDir) {
+            BOOL dstIsDir = NO;
+            if ([fm fileExistsAtPath:dst isDirectory:&dstIsDir] && !dstIsDir) {
+                NSError *err = nil;
+                if (!RIBackupDestination(dst, backupFilesDir, rel, replaced, &err)) { (*fail)++; continue; }
+            }
+            RIMergeDirectory(src, dst, backupFilesDir, rel, NO, added, replaced, success, fail, jsonMerged, jsonConflicts);
+        } else {
+            BOOL mergedJSON = NO;
+            if (jsonMerged && [[item pathExtension].lowercaseString isEqualToString:@"json"] && [fm fileExistsAtPath:dst]) {
+                mergedJSON = RIMergeJSONFileWithBackup(src, dst, backupFilesDir, rel, replaced, jsonConflicts);
+                if (mergedJSON) (*jsonMerged)++;
+            }
+            if (mergedJSON) { (*success)++; }
+            else if (RICopyFileWithBackup(src, dst, backupFilesDir, rel, added, replaced)) { (*success)++; }
+            else { (*fail)++; }
+        }
+    }
+}
+
+static void RIWriteMeta(NSString *backupDir, NSString *kind, NSString *target,
+                        NSArray<NSString *> *added, NSArray<NSString *> *replaced) {
+    NSDictionary *meta = @{@"kind": kind ?: @"", @"target": target ?: @"",
+                           @"added": added ?: @[], @"replaced": replaced ?: @[],
+                           @"time": @([[NSDate date] timeIntervalSince1970])};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:meta options:NSJSONWritingPrettyPrinted error:nil];
+    if (data) [data writeToFile:[backupDir stringByAppendingPathComponent:@"meta.json"] options:NSDataWritingAtomic error:nil];
+}
+
+#pragma mark - 实现
+// Commit only complete per-path results. Keep an immutable copy of every original.
+static BOOL RIPath121(NSString *root, NSString *rel) {
+    if (!root.length || ![rel isKindOfClass:NSString.class] || !rel.length || ![RISanitizeZipEntry(rel) isEqual:rel]) return NO;
+    NSString *path=root;
+    for (NSString *component in rel.pathComponents) {
+        path=[path stringByAppendingPathComponent:component]; struct stat info;
+        if (lstat(path.fileSystemRepresentation,&info)==0) { if(S_ISLNK(info.st_mode)) return NO; }
+        else if(errno!=ENOENT) return NO;
+    }
+    return YES;
+}
+static BOOL RITarget121(NSString *root, NSString *t) {
+    if (![t isKindOfClass:NSString.class] || !t.length || !RIIsDirectory(t)) return NO;
+    return [t.stringByDeletingLastPathComponent.stringByStandardizingPath isEqual:root.stringByStandardizingPath] && RIPath121(root,t.lastPathComponent);
+}
+static BOOL RICopy121(NSString *src, NSString *dst) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSString *dir=dst.stringByDeletingLastPathComponent;
+    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+    NSString *tmp=[dir stringByAppendingPathComponent:[@".ri-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    if ([fm copyItemAtPath:src toPath:tmp error:nil] && rename(tmp.fileSystemRepresentation,dst.fileSystemRepresentation)==0) return YES;
+    [fm removeItemAtPath:tmp error:nil]; return NO;
+}
+static BOOL RIPlan121(NSString *src, NSString *prefix, NSMutableDictionary *plan, NSInteger *skips) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSArray *items=[fm contentsOfDirectoryAtPath:src error:nil]; if (!items || prefix.pathComponents.count>48) return NO;
+    for(NSString *name in items) @autoreleasepool {
+        if (RIIsSkippedName(name,!prefix.length)) { (*skips)++;continue; }
+        NSString *rel=prefix.length?[prefix stringByAppendingPathComponent:name]:name;
+        NSString *path=[src stringByAppendingPathComponent:name];
+        NSString *kind=[fm attributesOfItemAtPath:path error:nil][NSFileType];
+        if ([kind isEqual:NSFileTypeDirectory]) { if(!RIPlan121(path,rel,plan,skips))return NO; continue; }
+        if (![kind isEqual:NSFileTypeRegular]) return NO;
+        if (!plan[rel]) plan[rel]=[NSMutableArray array];
+        [plan[rel] addObject:path];
+    }
+    return YES;
+}
+// JSON parse failure means opaque file priority. IO or serialization failure aborts instead.
+// 检测两个 JSON 是否有真正的内容冲突（同 key 标量不同 / 同 identifier 元素不同 / 数组覆盖）
+static BOOL RIJSONHasConflict(id base, id overlay) {
+    if (!base || !overlay) return NO;
+    if ([base isKindOfClass:NSDictionary.class] && [overlay isKindOfClass:NSDictionary.class]) {
+        for (id k in (NSDictionary *)overlay) {
+            id bv = ((NSDictionary *)base)[k], ov = ((NSDictionary *)overlay)[k];
+            if (!bv) continue;
+            if (RIJSONHasConflict(bv, ov)) return YES;
+            if (![bv isKindOfClass:NSDictionary.class] && ![bv isKindOfClass:NSArray.class] &&
+                ![ov isKindOfClass:NSDictionary.class] && ![ov isKindOfClass:NSArray.class] && ![bv isEqual:ov]) return YES;
+        }
+        return NO;
+    }
+    if ([base isKindOfClass:NSArray.class] && [overlay isKindOfClass:NSArray.class]) {
+        if ([base isEqual:overlay]) return NO;
+        return YES;
+    }
+    if (![base isEqual:overlay]) return YES;
+    return NO;
+}
+
+static BOOL RICompose121(NSString *dst, NSString *rel, NSArray *sources, NSString *out, BOOL merge, NSInteger *merges, NSInteger *conflicts, NSInteger *overwrites) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSString *input=[fm fileExistsAtPath:dst]?dst:nil;
+    id object=nil;
+    BOOL json=merge && RIMergeableJSONPath(rel) && [dst.pathExtension.lowercaseString isEqual:@"json"];
+    for(NSString *src in sources) @autoreleasepool {
+        if (!input) { input=src; continue; }
+        if (json) {
+            NSData *sd=[NSData dataWithContentsOfFile:src options:NSDataReadingMappedIfSafe error:nil];
+            NSData *bd=object?nil:[NSData dataWithContentsOfFile:input options:NSDataReadingMappedIfSafe error:nil];
+            if(!sd || (!object && !bd)) return NO;
+            id base=object?:[NSJSONSerialization JSONObjectWithData:bd options:0 error:nil];
+            id top=[NSJSONSerialization JSONObjectWithData:sd options:0 error:nil];
+            if (base && top) {
+                // R138：只有合并白名单 + 检测到实际冲突/重叠才深度合并；否则按高优先级整体覆盖。
+                BOOL conflict = RIJSONHasConflict(base, top);
