@@ -1182,10 +1182,9 @@ static void FHPadInstallForVtable(uint64_t vt) {
         gPadClassName[idx][0] = '\0';
         uint64_t tiRaw = 0, npRaw = 0;
         if (FHSafeReadU64(vt - 8ULL, &tiRaw) && !(tiRaw >> 63)) {
-            uint64_t ti = 0x100000000ULL + (tiRaw & 0xFFFFFFFFFFFFULL);
-            if (FHSafeReadU64(ti + 8ULL, &npRaw) && !(npRaw >> 63)) {
-                uint64_t np = 0x100000000ULL + (npRaw & 0xFFFFFFFFFFFFULL);
-                FHSafeReadCString(np, gPadClassName[idx], 56);
+            // R154：chained fixups 运行时已是绝对地址，直接解引用，不再加 0x100000000
+            if (FHSafeReadU64(tiRaw + 8ULL, &npRaw) && !(npRaw >> 63)) {
+                FHSafeReadCString(npRaw, gPadClassName[idx], 56);
             }
         }
         if (FHProbeBudgetAllow())
@@ -1363,7 +1362,7 @@ static FHTargetClass FHClassifyEntity(uint64_t typeinfo, const char *name) {
     int tiValid = (typeinfo != 0 && !(typeinfo >> 63));
     // typeinfo 解码一次，复用于本地/远端/生物三类直比；不重复掩码运算。
     uint64_t ti = 0;
-    if (tiValid) ti = 0x100000000ULL + (typeinfo & 0xFFFFFFFFFFFFULL);
+    if (tiValid) ti = typeinfo; // R154：运行时绝对地址，直比 static + slide
     int tiLocal = 0, tiRemote = 0, isMob = 0;
     if (tiValid) {
         if (ti == gPlayerTypeInfoStatic[1] + slide) tiLocal = 1;          // LocalPlayer（自身）
@@ -1634,10 +1633,9 @@ static void FHF12ProbeDump(void *thisActor, uint64_t x21) {
                 uint64_t vptr = 0, tiRaw = 0, npRaw = 0;
                 if (FHSafeReadU64(gF12Elem6, &vptr) && FHReadablePointer(vptr) &&
                     FHSafeReadU64(vptr - 8ULL, &tiRaw) && !(tiRaw >> 63) &&
-                    FHSafeReadU64(0x100000000ULL + (tiRaw & 0xFFFFFFFFFFFFULL) + 8ULL, &npRaw) &&
+                    FHSafeReadU64(tiRaw + 8ULL, &npRaw) &&
                     !(npRaw >> 63)) {
-                    FHSafeReadCString(0x100000000ULL + (npRaw & 0xFFFFFFFFFFFFULL),
-                                      gF12Elem6Name, sizeof(gF12Elem6Name));
+                    FHSafeReadCString(npRaw, gF12Elem6Name, sizeof(gF12Elem6Name));
                 }
             }
         }
