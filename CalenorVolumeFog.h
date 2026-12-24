@@ -12,6 +12,9 @@
 //   · 默认关闭（配置键 fog_vol_on 默认 NO；fog_vol_quality 0/1/2 = 低/中/高，默认 1）。
 //     不活动（关闭/暂停/仅设计/没有活跃雾格）时 ShouldRender=NO，钩子零 GL 工作。
 //
+// 接入（不改本文件即可编译；要真正生效需按报告在 MGGLESBlur.m / Makefile / 视觉页各加一处）：
+//   · MGGLESBlur.m 钩子入口：CalenorVolumeFogShouldRender() / NoteValidPath() / Render() / Housekeep()；
+//     卸载路径：ReleaseGL()；钩子保留判断：CalenorVolumeFogIsEnabled()。
 // 线程约定：除 ShouldRender / NoteValidPath / Render / Housekeep / ReleaseGL 外，其余接口只在主线程调用。
 #import <Foundation/Foundation.h>
 
