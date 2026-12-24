@@ -112,8 +112,10 @@ static CGPathRef CLNCreateCirclePath(CGPoint center, CGFloat radius) {
 - (void)refreshMediaStatus;
 - (void)reloadClientList;
 - (void)clientRowTapped:(UIButton *)sender;
+- (void)autoApplyClientID:(NSString *)rid;
 - (void)clientDeleteTapped:(UIButton *)sender;
 - (void)clientImportTapped;
+- (void)clientHelpTapped;
 - (void)clientDoneTapped;
 - (void)videoDoneTapped;
 - (void)pickVideo:(UIButton *)sender;
@@ -199,6 +201,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     NSMutableArray<UIView *> *_clientRows;
     UIButton *_clientImportButton;
     UIButton *_clientDoneButton;
+    UILabel *_clientStatusLabel;
     NSString *_selectedClientID;
     BOOL _clientBusy;
     BOOL _mediaPanelClosing;
@@ -731,7 +734,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         NSDictionary *vr = [[CalenorClientVANManager shared] applyPendingIfNeeded];
         if (vr[@"message"]) CLNLog(@"启动前 VAN 兜底：%@", vr[@"message"]);
     } @catch (__unused NSException *e) {}
-    CLNLog(@"点击启动游戏（R143：毛玻璃铺满→竖向扫描→玻璃字标→缓慢消散→音乐淡出余韵）");
+    CLNLog(@"点击启动游戏（R158：毛玻璃铺满→玻璃字标→缓慢消散；竖向扫描已删除）");
     _exitReason = @"按钮";
     // R153：毛玻璃从「启动游戏」按钮所在位置慢慢向外扩散铺满全屏
     CGPoint frostOrigin = CGPointMake(CGRectGetMidX(_capsule.frame), CGRectGetMidY(_capsule.frame));
@@ -753,16 +756,13 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     CGRect bounds = self.view.bounds;
     CGFloat W = bounds.size.width;
     CGFloat H = bounds.size.height;
-    // R153：更细 + 非常通透的竖向玻璃带；形状改成明显弯弯曲曲的不规则波浪带
-    CGFloat bandW = MIN(MAX(W * 0.062, 46.0), 86.0);
-
     _revealFrostView.frame = bounds;
     _revealFrostView.transform = CGAffineTransformIdentity;
     _revealFrostView.hidden = NO;
     _revealFrostView.alpha = 0.0;
     _revealFrostMask.frame = bounds;
     {
-        // 从按钮位置扩散到最远角：半径慢慢长大，0.95s easeInOut 真正“铺散开”
+        // R158：从按钮位置扩散到最远角，0.95→0.78s（稍微缩短铺满时间）
         CGFloat maxR = 0.0;
         CGFloat dx0 = fabs(frostOrigin.x - 0.0), dx1 = fabs(bounds.size.width - frostOrigin.x);
         CGFloat dy0 = fabs(frostOrigin.y - 0.0), dy1 = fabs(bounds.size.height - frostOrigin.y);
@@ -773,7 +773,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         CABasicAnimation *expand = [CABasicAnimation animationWithKeyPath:@"path"];
         expand.fromValue = (__bridge id)fromPath;
         expand.toValue = (__bridge id)toPath;
-        expand.duration = 0.95;
+        expand.duration = 0.88; // R164：铺满动画比 R158 稍长一点（0.78→0.88）
         expand.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         expand.fillMode = kCAFillModeBackwards;
         [_revealFrostMask addAnimation:expand forKey:@"revealFrostExpand"];
@@ -781,48 +781,9 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         CGPathRelease(toPath);
     }
 
-    _revealScanView.hidden = NO;
+    // R158：按兄弟要求删除竖向白色扫描带；只保留毛玻璃从按钮圆圈铺满 + 字标。
+    _revealScanView.hidden = YES;
     _revealScanView.alpha = 0.0;
-    _revealScanView.frame = CGRectMake(-bandW - 8.0, 0.0, bandW, H);
-    _revealScanBlur.frame = CGRectMake(0.0, 0.0, bandW, H);
-    _revealScanEdge.frame = CGRectMake(0.0, 0.0, bandW, H);
-    _revealScanMask.frame = CGRectMake(0.0, 0.0, bandW, H);
-    {
-        // 弯弯曲曲的细长波浪带：S 形 + 局部收窄，两条边都用三次曲线，宽度沿高度变化（不规则、不笔直）
-        CGFloat w0 = bandW * 0.78;
-        CGFloat amp = MAX(12.0, bandW * 0.24);
-        CGPoint l0 = CGPointMake(2.0, -10.0);
-        CGPoint l1 = CGPointMake(bandW * 0.22, H * 0.30);
-        CGPoint l2 = CGPointMake(bandW * 0.10, H * 0.66);
-        CGPoint l3 = CGPointMake(bandW * 0.34, H + 10.0);
-        CGPoint r3 = CGPointMake(l3.x + w0 * 0.74, H + 10.0);
-        CGPoint r2 = CGPointMake(l2.x + w0 * 1.06, H * 0.66);
-        CGPoint r1 = CGPointMake(l1.x + w0 * 0.92, H * 0.30);
-        CGPoint r0 = CGPointMake(l0.x + w0 * 0.86, -10.0);
-        UIBezierPath *ribbon = [UIBezierPath bezierPath];
-        [ribbon moveToPoint:l0];
-        [ribbon addCurveToPoint:l1
-                  controlPoint1:CGPointMake(l0.x + amp, H * 0.10)
-                  controlPoint2:CGPointMake(l1.x + amp * 1.15, H * 0.18)];
-        [ribbon addCurveToPoint:l2
-                  controlPoint1:CGPointMake(l1.x - amp * 0.90, H * 0.42)
-                  controlPoint2:CGPointMake(l2.x - amp * 1.10, H * 0.54)];
-        [ribbon addCurveToPoint:l3
-                  controlPoint1:CGPointMake(l2.x + amp * 1.05, H * 0.78)
-                  controlPoint2:CGPointMake(l3.x + amp * 0.55, H * 0.90)];
-        [ribbon addLineToPoint:r3];
-        [ribbon addCurveToPoint:r2
-                  controlPoint1:CGPointMake(r3.x + amp * 0.55, H * 0.90)
-                  controlPoint2:CGPointMake(r2.x + amp * 1.05, H * 0.78)];
-        [ribbon addCurveToPoint:r1
-                  controlPoint1:CGPointMake(r2.x - amp * 1.00, H * 0.54)
-                  controlPoint2:CGPointMake(r1.x - amp * 0.80, H * 0.42)];
-        [ribbon addCurveToPoint:r0
-                  controlPoint1:CGPointMake(r1.x + amp * 1.05, H * 0.18)
-                  controlPoint2:CGPointMake(r0.x + amp * 0.85, H * 0.10)];
-        [ribbon closePath];
-        _revealScanMask.path = ribbon.CGPath;
-    }
 
     _wordmarkBig.hidden = NO;
     _wordmarkBig.alpha = 0.0;
@@ -843,52 +804,36 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         block(c);
     };
 
-    // t=0.00：毛玻璃从按钮位置圆形扩散 0.95s 慢慢铺满全屏（透明度 0.55，带一点点磨砂但整体通透）
+    // R158：毛玻璃从按钮位置圆形扩散 0.78s 铺满全屏（透明度 0.55，带一点点磨砂但整体通透）
     [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
         __strong typeof(weakSelf) c = weakSelf;
         if (!c) { return; }
         c->_revealFrostView.alpha = 0.55;
     } completion:nil];
 
-    // t=0.55：波浪毛玻璃带 0.25s 淡入；t=0.65 起 0.90s 自左向右竖着滑过去（→1.55）
-    [UIView animateWithDuration:0.25 delay:0.55 options:UIViewAnimationOptionCurveEaseOut animations:^{
-        __strong typeof(weakSelf) c = weakSelf;
-        if (!c) { return; }
-        c->_revealScanView.alpha = 1.0;
-    } completion:nil];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        guard(^(CLNLaunchController *c) {
-            CGRect from = c->_revealScanView.frame;
-            CGRect to = CGRectMake(CGRectGetWidth(c.view.bounds) + 8.0, 0.0, from.size.width, from.size.height);
-            [UIView animateWithDuration:0.90 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
-                c->_revealScanView.frame = to;
-            } completion:^(__unused BOOL finished) {
-                c->_revealScanView.hidden = YES;
-            }];
-        });
-    });
+    // R158：竖向扫描带动画已删除。
 
-    // t=0.98：液态玻璃名标轻轻出现（0.38s）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.98 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // R158：名标 0.82s 出现（0.34s），整体比原来短约 0.6s
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.92 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
-            [UIView animateWithDuration:0.38 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            [UIView animateWithDuration:0.34 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
                 c->_wordmarkBig.alpha = 1.0;
                 c->_wordmarkBig.transform = CGAffineTransformIdentity;
             } completion:nil];
         });
     });
 
-    // t=1.38：名标掠一道高光
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // R158：名标高光 1.08s
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
             if (c->_cfg.wordmarkSheenEnabled) { [c->_wordmarkBig playSheen]; }
         });
     });
 
-    // t=1.72：整屏毛玻璃缓缓消散（1.12s easeInOut，2.84 结束）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.72 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // R158：整屏毛玻璃 1.32s 开始消散（0.86s，2.18 结束）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.42 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
-            [UIView animateWithDuration:1.12 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            [UIView animateWithDuration:0.86 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
                 c->_revealFrostView.alpha = 0.0;
             } completion:^(__unused BOOL finished) {
                 c->_revealFrostView.hidden = YES;
@@ -896,25 +841,25 @@ static NSString *const kCLNVANOriginalID = @"__original__";
         });
     });
 
-    // t=1.78：名标同步缓缓淡出（0.95s，2.73 结束；不放大）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.78 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // R158：名标 1.38s 淡出（0.72s，2.10 结束）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.48 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
-            [UIView animateWithDuration:0.95 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            [UIView animateWithDuration:0.72 delay:0 options:UIViewAnimationOptionCurveEaseIn animations:^{
                 c->_wordmarkBig.alpha = 0.0;
             } completion:nil];
         });
     });
 
-    // t=2.95：确定性 finish，不依赖任何动画 completion（全部动画 2.84 前已结束，不再被截断）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.95 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // R158：确定性 finish 2.30s（全部动画 2.18 前结束）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         guard(^(CLNLaunchController *c) {
             c->_wordmarkBig.hidden = YES;
             [c finish];
         });
     });
 
-    // 双保险：3.60s 再强制 finish（幂等）
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    // 双保险：2.95s 再强制 finish（幂等）
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.95 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) c = weakSelf;
         if (!c || token != c->_teardownToken) { return; }
         if (c->_phase == CLNPhaseRevealing) {
@@ -1331,21 +1276,35 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _clientTabView = clientTab;
 
     UIButton *imp = [UIButton buttonWithType:UIButtonTypeCustom];
-    imp.frame = CGRectMake(20.0, 0.0, 124.0, 38.0);
-    imp.layer.cornerRadius = 12.0;
+    imp.frame = CGRectMake(20.0, 0.0, W - 40.0 - 84.0 - 8.0, 44.0); // R171：右侧留出“使用说明”按钮
+    imp.layer.cornerRadius = 13.0;
     imp.layer.cornerCurve = kCACornerCurveContinuous;
-    imp.backgroundColor = [UIColor colorWithRed:0.66 green:0.76 blue:1.0 alpha:0.34];
-    imp.layer.borderWidth = 0.8;
-    imp.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.50].CGColor;
-    [imp setTitle:@"导入 .JJS" forState:UIControlStateNormal];
-    [imp setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.96] forState:UIControlStateNormal];
+    imp.backgroundColor = [UIColor colorWithRed:0.66 green:0.76 blue:1.0 alpha:0.38];
+    imp.layer.borderWidth = 0.9;
+    imp.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.62].CGColor;
+    [imp setTitle:@"点击导入客户端" forState:UIControlStateNormal];
+    [imp setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.97] forState:UIControlStateNormal];
     imp.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
     [imp addTarget:self action:@selector(clientImportTapped) forControlEvents:UIControlEventTouchUpInside];
     [clientTab addSubview:imp];
     _clientImportButton = imp;
 
+    // R171：切换客户端使用说明入口
+    UIButton *helpBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    helpBtn.frame = CGRectMake(W - 20.0 - 84.0, 0.0, 84.0, 44.0);
+    helpBtn.layer.cornerRadius = 13.0;
+    helpBtn.layer.cornerCurve = kCACornerCurveContinuous;
+    helpBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+    helpBtn.layer.borderWidth = 0.8;
+    helpBtn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.45].CGColor;
+    [helpBtn setTitle:@"使用说明" forState:UIControlStateNormal];
+    [helpBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.95] forState:UIControlStateNormal];
+    helpBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    [helpBtn addTarget:self action:@selector(clientHelpTapped) forControlEvents:UIControlEventTouchUpInside];
+    [clientTab addSubview:helpBtn];
+
     UIButton *done = [UIButton buttonWithType:UIButtonTypeCustom];
-    done.frame = CGRectMake(W - 20.0 - 112.0, hostH - 42.0, 112.0, 38.0);
+    done.frame = CGRectMake(W - 20.0 - 112.0, hostH - 44.0, 112.0, 40.0);
     done.layer.cornerRadius = 12.0;
     done.layer.cornerCurve = kCACornerCurveContinuous;
     done.backgroundColor = [UIColor colorWithRed:0.66 green:0.76 blue:1.0 alpha:0.40];
@@ -1358,8 +1317,18 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     [clientTab addSubview:done];
     _clientDoneButton = done;
 
-    CGFloat listY = 46.0;
-    CGFloat listH = MAX(80.0, hostH - listY - 48.0);
+    // R160：导入/切换结果常驻显示在底部，不再只靠 2.6 秒 toast（用户看不清“为什么没导入进去”）。
+    UILabel *statusLb = [[UILabel alloc] initWithFrame:CGRectMake(20.0, hostH - 46.0, MAX(80.0, W - 40.0 - 112.0 - 12.0), 44.0)];
+    statusLb.numberOfLines = 2;
+    statusLb.lineBreakMode = NSLineBreakByTruncatingTail;
+    statusLb.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+    statusLb.textColor = [UIColor colorWithWhite:1.0 alpha:0.82];
+    statusLb.text = @"";
+    [clientTab addSubview:statusLb];
+    _clientStatusLabel = statusLb;
+
+    CGFloat listY = 52.0;
+    CGFloat listH = MAX(80.0, hostH - listY - 54.0);
     _clientScrollView = [[UIScrollView alloc] initWithFrame:CGRectMake(12.0, listY, W - 24.0, listH)];
     _clientScrollView.showsVerticalScrollIndicator = NO;
     _clientScrollView.alwaysBounceVertical = YES;
@@ -1436,6 +1405,25 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     }
     CGFloat listW = _clientScrollView.bounds.size.width;
     CGFloat rowH = 52.0, rowGap = 8.0, y = 0.0;
+    if (rows.count <= 1) {
+        // R160：空列表大入口；点整块空态卡即可选文件导入。
+        UIButton *empty = [UIButton buttonWithType:UIButtonTypeCustom];
+        empty.frame = CGRectMake(0.0, 0.0, listW, 96.0);
+        empty.layer.cornerRadius = 16.0;
+        empty.layer.cornerCurve = kCACornerCurveContinuous;
+        empty.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.09];
+        empty.layer.borderWidth = 1.0;
+        empty.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.34].CGColor;
+        empty.titleLabel.numberOfLines = 2;
+        empty.titleLabel.textAlignment = NSTextAlignmentCenter;
+        empty.titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+        [empty setTitle:@"还没有导入客户端包\n点击导入客户端（后缀 .jjs，小写）" forState:UIControlStateNormal];
+        [empty setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.94] forState:UIControlStateNormal];
+        [empty addTarget:self action:@selector(clientImportTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_clientScrollView addSubview:empty];
+        [_clientRows addObject:empty];
+        y = 96.0 + rowGap;
+    }
     for (NSDictionary *r in rows) {
         NSString *rid = r[@"id"];
         NSString *rname = r[@"name"];
@@ -1486,11 +1474,46 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     NSString *rid = objc_getAssociatedObject(sender, "calenor_van_id");
     if (!rid.length) return;
     CalenorClientVANManager *m = [CalenorClientVANManager shared];
-    // R148：点选只改本地高亮，不落 pending；真正应用只在点「完成」时发生（取消/关面板不误切）
     _selectedClientID = rid;
-    (void)m;
     [CalenorUISfx play:CalenorSfxClick];
-    [self reloadClientList];
+    if ([rid isEqualToString:m.activeID]) {
+        _clientStatusLabel.text = @"当前已是这个客户端";
+        [self reloadClientList];
+        return;
+    }
+    if (_clientBusy) return;
+    // R165：点选即自动切换（不再需要“完成”）；后台执行目录交换，完成后刷新列表/状态。
+    [self autoApplyClientID:rid];
+}
+
+- (void)autoApplyClientID:(NSString *)rid {
+    if (_clientBusy || !rid.length) return;
+    _clientBusy = YES;
+    if (_clientDoneButton) { _clientDoneButton.enabled = NO; _clientDoneButton.alpha = 0.55; }
+    CalenorClientVANManager *mgr = [CalenorClientVANManager shared];
+    _clientStatusLabel.text = [NSString stringWithFormat:@"正在切换到「%@」…", [mgr displayNameForPackID:rid] ?: rid];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CalenorClientVANManager *m = [CalenorClientVANManager shared];
+        if ([m.pendingID isEqualToString:rid] || !m.pendingID.length) {
+            if ([rid isEqualToString:m.activeID]) [m selectPendingPackID:nil];
+            else [m selectPendingPackID:rid];
+        }
+        NSDictionary *res = [m applyPendingIfNeeded];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self2 = weakSelf;
+            if (!self2) return;
+            self2->_clientBusy = NO;
+            if (self2->_clientDoneButton) { self2->_clientDoneButton.enabled = YES; self2->_clientDoneButton.alpha = 1.0; }
+            BOOL ok = [res[@"ok"] boolValue];
+            NSString *msg = [res[@"message"] isKindOfClass:NSString.class] ? res[@"message"] : (ok ? @"客户端已切换" : @"切换失败");
+            [CalenorUISfx play:ok ? CalenorSfxSuccess : CalenorSfxOff];
+            self2->_clientStatusLabel.text = msg;
+            [self2 showToastText:msg error:!ok];
+            if (ok) self2->_selectedClientID = nil;
+            [self2 reloadClientList];
+        });
+    });
 }
 
 - (void)clientDeleteTapped:(UIButton *)sender {
@@ -1523,6 +1546,21 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     [self presentPickerForMode:CLNPickerVAN];
 }
 
+- (void)clientHelpTapped {
+    [CalenorUISfx play:CalenorSfxClick];
+    NSString *msg =
+        @"1. 客户端文件夹先压成 zip，再改名 .jjs（小写）。\n"
+        @"2. 点「点击导入客户端」选它。\n"
+        @"3. 点列表里的客户端名，自动切换；重启游戏生效。\n"
+        @"4. 切回原版：点「默认客户端」，重启。\n"
+        @"5. 没生效：诊断 → 客户端切换诊断，把整段复制发我。";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"客户端切换使用说明"
+                                                               message:msg
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 - (void)clientDoneTapped {
     if (_clientBusy) return;
     _clientBusy = YES;
@@ -1553,7 +1591,9 @@ static NSString *const kCLNVANOriginalID = @"__original__";
                 [self2 showToastText:@"客户端已切换" error:NO];
             } else {
                 [CalenorUISfx play:CalenorSfxOff];
-                [self2 showToastText:msg.length ? msg : @"切换失败" error:YES];
+                NSString *why = msg.length ? msg : @"切换失败";
+                self2->_clientStatusLabel.text = why;
+                [self2 showToastText:why error:YES];
                 [self2 reloadClientList];
             }
         });
@@ -1578,6 +1618,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     _clientRows = nil;
     _clientImportButton = nil;
     _clientDoneButton = nil;
+    _clientStatusLabel = nil;
     _mediaThumbCache = nil;
     _tabVideoButton = nil;
     _tabClientButton = nil;
@@ -1743,12 +1784,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     pw.hidden = NO;
     [pw makeKeyAndVisible];
     [pw.rootViewController presentViewController:picker animated:YES completion:nil];
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(19.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) self2 = weakSelf;
-        if (!self2 || self2->_pickerWindow == nil) return;
-        [self2 hidePickerWindow];
-    });
+    // R170：删除了 19 秒后自动关闭选择器的定时器（用户在文件 App 里找包超过 19 秒会被强制中断）。
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
@@ -1759,6 +1795,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
     [self hidePickerWindow];
     if (!src || mode == CLNPickerNone) return;
     if (mode == CLNPickerVAN) {
+        _clientStatusLabel.text = [NSString stringWithFormat:@"正在导入 %@ …", src.lastPathComponent ?: @"文件"];
         [self showToastText:@"正在导入…" error:NO];
         __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1769,6 +1806,7 @@ static NSString *const kCLNVANOriginalID = @"__original__";
                 BOOL ok = [res[@"ok"] boolValue];
                 NSString *msg = [res[@"message"] isKindOfClass:NSString.class] ? res[@"message"] : (ok ? @"已导入" : @"导入失败");
                 [CalenorUISfx play:ok ? CalenorSfxSuccess : CalenorSfxOff];
+                self2->_clientStatusLabel.text = msg;
                 [self2 showToastText:msg error:!ok];
                 if (ok && res[@"id"]) self2->_selectedClientID = res[@"id"];
                 [self2 reloadClientList];
