@@ -1,3 +1,4 @@
+
 // CalenorLyricManager.h — 逻辑控制层
 //
 // 时间 → 当前句入场、上一句离场、呼吸相位。渲染层不参与行切换。
@@ -40,3 +41,4 @@ typedef struct {
 @end
 
 NS_ASSUME_NONNULL_END
+
