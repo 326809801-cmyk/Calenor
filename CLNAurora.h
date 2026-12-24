@@ -2,171 +2,69 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import "CalenorEasing.h"
-#include <math.h>
 // Imported in exactly one implementation. Unit-length ribbon: 256pt between anchors.
-// R121 trail rework: fixed preallocated 8 ribbon strokes + 32 star dust + 2 head rings + comet head.
-// Zero per-frame layer/object allocation; normal mode uses all, performance mode uses a lean subset.
-#define kCLNAuroraMaxLines 8
-#define kCLNAuroraMaxDust 28
-
-static const CGFloat kCLNAuroraLineWidths[8] = { 8.6, 4.9, 2.5, 1.55, 1.05, 0.8, 0.62, 0.5 };
-static const CGFloat kCLNAuroraLineAlphas[8] = { 0.16, 0.42, 0.94, 0.58, 0.36, 0.28, 0.22, 0.16 };
-static const CGFloat kCLNAuroraLineArcs[8]   = { -17.0, -10.0, -23.0, 9.0, 15.0, -27.0, 5.0, 21.0 };
-
 @interface CLNAurora : CALayer
 - (void)beginAt:(double)t tint:(CGFloat)hue density:(int)n lean:(BOOL)lean;
 - (void)sample:(double)t start:(CGPoint)a end:(CGPoint)b strength:(CGFloat)s alpha:(CGFloat)alpha length:(CGFloat)length;
 @end
-
 @implementation CLNAurora {
-    CAShapeLayer *_lines[kCLNAuroraMaxLines];
-    CALayer *_dust[kCLNAuroraMaxDust];
-    CAShapeLayer *_rings[2];
-    CALayer *_head;
-    int _lineCount;
-    int _count;
-    int _ringCount;
-    int _leanDust;
-    double _epoch;
-    BOOL _lean;
+    CAShapeLayer *_lines[4]; CALayer *_dust[12]; CAShapeLayer *_ring;
+    int _count; double _epoch; BOOL _lean;
 }
-
 - (instancetype)init {
-    if ((self = [super init])) {
-        self.hidden = YES;
-        self.anchorPoint = CGPointMake(0, .5);
-        self.bounds = CGRectMake(0, 0, 256, 64);
-        for (int i = 0; i < kCLNAuroraMaxLines; i++) {
-            CAShapeLayer *l = [CAShapeLayer layer];
-            _lines[i] = l;
-            l.frame = self.bounds;
-            l.lineCap = kCALineCapRound;
-            l.fillColor = nil;
-            l.lineWidth = kCLNAuroraLineWidths[i];
-            UIBezierPath *p = [UIBezierPath bezierPath];
-            [p moveToPoint:CGPointMake(0, 32)];
-            CGFloat arc = kCLNAuroraLineArcs[i];
-            [p addCurveToPoint:CGPointMake(256, 32)
-                 controlPoint1:CGPointMake(82, 32 + arc)
-                 controlPoint2:CGPointMake(174, 32 + arc * .52)];
-            l.path = p.CGPath;
-            [self addSublayer:l];
+    if ((self=[super init])) {
+        self.hidden=YES; self.anchorPoint=CGPointMake(0,.5); self.bounds=CGRectMake(0,0,256,64);
+        for(int i=0;i<4;i++) {
+            CAShapeLayer *l=[CAShapeLayer layer]; _lines[i]=l; l.frame=self.bounds;
+            l.lineCap=kCALineCapRound; l.fillColor=nil; l.lineWidth=(CGFloat[]){6.4,1.85,1.1,.8}[i];
+            UIBezierPath *p=[UIBezierPath bezierPath]; [p moveToPoint:CGPointMake(0,32)];
+            CGFloat arc=(CGFloat[]){-14,-14,10,-22}[i];
+            [p addCurveToPoint:CGPointMake(256,32) controlPoint1:CGPointMake(90,32+arc) controlPoint2:CGPointMake(170,32+arc*.48)];
+            l.path=p.CGPath; [self addSublayer:l];
         }
-        for (int i = 0; i < kCLNAuroraMaxDust; i++) {
-            CALayer *star = [CALayer layer];
-            _dust[i] = star;
-            CGFloat d = (i % 6 == 0) ? 3.1 : ((i % 3 == 0) ? 2.15 : 1.4);
-            star.bounds = CGRectMake(0, 0, d, d);
-            star.cornerRadius = d * .5;
+        for(int i=0;i<12;i++) {
+            CALayer *star=[CALayer layer]; _dust[i]=star;
+            CGFloat d=(i%4==0)?2.5:1.45; star.bounds=CGRectMake(0,0,d,d); star.cornerRadius=d*.5;
             [self addSublayer:star];
         }
-        CGFloat ringSides[2] = { 21.0, 34.0 };
-        for (int i = 0; i < 2; i++) {
-            CAShapeLayer *ring = [CAShapeLayer layer];
-            _rings[i] = ring;
-            ring.bounds = CGRectMake(0, 0, ringSides[i], ringSides[i]);
-            ring.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(ring.bounds, 1.2, 1.2)].CGPath;
-            ring.fillColor = nil;
-            ring.lineWidth = (i == 0 ? 1.25 : 0.85);
-            [self addSublayer:ring];
-        }
-        _head = [CALayer layer];
-        _head.bounds = CGRectMake(0, 0, 11, 11);
-        _head.cornerRadius = 5.5;
-        _head.backgroundColor = UIColor.whiteColor.CGColor;
-        [self addSublayer:_head];
-    }
-    return self;
+        _ring=[CAShapeLayer layer]; _ring.bounds=CGRectMake(0,0,26,26);
+        _ring.position=CGPointMake(246,32); _ring.path=[UIBezierPath bezierPathWithOvalInRect:CGRectMake(1,1,24,24)].CGPath;
+        _ring.fillColor=nil; _ring.lineWidth=1.1; [self addSublayer:_ring];
+    } return self;
 }
-
 - (void)beginAt:(double)t tint:(CGFloat)hue density:(int)n lean:(BOOL)lean {
-    _epoch = t;
-    _lean = lean;
-    int density = MIN(28, MAX(0, n));
-    _lineCount = lean ? 4 : kCLNAuroraMaxLines;
-    _leanDust = lean ? MIN(10, density > 0 ? 3 + density / 2 : 0) : 0;
-    _count = lean ? _leanDust : MIN(28, density);
-    _ringCount = lean ? 0 : 2;
-
-    // R128：用户只要白色拖尾，多条白色丝带 + 白星屑（不再染色）
-    (void)hue;
-    UIColor *w0 = [UIColor colorWithWhite:0.74 alpha:1];
-    UIColor *w1 = [UIColor colorWithWhite:0.86 alpha:1];
-    UIColor *w2 = [UIColor whiteColor];
-    UIColor *lineColors[kCLNAuroraMaxLines] = { w0, w1, w2, w1, w2, w0, w1, w2 };
-    for (int i = 0; i < kCLNAuroraMaxLines; i++) {
-        _lines[i].hidden = (i >= _lineCount);
-        _lines[i].strokeColor = lineColors[i].CGColor;
-        _lines[i].lineWidth = kCLNAuroraLineWidths[i];
-        _lines[i].opacity = (float)kCLNAuroraLineAlphas[i];
+    _epoch=t; _lean=lean; _count=lean?0:MIN(12,MAX(0,n));
+    UIColor *ice=[UIColor colorWithHue:hue saturation:.34 brightness:1 alpha:1];
+    UIColor *pearl=[UIColor colorWithHue:fmod(hue+.075,1) saturation:.10 brightness:1 alpha:1];
+    for(int i=0;i<4;i++) {
+        _lines[i].strokeColor=(i==1?UIColor.whiteColor:i==2?pearl:ice).CGColor;
+        _lines[i].hidden=lean && i>1;
     }
-    for (int i = 0; i < kCLNAuroraMaxDust; i++) {
-        _dust[i].hidden = (i >= _count);
-        _dust[i].backgroundColor = (i % 3 == 0 ? w1 : w2).CGColor;
-    }
-    for (int i = 0; i < 2; i++) {
-        _rings[i].hidden = (i >= _ringCount);
-        _rings[i].strokeColor = (i == 0 ? w2 : w1).CGColor;
-    }
-    _head.hidden = lean;
-    _head.backgroundColor = UIColor.whiteColor.CGColor;
-    self.hidden = NO;
+    for(int i=0;i<12;i++){_dust[i].hidden=i>=_count; _dust[i].backgroundColor=(i%2?ice:pearl).CGColor;}
+    _ring.strokeColor=ice.CGColor; _ring.hidden=lean; self.hidden=NO;
 }
-
 - (void)sample:(double)t start:(CGPoint)a end:(CGPoint)b strength:(CGFloat)s alpha:(CGFloat)alpha length:(CGFloat)length {
-    CGFloat dx = b.x - a.x, dy = b.y - a.y, d = hypot(dx, dy);
-    float duration = _lean ? 0.30f : 0.62f;
-    float u = (float)((t - _epoch) / duration);
-    if (!isfinite(u) || u >= 1.0f || u < 0.0f || !isfinite(d) || d < 10.0) {
-        self.hidden = YES;
-        return;
+    CGFloat dx=b.x-a.x,dy=b.y-a.y,d=hypot(dx,dy);
+    float u=(float)((t-_epoch)/(_lean?.24:.48));
+    if(u>=1 || u<0 || !isfinite(d) || d<16){self.hidden=YES;return;}
+    self.position=a;
+    CGFloat yScale=MIN(1.25,d/170);
+    self.affineTransform=CGAffineTransformMake(dx/256,dy/256,-dy*yScale/d,dx*yScale/d,0,0);
+    float head=CalenorEaseOutCubic(u*1.44f);
+    float dissolve=1-CalenorEaseOutCubic(fmaxf(0,(u-.54f)/.46f));
+    self.opacity=(float)(alpha*dissolve);
+    for(int i=0;i<(_lean?2:4);i++) {
+        CGFloat h=MAX(0,head-MAX(0,i-1)*.045);
+        _lines[i].lineWidth=((CGFloat[]){7.8,2.15,1.25,.85})[i]*(1-.42*u);
+        _lines[i].strokeEnd=h; _lines[i].strokeStart=MIN(h,MAX(u*u,h-length));
+        _lines[i].opacity=(float)MIN(1,s*((CGFloat[]){.21,1,.66,.41})[i]);
     }
-    self.hidden = NO;
-    self.position = a;
-    CGFloat yScale = MIN(1.30, d / 168.0);
-    self.affineTransform = CGAffineTransformMake(dx / 256.0, dy / 256.0, -dy * yScale / d, dx * yScale / d, 0, 0);
-    float head = CalenorEaseOutCubic(u * 1.36f);
-    float dissolve = 1.0f - CalenorEaseOutCubic(fmaxf(0.0f, (u - 0.50f) / 0.50f));
-    self.opacity = (float)(alpha * dissolve);
-    CGFloat invX = 256.0 / MAX(d, 1.0);
-    CGFloat invY = 1.0 / MAX(yScale, 0.05);
-    for (int i = 0; i < _lineCount; i++) {
-        CGFloat lag = (i > 0 ? (CGFloat)(i - 1) * 0.022 : 0.0);
-        CGFloat h = MAX(0.0, (CGFloat)head - lag);
-        CGFloat len = (CGFloat)length * (0.56 + 0.085 * (CGFloat)(i % 4));
-        CGFloat tail = MIN(h, MAX((CGFloat)(u * u), h - len));
-        _lines[i].lineWidth = kCLNAuroraLineWidths[i] * (1.0 - 0.32 * u);
-        _lines[i].strokeEnd = h;
-        _lines[i].strokeStart = tail;
-        _lines[i].opacity = (float)MIN(1.0, s * (0.72 + 0.28 * (1.0 - u)) * kCLNAuroraLineAlphas[i] * 1.85);
+    for(int i=0;i<_count;i++) {
+        CGFloat f=((i*7)%13+1)/14.; CGFloat age=head-f;
+        _dust[i].affineTransform=CGAffineTransformMakeScale(256/d,1/yScale);
+        _dust[i].opacity=age<=0?0:(float)MIN(1,s*(1-u)*MIN(1,age*8));
+        _dust[i].position=CGPointMake(256*f+age*6,32-28*f*(1-f)+(i%2?1:-1)*(2+(i%5)*4*u));
     }
-    for (int i = 0; i < _count; i++) {
-        CGFloat f = (CGFloat)(((i * 7 + 3) % 29 + 1)) / 30.0;
-        CGFloat age = (CGFloat)head - f;
-        if (age <= 0.0) {
-            _dust[i].opacity = 0.0f;
-            continue;
-        }
-        CGFloat arc = sinf((float)(f * M_PI)) * ((i % 2 == 0) ? 12.0 : -12.0) + (CGFloat)((i % 3) - 1) * 3.0;
-        CGFloat driftX = age * ((i % 2 == 0) ? 34.0 : -18.0);
-        CGFloat driftY = age * ((i % 3 == 0) ? 17.0 : -10.0);
-        CGFloat twinkle = 0.72 + 0.28 * sinf((float)(t * 21.0 + i * 1.73));
-        _dust[i].affineTransform = CGAffineTransformMakeScale(invX, invY);
-        _dust[i].position = CGPointMake(256.0 * f + driftX, 32.0 + arc + driftY);
-        _dust[i].opacity = (float)(MIN(1.0, s * (1.0 - u) * MIN(1.0, age * 9.0) * twinkle));
-    }
-    for (int i = 0; i < _ringCount; i++) {
-        CGFloat start = (i == 0 ? 0.48 : 0.64);
-        CGFloat pulse = MAX(0.0, (CGFloat)head - start) * (i == 0 ? 1.9 : 1.35);
-        _rings[i].opacity = (float)MIN(1.0, pulse);
-        _rings[i].affineTransform = CGAffineTransformMakeScale((0.42 + (CGFloat)u * (i == 0 ? 1.2 : 1.55)) * invX,
-                                                               (0.42 + (CGFloat)u * (i == 0 ? 1.2 : 1.55)) * invY);
-        _rings[i].position = CGPointMake(246.0 - (CGFloat)i * 12.0, 32.0 + ((i == 0) ? -4.0 : 6.0));
-    }
-    if (!_lean) {
-        _head.affineTransform = CGAffineTransformMakeScale(invX, invY);
-        _head.position = CGPointMake(MIN(250.0, MAX(6.0, 256.0 * (CGFloat)head)), 32.0);
-        _head.opacity = (float)(MIN(1.0, s * 0.90 * (1.0 - u * 0.35)));
-    }
+    if(!_lean){_ring.opacity=MAX(0,head-.58f)*1.7f; _ring.affineTransform=CGAffineTransformMakeScale((.45+u)*256/d,(.45+u)/yScale);}
 }
 @end
