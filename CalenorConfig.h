@@ -86,6 +86,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) CGFloat worldLyricsBlockHeight; // R4：世界字高（格），0.35...1.00，默认 0.60
 @property (nonatomic, assign) CGFloat worldLyricsFollow;   // R109：已废弃（固定世界锁定，读取时忽略，保留键兼容）
 @property (nonatomic, assign) BOOL worldLyricsRandomSpawn;  // 默认关：准星正中；开：六槽（左上/左中/左下/右上/右中/右下）随机
+@property (nonatomic, assign) BOOL worldLyricsCameraLocked; // R157：默认 YES=本地固定相机（不随走路/转视角漂移）；NO=旧世界锁定
 @property (nonatomic, assign) CGFloat worldLyricsRandomRange; // 随机位置范围 0...1（围绕准星缩放），默认 0.5
 @property (nonatomic, assign) BOOL worldLyricsBreathOn; // LH1 默认关；开启后为连续缩放/浮动动画
 /// 恢复排版与外观；不改互斥显示模式、也不改其它 HUD 设置。
