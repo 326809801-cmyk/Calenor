@@ -1,3 +1,4 @@
+
 // CalenorLyricManager.m — 纯逻辑，无渲染依赖
 #import "CalenorLyricManager.h"
 #import "CalenorEasing.h"
