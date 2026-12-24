@@ -9,7 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface QuickChatPanel : UIView
 
+/// 生成区块视图（内部自动连数据层，挂进任意容器即可用）
 + (instancetype)sectionView;
+
+/// 建议整体高度（内容自适应；与设置卡片 274pt 固定高度匹配）
 - (CGFloat)preferredHeight;
 
 @end
