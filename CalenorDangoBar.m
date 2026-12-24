@@ -936,7 +936,7 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
     NSString *title = t.name ?: DgI18nText(@"Not playing");
     NSString *titleTrim = t ? DgCachedTrimTag(t, 0, title, infoW, titleSize, DgFontSemibold, _ui.mt)
                             : [_ui trim:title maxW:infoW size:titleSize font:DgFontSemibold];
-    [_ui text:titleTrim x:titleX y:coverBox.origin.y + 9 size:titleSize color:DgTextPrimary font:DgFontSemibold];
+    [_ui text:titleTrim x:titleX y:coverBox.origin.y + 12 size:titleSize color:DgTextPrimary font:DgFontSemibold];
 
     NSString *sub;
     if (!t) { sub = @"-"; }
@@ -972,14 +972,14 @@ static const CGFloat kProgressInset = 72; // PlayerBar.kt:355 PROGRESS_INSET
         else if (phase < 1.5 + travel) offset = (phase - 1.5) * 28;
         else if (phase < 3 + travel) offset = overflow;
         else offset = overflow - (phase - 3 - travel) * 28;
-        [_ui beginClip:DgB(titleX, coverBox.origin.y + 23, infoW, 20)];
-        [_ui text:sub x:titleX - offset y:coverBox.origin.y + 27 size:artistSize color:DgTextSecondary];
+        [_ui beginClip:DgB(titleX, coverBox.origin.y + 26, infoW, 20)];
+        [_ui text:sub x:titleX - offset y:coverBox.origin.y + 30 size:artistSize color:DgTextSecondary];
         [_ui endClip];
     } else if (t != nil && DgPlayer.shared.message.length == 0) {
         // :121 歌手名可以点，打开歌手页
-        DgDrawArtistLinks(_screen, t, titleX, coverBox.origin.y + 27, infoW, artistSize, DgTextSecondary, CGRectZero, NO);
+        DgDrawArtistLinks(_screen, t, titleX, coverBox.origin.y + 30, infoW, artistSize, DgTextSecondary, CGRectZero, NO);
     } else {
-        [_ui text:[_ui trim:sub maxW:infoW size:artistSize] x:titleX y:coverBox.origin.y + 27 size:artistSize color:DgTextSecondary];
+        [_ui text:[_ui trim:sub maxW:infoW size:artistSize] x:titleX y:coverBox.origin.y + 30 size:artistSize color:DgTextSecondary];
     }
 
     // R27 B4：♥/☆ 两颗按钮的绘制、addHit 命中、动画成员与初始化已整块删除；
