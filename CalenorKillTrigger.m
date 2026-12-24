@@ -300,6 +300,8 @@ void CalenorKillTriggerNoteAttack(void) {
     }
     atomic_fetch_add_explicit(&gNoteCalls, 1, memory_order_relaxed);
     if (!atomic_load_explicit(&gEnabled, memory_order_relaxed)) return;
+    // killfx 总开关未开时不扫描（零额外开销）
+    if (![[CalenorConfig shared] boolForKey:@"killfx_on" default:NO]) return;
 
     CalenorWLCamera cam; CalenorGameCameraFrame fr;
     memset(&cam, 0, sizeof(cam)); memset(&fr, 0, sizeof(fr));
