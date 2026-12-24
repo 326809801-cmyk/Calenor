@@ -5,4 +5,5 @@
 // 同入口 Hook 冲突可导致栈溢出闪退；现已移除该全局 Hook，本模块为空实现（API 兼容）。
 void MGTouchMotionSourceInstall(void);
 void MGTouchMotionSourceUninstall(void);
+// 被拒绝（判定为 UI/摇杆/面板，不得驱动模糊）的触摸移动累计次数；触摸不参与后恒为 0。
 int MGTouchMotionUiTouchRejectedCount(void);
