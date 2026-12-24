@@ -13,4 +13,3 @@ UIColor *CalenorWLTextColor(NSInteger palette);
 @end
 
 NS_ASSUME_NONNULL_END
-
