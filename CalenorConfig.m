@@ -89,6 +89,7 @@ static NSString *const kLegacyFBY        = @"FB_Y";
     static NSString *dir = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        // Files「我的 iPhone」根目录（/var/mobile/Documents）下的 CalenorLogs；目录不存在则创建。
         dir = @"/var/mobile/Documents/CalenorLogs";
         [[NSFileManager defaultManager] createDirectoryAtPath:dir
                                   withIntermediateDirectories:YES
@@ -189,7 +190,7 @@ static NSString *const kLegacyFBY        = @"FB_Y";
 
 - (NSInteger)glassTier {
     NSInteger v = [self integerForKey:kCalenorGlassTierKey default:0];
-    return (v < 0 || v > 1) ? 0 : v;
+    return (v < 0 || v > 1) ? 0 : v; // 越界/脏值（含已废弃的第三档 2）回默认「最通透」
 }
 - (void)setGlassTier:(NSInteger)v {
     if (v < 0 || v > 1) v = 0;
@@ -240,7 +241,7 @@ static NSString *const kLegacyFBY        = @"FB_Y";
 - (BOOL)menuGlassOn { return [self boolForKey:kCalenorMenuGlassOn default:NO]; }
 - (void)setMenuGlassOn:(BOOL)v { [self setBool:v forKey:kCalenorMenuGlassOn]; }
 
-- (BOOL)menuSnowOn { return [self boolForKey:kCalenorMenuSnowOn default:YES]; }
+- (BOOL)menuSnowOn { return [self boolForKey:kCalenorMenuSnowOn default:YES]; } // v1.9.0 默认开（雪随面板起停）
 - (void)setMenuSnowOn:(BOOL)v { [self setBool:v forKey:kCalenorMenuSnowOn]; }
 
 - (CGFloat)menuXRatio { return [self floatForKey:kCalenorMenuXRatio default:-1.0]; }
@@ -286,7 +287,7 @@ static NSString *const kLegacyFBY        = @"FB_Y";
 - (CGFloat)worldLyricsFadeFar { return [self floatForKey:kCalenorWorldLyricsFadeFar default:14.0]; }
 - (CGFloat)worldLyricsOffX { return [self floatForKey:kCalenorWorldLyricsOffX default:0.0]; }
 - (void)setWorldLyricsOffX:(CGFloat)v { [self setFloat:v forKey:kCalenorWorldLyricsOffX]; }
-- (CGFloat)worldLyricsOffY { return [self floatForKey:kCalenorWorldLyricsOffY default:0.0]; }
+- (CGFloat)worldLyricsOffY { return [self floatForKey:kCalenorWorldLyricsOffY default:0.0]; } // R109：默认正对准星（旧版默认 0.55 会偏上）
 - (void)setWorldLyricsOffY:(CGFloat)v { [self setFloat:v forKey:kCalenorWorldLyricsOffY]; }
 - (CGFloat)worldLyricsBaseDist { return [self floatForKey:kCalenorWorldLyricsBaseDist default:5.0]; }
 - (void)setWorldLyricsBaseDist:(CGFloat)v { [self setFloat:v forKey:kCalenorWorldLyricsBaseDist]; }
@@ -317,12 +318,12 @@ static NSString *const kLegacyFBY        = @"FB_Y";
     [self saveNow];
 }
 
-- (BOOL)fxBlurOn { return [self boolForKey:kCalenorFxBlurOn default:YES]; }
+- (BOOL)fxBlurOn { return [self boolForKey:kCalenorFxBlurOn default:YES]; } // r6：视觉美化默认开（用户要求）
 - (void)setFxBlurOn:(BOOL)v { [self setBool:v forKey:kCalenorFxBlurOn]; }
 
 - (NSString *)fxSnowHex {
     NSString *s = [self objectForKey:kCalenorFxSnowHex default:@"FFFFFF"];
-    return ([s isKindOfClass:[NSString class]] && s.length > 0) ? s : @"FFFFFF";
+    return ([s isKindOfClass:[NSString class]] && s.length > 0) ? s : @"FFFFFF"; // 脏值/空值回退白色
 }
 - (void)setFxSnowHex:(NSString *)v { [self setObject:(v.length ? v : @"FFFFFF") forKey:kCalenorFxSnowHex]; }
 
