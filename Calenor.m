@@ -1,1 +1,27 @@
-// placeholder-will-fill-by-script
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import "CalenorMod.h"
+#import "CalenorOverlay.h"
+#import "CalenorMenuPanel.h"
+#import "CalenorFPSHUD.h"
+#import "CalenorCPSHUD.h"
+#import "CalenorTheme.h"
+#import "CalenorPlaybackStore.h"
+#import "CalenorClientVAN.h"
+#import "CalenorKillFX.h"
+#import "CalenorVolumeFog.h"
+#import "CalenorConfig.h"
+#import "CalenorUISfx.h"
+#import "CalenorWorldLyrics.h"
+#import "CalenorLyricMode.h"
+#import "CalenorEnvironmentProbe.h"
+#import "CalenorDangoWelcome.h"
+#import "CalenorDangoSelfCheck.h"
+#import "CalenorCrashDump.h"
+#import "CalenorBuildInfo.h"
+#import "MGSettings.h"
+#import "MGBlurEngine.h"
+#import "CalenorSelectionOutline.h"
+#import "QuickChatManager.h"
+
+/// R174 占位：完整 Calenor.m 见下一步推送。
