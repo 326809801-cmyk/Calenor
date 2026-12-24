@@ -11,6 +11,8 @@
 #import "CalenorPerfLog.h"
 #import "CalenorTouchDiag.h"     // r6：sendEvent 旁路耗时上报性能日志
 #import "CalenorAutoClicker.h"   // A4：检测浮标编辑结束恢复连点器 HUD 编辑隐藏
+#import "CalenorAttackParticles.h" // R175：攻击粒子触发
+#import "CalenorKillTrigger.h" // R175：击杀特效真实触发
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -318,6 +320,8 @@ static void CalenorUninstallTouchTapIfUnused(void) {
 - (void)recordLeft {
     _leftRing[_leftCursor % Calenor_CPS_RING] = CACurrentMediaTime();
     _leftCursor += 1;
+    CalenorAttackParticlesBurst(0.0f, 0.0f, 0.0f); // R175：攻击点击触发攻击粒子（受 particle_on 控制）
+    CalenorKillTriggerNoteAttack(); // R175：记录攻击时间戳，开启击杀归属检测窗
 }
 - (void)recordRight {
     _rightRing[_rightCursor % Calenor_CPS_RING] = CACurrentMediaTime();
