@@ -1,0 +1,161 @@
+        NSString *rel;
+        while ((rel = [en nextObject])) {
+            NSString *name = rel.lastPathComponent.lowercaseString;
+            if (!name.length) continue;
+            NSString *full = [root stringByAppendingPathComponent:rel];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:full isDirectory:&isDir] || isDir) continue;
+            for (NSRegularExpression *re in regexes) {
+                if ([re numberOfMatchesInString:name options:0 range:NSMakeRange(0, name.length)] > 0) {
+                    [toMove addObject:full];
+                    break;
+                }
+            }
+        }
+    }
+    if (toMove.count == 0) return RIMakeResult(YES, 0, 0, @"没有需要清理的缓存文件", nil);
+    NSString *backupDir = [self riNewBackupDir];
+    NSInteger okCount = 0, failCount = 0;
+    for (NSString *path in toMove) {
+        if (!RIPathInside(path, gameRoot) || ![fm fileExistsAtPath:path]) continue;
+        NSString *rel = [path substringFromIndex:gameRoot.length];
+        while ([rel hasPrefix:@"/"]) rel = [rel substringFromIndex:1];
+        NSString *bk = [backupDir stringByAppendingPathComponent:rel];
+        [fm createDirectoryAtPath:bk.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        if ([fm moveItemAtPath:path toPath:bk error:nil]) okCount++; else failCount++;
+    }
+    if (okCount == 0) {
+        [fm removeItemAtPath:backupDir error:nil];
+        backupDir = nil;
+    } else {
+        [self riPushBackupDir:backupDir forStackKey:kRICacheBackupStackKey];
+    }
+    NSString *msg = [NSString stringWithFormat:@"缓存清理完成：移走 %ld 个文件（已备份），失败 %ld 个", (long)okCount, (long)failCount];
+    return RIMakeResult(failCount == 0, okCount, failCount, msg, backupDir);
+}
+
+- (NSDictionary<NSString *, id> *)cleanGameCache {
+    NSArray<NSString *> *patterns = @[
+        @"entity.*\\.json", @".*fancy.*\\.json", @".*sad.*\\.json", @".*fold_menu.*\\.json",
+        @"player.*\\.animation.*\\.json", @".*player.*\\.animation_controllers.*\\.json",
+        @".*stand_player\\.animation_controllers\\.root\\.v1.*\\.json",
+        @".*terrain.*\\.material", @".*entity.*\\.material", @".*sad.*\\.material", @".*fancy.*\\.material",
+        @".*_screen\\.json", @".*_section\\.json", @"_ui_defs\\.json",
+        @"blockInfoBtn\\.json", @"command_block_screen\\.json", @"enchanting_screen.*\\.json", @"inventory_screen.*\\.json",
+        @"netease_chat_screen\\.json", @"netease_general_setting\\.json", @"player_tips\\.json", @"progress_screen\\.json",
+        @"report_screen\\.json", @"skin_transform_btn\\.json", @"start_screen\\.json", @"textures_list\\.json", @"ui_common\\.json",
+        @"vip_enter_screen\\.json", @".*v_pause_component.*\\.zip", @"3\\.7_v_ui.*",
+        @"btn_.*\\.png", @"cs_.*\\.png", @"friends.*\\.png", @"hint\\.png", @"name_btn\\.png", @"panorama_.*\\.png", @"sh_.*\\.png"
+    ];
+    return [self riCleanFilesMatchingPatterns:patterns];
+}
+
+- (NSDictionary<NSString *, id> *)cleanResourceTarget {
+    // 不再整目录删除基础材质包！清理行为收敛为“撤销上次资源包注入”，避免把原版贴图清空导致游戏花屏。
+    return [self undoLastResourceInjection];
+}
+
+#pragma mark MCP 插件注入
+
+- (NSDictionary<NSString *, id> *)injectPluginQueueToDirectory:(NSString *)targetDir {
+    NSArray<NSString *> *paths = [self pluginQueuePaths];
+    if (paths.count == 0) return RIMakeResult(NO, 0, 0, @"MCP 插件队列为空", nil);
+    if (!targetDir.length || !RIIsDirectory(targetDir)) {
+        return RIMakeResult(NO, 0, 0, @"目标插件目录不存在", nil);
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *backupDir = [self riNewBackupDir];
+    NSString *filesDir = [backupDir stringByAppendingPathComponent:@"files"];
+    NSMutableArray<NSString *> *added = [NSMutableArray array];
+    NSMutableArray<NSString *> *replaced = [NSMutableArray array];
+    NSInteger success = 0, fail = 0;
+    // contexts.json 让游戏重建插件上下文：先备份再移除，撤销时可恢复。
+    NSString *contextPath = [targetDir stringByAppendingPathComponent:@"contexts.json"];
+    if ([fm fileExistsAtPath:contextPath]) {
+        NSError *err = nil;
+        if (RIBackupDestination(contextPath, filesDir, @"contexts.json", replaced, &err)) success++;
+    }
+    NSString *docs = [self documentsPath];
+    for (NSString *src in paths) {
+        if (![src isKindOfClass:[NSString class]] || !src.length) { fail++; continue; }
+        if (!RIPathInside(src, docs) || !RIIsDirectory(src)) { fail++; continue; }
+        RIMergeDirectory(src, targetDir, filesDir, @"", NO, added, replaced, &success, &fail, NULL, NULL);
+    }
+    NSString *msg;
+    if (success > 0) {
+        RIWriteMeta(backupDir, @"plugin", targetDir, added, replaced);
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setObject:backupDir forKey:kRILastBackupPluginKey];
+        [self riPushBackupDir:backupDir forStackKey:kRIPluginBackupStackKey];
+        [ud synchronize];
+        msg = [NSString stringWithFormat:@"MCP 注入完成：写入 %ld 项，失败 %ld 项", (long)success, (long)fail];
+    } else {
+        [fm removeItemAtPath:backupDir error:nil];
+        backupDir = nil;
+        msg = @"MCP 注入失败：没有写入任何文件";
+    }
+    NSLog(@"[Calenor][ResInject] %@ → %@", msg, targetDir.lastPathComponent);
+    return RIMakeResult(success > 0 && fail == 0, success, fail, msg, backupDir);
+}
+
+- (NSDictionary<NSString *, id> *)injectPluginQueueToEC {
+    if ([self pluginQueuePaths].count == 0) return RIMakeResult(NO, 0, 0, @"MCP 插件队列为空", nil);
+    NSString *target = [self ecPluginTargetDir];
+    if (!RIIsDirectory(target)) return RIMakeResult(NO, 0, 0, @"EC 目标目录不存在", nil);
+    return [self injectPluginQueueToDirectory:target];
+}
+
+- (NSDictionary<NSString *, id> *)injectPluginQueueToBijidao {
+    if ([self pluginQueuePaths].count == 0) return RIMakeResult(NO, 0, 0, @"MCP 插件队列为空", nil);
+    NSString *found = [self bijidaoPluginTargetDir];
+    if (!found.length) return RIMakeResult(NO, 0, 0, @"未找到布吉岛插件目录（HudAddonScript.mcp）", nil);
+    return [self injectPluginQueueToDirectory:found];
+}
+
+#pragma mark 皮肤注入
+
+- (NSDictionary<NSString *, id> *)injectSkinAtPath:(NSString *)skinPath
+                                              isZip:(BOOL)isZip
+                                    targetRecordPath:(NSString *)recordPath {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (!skinPath.length || ![fm fileExistsAtPath:skinPath]) return RIMakeResult(NO, 0, 0, @"皮肤文件不存在", nil);
+    if (!recordPath.length || !RIPathInside(recordPath, [self skinRecordsDir])) return RIMakeResult(NO, 0, 0, @"皮肤记录槽位无效", nil);
+    NSData *jsonData = [NSData dataWithContentsOfFile:recordPath];
+    if (!jsonData) return RIMakeResult(NO, 0, 0, @"读取皮肤记录失败", nil);
+    id obj = [NSJSONSerialization JSONObjectWithData:jsonData options:NSJSONReadingMutableContainers error:nil];
+    if (![obj isKindOfClass:[NSMutableDictionary class]]) return RIMakeResult(NO, 0, 0, @"解析皮肤记录失败", nil);
+    NSMutableDictionary *json = (NSMutableDictionary *)obj;
+    NSString *oldPath = [json[@"path"] isKindOfClass:[NSString class]] ? json[@"path"] : @"";
+    NSString *oldBase = [[oldPath lastPathComponent] stringByDeletingPathExtension];
+    if (!oldBase.length) return RIMakeResult(NO, 0, 0, @"皮肤记录缺少原文件名", nil);
+    NSString *newFileName = [NSString stringWithFormat:@"%@.%@", oldBase, isZip ? @"zip" : @"png"];
+    NSString *destDir = [self skinPacksDestDir];
+    if (![fm createDirectoryAtPath:destDir withIntermediateDirectories:YES attributes:nil error:nil])
+        return RIMakeResult(NO, 0, 0, @"无法创建皮肤目录", nil);
+    NSString *destPath = [destDir stringByAppendingPathComponent:newFileName];
+    NSString *backupDir = [self riNewBackupDir];
+    NSString *filesDir = [backupDir stringByAppendingPathComponent:@"files"];
+    NSMutableArray<NSString *> *added = [NSMutableArray array];
+    NSMutableArray<NSString *> *replaced = [NSMutableArray array];
+    if (!RICopyFileWithBackup(skinPath, destPath, filesDir, newFileName, added, replaced)) {
+        [fm removeItemAtPath:backupDir error:nil];
+        return RIMakeResult(NO, 0, 0, @"复制皮肤文件失败", nil);
+    }
+    json[@"path"] = newFileName;
+    json[@"is_pack"] = @(isZip);
+    NSData *newData = [NSJSONSerialization dataWithJSONObject:json options:NSJSONWritingPrettyPrinted error:nil];
+    if (!newData || ![newData writeToFile:recordPath options:NSDataWritingAtomic error:nil]) {
+        [fm removeItemAtPath:destPath error:nil];
+        if (replaced.count > 0) {
+            NSString *bk = [filesDir stringByAppendingPathComponent:newFileName];
+            if ([fm fileExistsAtPath:bk]) [fm moveItemAtPath:bk toPath:destPath error:nil];
+        }
+        [fm removeItemAtPath:backupDir error:nil];
+        return RIMakeResult(NO, 0, 0, @"更新皮肤记录失败", nil);
+    }
+    [fm removeItemAtPath:backupDir error:nil]; // 皮肤只替换目标槽位文件，失败已回滚，无需保留大文件备份
+    NSLog(@"[Calenor][ResInject] 皮肤注入成功: %@ → %@", skinPath.lastPathComponent, newFileName);
+    return RIMakeResult(YES, 1, 0, @"皮肤注入成功", nil);
+}
+
+@end
