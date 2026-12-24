@@ -1,3 +1,4 @@
+
 // Camera/plane math shared by the world overlay, its preview and the host tests.
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -47,3 +48,10 @@ BOOL CalenorWLProjectPlane(CalenorWLPlane plane, CalenorWLCamera camera, CGSize 
                           CATransform3D *transform, float * _Nullable depth);
 
 NS_ASSUME_NONNULL_END
+
+
+
+---
+
+# 附录 C 补充 3：3D歌词拖尾/动画/模型/字体完整源码
+
