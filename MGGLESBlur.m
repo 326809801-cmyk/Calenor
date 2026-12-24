@@ -839,11 +839,33 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
                 failed = YES;
             }
         }
+
+        // 3) 单次 LINEAR 放大写回入口 FBO 视口（GPU 拷贝，不再全屏采样）。
+        if (!failed) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, dst->fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)oldFBO);
+            glBlitFramebuffer(0, 0, dst->texW, dst->texH, vx, vy, vx + w, vy + h,
+                              GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            if (glGetError() != GL_NO_ERROR) {
+                MGDrainGLErrors();
+                failed = YES;
+            }
+        }
+        if (!failed) {
+            atomic_store_explicit(&sFailCount, 0, memory_order_relaxed);
+            MGRenderStateSetEncoderDispatched(YES);
+            MGRenderStateMarkHeartbeat();
+            MGRenderStateSetEntryFramebuffer((int)oldFBO);
+            MGRenderStateSetCompositeFramebuffer((int)oldFBO);
+            MGRenderStateSetCompositeTargetNonDefault(oldFBO != 0);
+        } else {
+            MGNoteFailure();
+        }
+    } else {
+        MGNoteFailure();
     }
-    if (failed) MGNoteFailure();
-    (void)ok;
-    }
-    MGRestoreGLState(&saved);
+    } // if (active)
+
     if (volfogWanted) {
         CalenorVolumeFogRender((int)oldFBO, vx, vy, w, h);
     }
@@ -851,6 +873,7 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
         CalenorKillFXRender((int)oldFBO, vx, vy, w, h);
     }
 
+    MGRestoreGLState(&saved);
     MGCallOrig(self, _cmd);
     atomic_store_explicit(&sInHook, 0, memory_order_release);
 }
@@ -1008,9 +1031,11 @@ NSString *MGGLESBlurRenderBackendReport(void) {
             views];
 }
 
+
 NSUInteger MGGLESBlurPresentHookCalls(void) {
     return (NSUInteger)atomic_load_explicit(&sPresentHookCalls, memory_order_relaxed);
 }
+
 
 void MGGLESBlurResetDiagnostics(void) {
     atomic_store_explicit(&sPresentHookCalls, 0, memory_order_relaxed);
