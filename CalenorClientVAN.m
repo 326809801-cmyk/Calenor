@@ -20,6 +20,18 @@ static NSString * const kVANSelfTestKey = @"calenor_van_selftest";
 static NSString * const kVANOriginalID = @"__original__";
 static NSString * const kVANDefaultName = @"默认客户端";
 
+// R158 稳定模式：客户端切换的 GOT/文件重定向默认关闭，避免在加载/游玩时触发未知闪退；
+// 需要时把 config key `van_redirect_on` 设为 YES 再开启（仍保持 R157 的 PAC/auth 安全修补）。
+static BOOL CLNVanRedirectEnabled(void) {
+    // R167：默认改为路径重定向（YuChen 已验证同版游戏可行）；目录交换仅作显式关闭时的兜底。
+    return [[CalenorConfig shared] boolForKey:@"van_redirect_on" default:YES];
+}
+// R167：切换客户端后不再自动清 storge/packcache（R160~R166 的 cleanGameCache 会把
+// netease_general_setting / *_screen.json 等移走且不还原，用户看到“切回默认后选项被重置”）。
+static BOOL CLNVanCleanCacheOnSwitch(void) {
+    return [[CalenorConfig shared] boolForKey:@"van_clean_cache_on_switch" default:NO];
+}
+
 static BOOL CLNDirExists(NSString *p) {
     BOOL isDir = NO;
     return p.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:p isDirectory:&isDir] && isDir;
@@ -213,7 +225,15 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
     }
     // 3) 用资源注入器候选兜底（仅限 vanilla/base 名字）
     if (!best.length) {
-        NSArray<NSString *> *cands = [[CalenorResourceInjector shared] resourcePackCandidates];
+        // R165：游戏自带资源包在 app bundle 里（data/resource_packs/vanilla_netease），本模块的目录交换只动沙盒；
+    // 把 bundle 路径是否也存在写进诊断，便于判断“切了沙盒但游戏仍读 bundle”的情况。
+    {
+        NSString *res = NSBundle.mainBundle.resourcePath ?: @"";
+        NSString *bp = [res stringByAppendingPathComponent:@"data/resource_packs/vanilla_netease"];
+        [s appendFormat:@"bundleRes=%@\nbundlePack=%@ exists=%d manifest=%@\n",
+         res, bp, CLNDirExists(bp) ? 1 : 0, CLNManifestName(bp) ?: @"(nil)"];
+    }
+    NSArray<NSString *> *cands = [[CalenorResourceInjector shared] resourcePackCandidates];
         CalenorDiagLog(@"VAN", @"候选根目录未命中 vanilla_*，注入器候选=%lu: %@", (unsigned long)cands.count, cands);
         for (NSString *c in cands) {
             NSString *ln = c.lastPathComponent.lowercaseString;
@@ -297,12 +317,18 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
 
 - (NSString *)diagnosticReport {
     NSMutableString *s = [NSMutableString string];
-    [s appendFormat:@"模式=路径重定向(R154，导入表定位+链式接管，不搬目录)\n"];
+    [s appendFormat:@"模式=路径重定向(默认) / 目录交换(仅 van_redirect_on=NO 显式关闭)\n"];
     [s appendString:CalenorVANRedirectReport()];
+    [s appendString:@"说明：R158 稳定模式默认停用重定向；真实读取命中>0 才代表游戏实际经重定向读到包；auth/签名槽跳过是防 arm64e PAC 闪退。\n"];
+    [s appendFormat:@"重定向开关 van_redirect_on=%d（默认开；关=目录交换） cleanCacheOnSwitch=%d\n", CLNVanRedirectEnabled() ? 1 : 0, CLNVanCleanCacheOnSwitch() ? 1 : 0];
     [s appendFormat:@"active=%@ pending=%@ 默认=%d\n", [self activeID], [self pendingID].length ? [self pendingID] : @"(无)", [self isUsingDefaultClient] ? 1 : 0];
     [s appendFormat:@"overlay=%@\n", [self overlaySummary]];
     BOOL legacy = CLNDirExists([self originalDir]) && CLNDirNonEmpty([self originalDir]);
     [s appendFormat:@"旧版original_base残留=%d\n", legacy ? 1 : 0];
+    NSString *baseDbg = [self basePackPath] ?: @"(未找到)";
+    [s appendFormat:@"base=%@\nbaseManifest=%@\nactiveMetaName=%@\norigManifest=%@\njournal=%d\n",
+     baseDbg, CLNManifestName(baseDbg) ?: @"(nil)", [self displayNameForPackID:[self activeID]] ?: @"(nil)",
+     CLNManifestName([self originalDir]) ?: @"(nil)", [[NSFileManager defaultManager] fileExistsAtPath:[self journalPath]] ? 1 : 0];
     NSArray<NSDictionary<NSString *, id> *> *ps = [self packs];
     [s appendFormat:@"已导入包(%lu): ", (unsigned long)ps.count];
     for (NSDictionary *p in ps) [s appendFormat:@"%@[%@] ", p[@"name"], p[@"id"]];
@@ -410,10 +436,14 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
     NSString *src = toOriginal ? orig : [packs stringByAppendingPathComponent:pending];
     if (toOriginal) {
         if (!CLNDirExists(orig)) {
+            if (![activeBefore isEqualToString:kVANOriginalID]) {
+                // 当前 base 是导入包，却没有 original_base 备份：不能把 active 改成默认来“假装切回”。
+                return @{ @"ok": @NO, @"message": @"默认客户端备份不存在（original_base 缺失），未切回；请先保留当前客户端或重装默认资源", @"active": activeBefore };
+            }
             // 还没切过 / 已经恢复过：base 就是默认客户端 → 幂等成功
             return @{ @"ok": @YES, @"message": @"客户端已切换（当前为默认客户端）", @"active": kVANOriginalID, @"verified": @YES, @"manifest": CLNManifestName(base) ?: @"" };
         }
-        if (!CLNDirNonEmpty(orig)) return @{ @"ok": @NO, @"message": @"默认客户端备份不完整，保持当前资源", @"active": activeBefore };
+        if (!CLNDirNonEmpty(orig) || CLNManifestName(orig) == nil) return @{ @"ok": @NO, @"message": @"默认客户端备份不完整（缺少 manifest），保持当前资源", @"active": activeBefore };
     } else {
         if (!CLNDirExists(src)) return @{ @"ok": @NO, @"message": @"目标客户端文件不存在，保持当前资源", @"active": activeBefore };
         if (CLNManifestName(src) == nil) return @{ @"ok": @NO, @"message": @"客户端包结构不完整（缺少 manifest），保持当前资源", @"active": activeBefore };
@@ -426,7 +456,7 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
     if (toOriginal) {
         // 当前生效的是导入包：base 归位到 packs/<active>，默认备份移回 base
         NSString *dest = [packs stringByAppendingPathComponent:activeBefore];
-        if ([activeBefore isEqualToString:kVANOriginalID] || CLNDirExists(dest)) {
+        if ([activeBefore isEqualToString:kVANOriginalID] || [activeBefore hasPrefix:@"__legacy"] || CLNDirExists(dest)) {
             dest = [trash stringByAppendingPathComponent:trashStamp];
         }
         if (CLNDirExists(dest)) dest = [trash stringByAppendingPathComponent:[NSString stringWithFormat:@"old_%@", NSUUID.UUID.UUIDString]];
@@ -434,11 +464,15 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
         [steps addObject:@{ @"from": orig, @"to": base }];
     } else {
         if (!CLNDirExists(orig)) {
-            // 首次切换 / 从默认出发：当前 base 备份为 original_base
+            // 首次切换只允许从“默认客户端”出发；若当前已是导入包却没有默认备份，绝不能拿它冒充默认。
+            if (![activeBefore isEqualToString:kVANOriginalID]) {
+                return @{ @"ok": @NO, @"message": @"默认客户端备份缺失（original_base 缺失），不能把当前导入包当默认备份；请先保留当前客户端或恢复默认备份", @"active": activeBefore };
+            }
+            // 从默认出发：当前 base 备份为 original_base
             [steps addObject:@{ @"from": base, @"to": orig }];
         } else {
             NSString *dest = [packs stringByAppendingPathComponent:activeBefore];
-            if ([activeBefore isEqualToString:kVANOriginalID] || CLNDirExists(dest)) {
+            if ([activeBefore isEqualToString:kVANOriginalID] || [activeBefore hasPrefix:@"__legacy"] || CLNDirExists(dest)) {
                 dest = [trash stringByAppendingPathComponent:trashStamp];
             }
             [steps addObject:@{ @"from": base, @"to": dest }];
@@ -556,22 +590,28 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
         NSLog(@"[CalenorVAN] recover: rolled=%ld failed=%ld", (long)rolled, (long)failed);
     }
     BOOL repaired = NO;
+    BOOL repairedFromOrig = NO;
+    NSString *repairedActive = kVANOriginalID;
     if (base.length && !CLNDirExists(base)) {
         if (CLNDirExists(orig) && CLNDirNonEmpty(orig)) {
-            if ([fm moveItemAtPath:orig toPath:base error:nil]) repaired = YES;
+            if ([fm moveItemAtPath:orig toPath:base error:nil]) { repaired = YES; repairedFromOrig = YES; }
+        } else if (CLNDirNonEmpty(orig)) {
+            // 备份残缺（有目录但没内容）不能当默认恢复
         } else {
             NSString *active = [self activeID];
             NSString *packDir = [packs stringByAppendingPathComponent:active];
             if (![active isEqualToString:kVANOriginalID] && CLNDirExists(packDir)) {
-                if ([fm moveItemAtPath:packDir toPath:base error:nil]) repaired = YES;
+                if ([fm moveItemAtPath:packDir toPath:base error:nil]) {
+                    repaired = YES; repairedFromOrig = NO; repairedActive = active;
+                }
             }
         }
         if (repaired) {
             NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
-            [ud setObject:kVANOriginalID forKey:kVANActiveKey];
+            [ud setObject:repairedActive forKey:kVANActiveKey];
             [ud removeObjectForKey:kVANPendingKey];
             [ud synchronize];
-            NSLog(@"[CalenorVAN] recover: base 缺失，已把默认客户端目录移回 base");
+            NSLog(@"[CalenorVAN] recover: base 缺失，已恢复目录；active=%@ fromOrig=%d", repairedActive, repairedFromOrig ? 1 : 0);
         }
     }
     return @{ @"ok": @(base.length && CLNDirExists(base)),
@@ -595,14 +635,13 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
 }
 
 - (void)syncRedirectOverlay {
-    NSString *active = [self activeID];
-    if ([active isEqualToString:kVANOriginalID]) {
+    if (!CLNVanRedirectEnabled()) {
         CalenorVANRedirectSetOverlay(NULL);
         return;
     }
-    if (!CalenorVANRedirectAvailable()) {
+    NSString *active = [self activeID];
+    if ([active isEqualToString:kVANOriginalID]) {
         CalenorVANRedirectSetOverlay(NULL);
-        CalenorDiagLog(@"VAN", @"路径重定向未就绪（核心槽不足），overlay 关闭；active=%@ 暂不生效", active);
         return;
     }
     NSString *packDir = [[self packsDir] stringByAppendingPathComponent:active];
@@ -632,20 +671,51 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
             [self syncRedirectOverlay];
             return @{ @"ok": @YES, @"message": @"无待切换", @"active": active };
         }
-        CalenorDiagLog(@"VAN", @"apply 开始 pending=%@ active=%@", pending, active);
+        CalenorDiagLog(@"VAN", @"apply 开始 pending=%@ active=%@ redirect=%d", pending, active, CLNVanRedirectEnabled() ? 1 : 0);
         if ([pending isEqualToString:active]) {
             [ud removeObjectForKey:kVANPendingKey];
             [ud synchronize];
             [self syncRedirectOverlay];
             return @{ @"ok": @YES, @"message": @"已是当前客户端", @"active": active };
         }
-        if (![pending isEqualToString:kVANOriginalID] && !CalenorVANRedirectAvailable()) {
+
+        if (!CLNVanRedirectEnabled()) {
+            // R160：默认稳定模式不装 GOT 重定向；改用可回滚目录交换（只动沙盒 resource_packs/vanilla_netease）。
+            // 旧版 R153~R159 默认关闭重定向后 apply 直接拒绝，所以“切换”看起来是空壳；这里改走真实交换。
+            NSString *base = [self basePackPath];
+            if (!base.length || !CLNDirExists(base)) {
+                [ud removeObjectForKey:kVANPendingKey];
+                [ud synchronize];
+                CalenorDiagLog(@"VAN", @"apply 失败：未找到游戏资源包目录 base=%@", base ?: @"(nil)");
+                return @{ @"ok": @NO, @"message": @"未找到游戏资源包目录，无法切换（诊断页看 basePackPath）", @"active": active };
+            }
+            NSDictionary *res = [self clnSwitchPending:pending activeBefore:active base:base orig:[self originalDir]
+                                                 packs:[self packsDir] trash:[self trashDir] journal:[self journalPath]];
+            if (![res[@"ok"] boolValue]) {
+                CalenorDiagLog(@"VAN", @"apply 目录交换失败: %@", res[@"message"] ?: @"");
+                return res;
+            }
+            [ud setObject:pending forKey:kVANActiveKey];
             [ud removeObjectForKey:kVANPendingKey];
             [ud synchronize];
-            CalenorDiagLog(@"VAN", @"apply 失败：路径重定向未就绪（核心槽不足），保持当前客户端 active=%@", active);
-            return @{ @"ok": @NO, @"message": @"路径重定向未就绪，保持当前客户端", @"active": active };
+            [self syncRedirectOverlay];
+            NSDictionary *cacheRes = CLNVanCleanCacheOnSwitch() ? [[CalenorResourceInjector shared] cleanGameCache]
+                                                                 : @{ @"ok": @NO, @"message": @"已关闭（防止误清游戏设置）" };
+            BOOL toOriginal = [pending isEqualToString:kVANOriginalID];
+            NSString *msg = toOriginal ? @"已切回默认客户端，重启游戏后生效" : @"客户端已切换，重启游戏后生效";
+            CalenorDiagLog(@"VAN", @"apply(目录交换) 成功 active=%@ cache=%d base=%@", [self activeID], [cacheRes[@"ok"] boolValue] ? 1 : 0, base);
+            NSLog(@"[CalenorVAN] apply(dirswap) OK active=%@ cache=%d", [self activeID], [cacheRes[@"ok"] boolValue] ? 1 : 0);
+            return @{ @"ok": @YES, @"message": msg, @"active": [self activeID], @"verified": @YES };
         }
+
+        // 以下为显式开启 van_redirect_on=YES 时的路径重定向模式（原 R153/R154 行为）。
         if (![pending isEqualToString:kVANOriginalID]) {
+            if (CalenorVANRedirectSlotCount() <= 0) {
+                [ud removeObjectForKey:kVANPendingKey];
+                [ud synchronize];
+                CalenorDiagLog(@"VAN", @"apply 失败：文件读取重定向未安装（slot=0），保持当前客户端 active=%@", active);
+                return @{ @"ok": @NO, @"message": @"文件读取重定向未安装（系统限制或安全页），未切换，保持当前客户端", @"active": active };
+            }
             NSString *packDir = [[self packsDir] stringByAppendingPathComponent:pending];
             if (!CLNDirExists(packDir) || !CLNDirNonEmpty(packDir)) {
                 [ud removeObjectForKey:kVANPendingKey];
@@ -664,10 +734,11 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
         [ud removeObjectForKey:kVANPendingKey];
         [ud synchronize];
         [self syncRedirectOverlay];
-        NSDictionary *cacheRes = [[CalenorResourceInjector shared] cleanGameCache];
+        NSDictionary *cacheRes = CLNVanCleanCacheOnSwitch() ? [[CalenorResourceInjector shared] cleanGameCache]
+                                                             : @{ @"ok": @NO, @"message": @"已关闭（防止误清游戏设置）" };
         CalenorDiagLog(@"VAN", @"apply 成功 active=%@（路径重定向）overlay=%@ cache=%d", [self activeID], [self overlaySummary], [cacheRes[@"ok"] boolValue] ? 1 : 0);
-        NSLog(@"[CalenorVAN] apply OK active=%@ redirect=%@ cache=%d", [self activeID], [self overlaySummary], [cacheRes[@"ok"] boolValue]);
-        return @{ @"ok": @YES, @"message": ([pending isEqualToString:kVANOriginalID] ? @"客户端已切换（当前为默认客户端）" : @"客户端已切换"), @"active": [self activeID] };
+        NSLog(@"[CalenorVAN] apply OK active=%@ redirect=%@ cache=%d", [self activeID], [self overlaySummary], [cacheRes[@"ok"] boolValue] ? 1 : 0);
+        return @{ @"ok": @YES, @"message": ([pending isEqualToString:kVANOriginalID] ? @"客户端已切换（当前为默认客户端）" : @"客户端已切换（启动游戏前生效）"), @"active": [self activeID] };
     }
 }
 
@@ -680,6 +751,23 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
         return NO;
     }
     NSString *active = [self activeID];
+    // R162：active 已是默认时，base 就是当前默认包；遗留的 original_base 是陈年备份，不能拿它覆盖当前 base。
+    if ([active isEqualToString:kVANOriginalID]) {
+        CalenorDiagLog(@"VAN", @"legacyRestore 跳过：active 已是默认，遗留 original_base 不自动覆盖当前 base");
+        return NO;
+    }
+    // R160：目录交换模式下，active 是导入包、base 就是该包、original_base 是默认备份，这是正常状态，绝不能当旧残留还原。
+    if (![active isEqualToString:kVANOriginalID] && CLNDirExists(base) && CLNDirNonEmpty(base)) {
+        NSString *gotName = CLNManifestName(base);
+        NSDictionary *activeMeta = CLNReadJSONDict([self metaPathForID:active]);
+        NSString *wantName = [activeMeta[@"name"] isKindOfClass:NSString.class] ? activeMeta[@"name"] : nil;
+        BOOL nameOK = (gotName != nil) && (gotName.length == 0 || wantName.length == 0 || [gotName isEqualToString:wantName]);
+        if (nameOK) {
+            CalenorDiagLog(@"VAN", @"legacyRestore 跳过：当前为目录交换正常态 active=%@ base=%@ manifest=%@", active, base, gotName);
+            return NO;
+        }
+        CalenorDiagLog(@"VAN", @"legacyRestore 注意：active=%@ 但 base manifest=%@ 与 meta name=%@ 不一致，按旧残留处理", active, gotName ?: @"(nil)", wantName ?: @"(nil)");
+    }
     NSString *activeBefore = [active isEqualToString:kVANOriginalID] ? @"__legacy_previous__" : active;
     NSDictionary *res = [self clnSwitchPending:kVANOriginalID activeBefore:activeBefore base:base
                                           orig:orig packs:[self packsDir] trash:[self trashDir] journal:[self journalPath]];
@@ -698,16 +786,25 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
 
 - (void)activateRedirectAtStartup {
     @synchronized(self) {
-        [self legacyRestoreIfNeeded];
-        int slots = CalenorVANRedirectInstall();
+        // R162：启动时无条件做一次幂等恢复（有 journal 回滚；无 journal 只修复 base 缺失），不再以 journal 存在为前提。
+        [self recoverInterruptedSwitch];
+        // R163：启动时绝不自动做 legacy 还原——否则 active=导入包、base 已是该包时可能因 meta/manifest 不一致被静默换回默认，表现为“看似切换成功，重启却还是默认”。只保留诊断页“一键恢复默认”手动兜底。
+        if (CLNDirExists([self originalDir]) && CLNDirNonEmpty([self originalDir])) {
+            CalenorDiagLog(@"VAN", @"启动时检测到 original_base 残留，但不自动还原（active=%@）", [self activeID]);
+        }
+        BOOL redirectEnabled = CLNVanRedirectEnabled();
+        int slots = redirectEnabled ? CalenorVANRedirectInstall() : 0;
+        if (!redirectEnabled) CalenorVANRedirectSetOverlay(NULL);
         NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
         if ([ud stringForKey:kVANPendingKey].length) {
             [ud removeObjectForKey:kVANPendingKey];
             [ud synchronize];
         }
         [self syncRedirectOverlay];
-        CalenorDiagLog(@"VAN", @"activateRedirectAtStartup R154: 槽=%d ready=%d active=%@ overlay=%@", slots, CalenorVANRedirectAvailable() ? 1 : 0, [self activeID], [self overlaySummary]);
-        NSLog(@"[CalenorVAN] redirect installed slots=%d ready=%d active=%@ overlay=%@", slots, CalenorVANRedirectAvailable() ? 1 : 0, [self activeID], [self overlaySummary]);
+        CalenorDiagLog(@"VAN", @"activateRedirectAtStartup: 稳定模式=%@ 槽=%d active=%@ overlay=%@",
+                       redirectEnabled ? @"关(默认)" : @"开", slots, [self activeID], [self overlaySummary]);
+        NSLog(@"[CalenorVAN] redirect enabled=%d installed slots=%d active=%@ overlay=%@",
+              redirectEnabled ? 1 : 0, slots, [self activeID], [self overlaySummary]);
     }
 }
 
@@ -722,9 +819,7 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
     @synchronized(self) {
         if (!url) return @{ @"ok": @NO, @"message": @"没有选择文件" };
         NSString *name = url.lastPathComponent ?: @"";
-        NSString *ext = name.pathExtension.lowercaseString;
-        if (![ext isEqualToString:@"jjs"] && ![ext isEqualToString:@"van"])
-            return @{ @"ok": @NO, @"message": @"只支持 .JJS 客户端包" };
+        // R160：不再用扩展名一刀切（用户导入的客户端包可能叫 .zip/.JJS/.VAN/其他）；是 zip 就解，不是 zip 会明确报错。
         BOOL scoped = [url startAccessingSecurityScopedResource];
         NSString *tmpZip = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"calenor_import_%@.jjs", NSUUID.UUID.UUIDString]];
         NSError *err = nil;
@@ -733,11 +828,11 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
         if (!copied) return @{ @"ok": @NO, @"message": [NSString stringWithFormat:@"读取失败：%@", err.localizedDescription ?: @"无法复制"] };
         NSString *tmpDir = [[CalenorResourceInjector shared] extractVANArchiveAtPath:tmpZip error:&err];
         [[NSFileManager defaultManager] removeItemAtPath:tmpZip error:nil];
-        if (!tmpDir.length) return @{ @"ok": @NO, @"message": [NSString stringWithFormat:@"解包失败：%@", err.localizedDescription ?: @"不是有效 .van"] };
+        if (!tmpDir.length) return @{ @"ok": @NO, @"message": [NSString stringWithFormat:@"导入失败：%@（客户端包后缀 .jjs，小写）", err.localizedDescription ?: @"不是有效的压缩包"] };
         NSString *root = [[CalenorResourceInjector shared] findVANPackRootInDirectory:tmpDir];
         if (!root.length || ![[CalenorResourceInjector shared] looksLikeVANPackRoot:root]) {
             [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
-            return @{ @"ok": @NO, @"message": @"不是有效客户端 .JJS：缺少 manifest.json / pack_manifest.json" };
+            return @{ @"ok": @NO, @"message": @"导入失败：压缩包里没有找到客户端资源包（缺少 manifest.json / pack_manifest.json）" };
         }
         NSString *packID = [NSUUID.UUID.UUIDString lowercaseString];
         NSString *dest = [[self packsDir] stringByAppendingPathComponent:packID];
@@ -789,12 +884,45 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
 - (NSDictionary<NSString *, id> *)forceRestoreOriginal {
     @synchronized(self) {
         NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+        CalenorVANRedirectSetOverlay(NULL);
+        NSString *active = [self activeID];
+        NSString *base = [self basePackPath];
+        // R162：重定向模式下 base 始终是默认包、没有 original_base；直接清 overlay/active 即可恢复默认，不做目录交换。
+        if (CLNVanRedirectEnabled()) {
+            [ud setObject:kVANOriginalID forKey:kVANActiveKey];
+            [ud removeObjectForKey:kVANPendingKey];
+            [ud synchronize];
+            [self syncRedirectOverlay];
+            if (CLNVanCleanCacheOnSwitch()) [[CalenorResourceInjector shared] cleanGameCache];
+            CalenorDiagLog(@"VAN", @"forceRestoreOriginal(重定向模式) 成功：已清 overlay 并回到默认");
+            return @{ @"ok": @YES, @"message": @"已恢复默认客户端" };
+        }
+        // R160：目录交换态 → 用同一个事务交换回默认客户端（base 回 packs/active，original_base 回 base）。
+        if (![active isEqualToString:kVANOriginalID] && base.length && CLNDirExists(base)) {
+            NSDictionary *res = [self clnSwitchPending:kVANOriginalID activeBefore:active base:base
+                                                  orig:[self originalDir] packs:[self packsDir]
+                                                 trash:[self trashDir] journal:[self journalPath]];
+            if ([res[@"ok"] boolValue]) {
+                [ud setObject:kVANOriginalID forKey:kVANActiveKey];
+                [ud removeObjectForKey:kVANPendingKey];
+                [ud synchronize];
+                [self syncRedirectOverlay];
+                if (CLNVanCleanCacheOnSwitch()) [[CalenorResourceInjector shared] cleanGameCache];
+                CalenorDiagLog(@"VAN", @"forceRestoreOriginal(目录交换) 成功 base=%@", base);
+                return @{ @"ok": @YES, @"message": @"已恢复默认客户端" };
+            }
+            CalenorDiagLog(@"VAN", @"forceRestoreOriginal 目录交换失败: %@", res[@"message"] ?: @"");
+        }
+        BOOL legacy = [self legacyRestoreIfNeeded];
+        if (![active isEqualToString:kVANOriginalID] && !legacy) {
+            CalenorDiagLog(@"VAN", @"forceRestoreOriginal 失败：original_base 缺失且无法还原 active=%@", active);
+            return @{ @"ok": @NO, @"message": @"恢复失败：未找到默认客户端备份（original_base）", @"active": active };
+        }
         [ud setObject:kVANOriginalID forKey:kVANActiveKey];
         [ud removeObjectForKey:kVANPendingKey];
         [ud synchronize];
         [self syncRedirectOverlay];
-        BOOL legacy = [self legacyRestoreIfNeeded];
-        [[CalenorResourceInjector shared] cleanGameCache];
+        if (CLNVanCleanCacheOnSwitch()) [[CalenorResourceInjector shared] cleanGameCache];
         CalenorDiagLog(@"VAN", @"forceRestoreOriginal: 已切回默认客户端（重定向已关）legacy还原=%d", legacy ? 1 : 0);
         return @{ @"ok": @YES, @"message": @"已恢复默认客户端" };
     }
@@ -818,21 +946,22 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
     NSString *abs = [NSString stringWithFormat:@"%@/data/resource_packs/vanilla_netease/textures/ui/icon.png", fakeRoot];
     NSString *rel = @"data/resource_packs/vanilla_netease/textures/ui/icon.png";
     NSString *dir = [NSString stringWithFormat:@"%@/data/resource_packs/vanilla_netease", fakeRoot];
+    NSString *sandbox = @"/var/mobile/Containers/Data/Application/TEST/Library/games/com.netease/resource_packs/vanilla_netease/textures/ui/icon.png";
     NSString *expect = [ov stringByAppendingPathComponent:@"textures/ui/icon.png"];
     NSString *mAbs = CalenorVANRedirectMapPath(abs, ov);
     NSString *mRel = CalenorVANRedirectMapPath(rel, ov);
     NSString *mDir = CalenorVANRedirectMapPath(dir, ov);
-    record([mAbs isEqualToString:expect], @"绝对路径映射");
+    NSString *mSandbox = CalenorVANRedirectMapPath(sandbox, ov);
+    record([mAbs isEqualToString:expect], @"App包路径映射");
     record([mRel isEqualToString:expect], @"相对路径映射");
     record([mDir isEqualToString:ov], @"目录映射");
+    record([mSandbox isEqualToString:expect], @"沙盒路径映射");
     record(CalenorVANRedirectMapPath(@"/tmp/other/foo.txt", ov) == nil, @"非目标路径不拦截");
+    record(CalenorVANRedirectMapPath(@"/x/data/resource_packs/vanilla_netease_extra/a", ov) == nil, @"前缀误判拒绝");
     record(CalenorVANRedirectMapPath(@"data/resource_packs/vanilla_netease/../secret", ov) == nil, @"越界..拒绝");
     record(CalenorVANRedirectMapPath(abs, @"") == nil, @"overlay空不生效");
-    record(CalenorVANRedirectAvailable(), @"重定向核心槽就绪");
-    const char *prev = CalenorVANRedirectOverlay();
-    NSString *prevCopy = prev ? [NSString stringWithUTF8String:prev] : nil;
-    CalenorVANRedirectSetOverlay(ov.fileSystemRepresentation);
-    void *fv = CalenorVANRedirectTestFopen(rel.UTF8String, "rb");
+    // R154：用显式 overlay 测包装 fopen，不再临时改全局 overlay（避免干扰游戏实时读资源）
+    void *fv = CalenorVANRedirectTestFopenWithOverlay(rel.UTF8String, "rb", ov.fileSystemRepresentation);
     char buf[32] = {0};
     BOOL readOK = NO;
     if (fv) {
@@ -842,7 +971,12 @@ static NSString *CLNFindDirNamedInRoot(NSString *root, NSString *needle, NSInteg
         readOK = (n == 6 && strncmp(buf, "client", 6) == 0);
     }
     record(readOK, @"fopen重定向读客户端");
-    CalenorVANRedirectSetOverlay(prevCopy.length ? prevCopy.UTF8String : NULL);
+    int slots = CalenorVANRedirectSlotCount();
+    if (CLNVanRedirectEnabled()) {
+        record(slots > 0, [NSString stringWithFormat:@"GOT槽已安装(%d)", slots]);
+    } else {
+        record(YES, @"稳定模式：重定向默认关闭");
+    }
     record(CalenorVANRedirectReport().length > 0, @"重定向报告可读");
     [fm removeItemAtPath:ov error:nil];
     NSDictionary *result = @{ @"ok": @(allOK), @"detail": [log componentsJoinedByString:@"; "], @"time": @([[NSDate date] timeIntervalSince1970]) };
