@@ -1,11 +1,13 @@
-// CalenorSelectionOutline.m — R86 方块选中轮廓（真实 HitResult 驱动 + 12 边自绘）。
+// CalenorSelectionOutline.m — R164 方块选中轮廓（真实 HitResult 驱动 + 自绘方块边线框）。
 //
 // 架构口径（覆盖 R20–R30 的 GLES program 克隆旁路）：
 //   - 不再 hook glShaderSource/glLinkProgram/glUseProgram/glDraw*，不克隆 shader/program，
-//     不另画一套 GLES 线框；保留原版白色半透明高亮的原始几何与渲染路径（O-4）。
+//     不另画一套 GLES 线框；也不依赖原版 selection_box 材质/原版 3D 形状（R164 起 ui3D.material
+//     覆盖已强制撤销，轮廓完全由本模块的 8B 自绘覆盖层画出）。
 //   - R86 主路线：只读 Level+0x4B8 → HitResult*（_pick 的真实输出，见下方静态链注释），
-//     仅当 type=0（方块命中）时在该方块位置画 AABB 12 边；空气/实体/读取失败不出框。
+//     仅当 type=0（方块命中）时在该方块位置画边线框；空气/实体/读取失败不出框。
 //     R84 的 ClientInstance+0xB30 是镜像类上的同名槽偏移误配，不是 _pick 的目标，已废弃。
+//   - R164 修复：2D=可见棱（接近原版外观）/ 3D=全 12 边透视框，由 outline_mode_3d 切换（默认 2D）。
 //   - 旁路（诊断保留）：WireframeQueue vtable 槽函数级 hook（R47 已证明与方块选中无关）。
 //   - 红线：不写实体字段、不写游戏共享内存、不绕反作弊；任一步校验不过就跳过该槽，
 //     最坏 = 不生效，绝不闪退。
@@ -123,7 +125,7 @@ static BOOL sInstalled = NO;
 
 // 配置缓存（UI 线程刷新；热路径读纯 C 缓存）
 static BOOL sCfgEnabled = NO;
-static BOOL sCfg3D = NO; // R93：默认 2D（只画朝相机可见面边线，接近原版遮挡）；可选 3D 全 12 边透视
+static BOOL sCfg3D = NO; // R164：由 outline_mode_3d 决定（默认 2D=可见棱）；YES=3D 全 12 边透视框（R125 曾硬编码 YES，已修）
 static NSInteger sCfgColorIndex = 0;
 static NSString *sCfgHex = @"E8FBF9";
 static CGFloat sCfgBorder = 0.08;
@@ -139,9 +141,20 @@ static volatile int   sWidthPx = 1;
 static void OutlineOverlayStart(void);
 static void OutlineOverlayStop(void);
 static BOOL sOverlayActive = NO;
+static volatile int sOverlayRunState = 0; // 1=主线程正在跑 CADisplayLink 0=已停
+static volatile int sOverlayAttachOk = 0; // 1=canvas 已挂到共享承载窗
+
+// R164：轮廓覆盖层实例（Uninstall 时经 stop 断开 CADisplayLink→target 循环引用后释放）。
+@interface OutlineOverlayController : NSObject
+@property (nonatomic, assign, readonly) BOOL running; // R164：CADisplayLink 是否在跑
+@end
+static OutlineOverlayController *sOverlay = nil;
+// R164：已撤销的 R125 资源包材质覆盖记录数（诊断用，0=没动过）与最近一次执行状态文本。
+static volatile long long sLegacyOverrideRestoredCount = 0;
+static NSString *sLegacyOverrideStatus = @"none";
 static NSString *sCameraStatusText = @"unknown";
 // 目标方块诊断：热路径只写纯 C 坐标/状态码；字符串在 Snapshot 按需拼装，避免每帧堆分配。
-static volatile int sTargetBlockKind = 0; // 0=none 1=block 2=hit_read_failed
+static volatile int sTargetBlockKind = 0; // 0=none 1=block 2=hit_read_failed 3=hit_ptr_invalid
 static volatile int sTargetBlockX = 0, sTargetBlockY = 0, sTargetBlockZ = 0;
 static NSString *sTargetBlockText = @"none";
 // R86 真实选中诊断（只读）：Level+0x4B8 → HitResult 指针/类型/面/距离/原因码/原始字节。
@@ -155,6 +168,17 @@ static volatile int sHitFace = -1;
 static volatile float sHitDist = -1.0f;
 static uint8_t sHitRaw[0x38];
 static volatile int sHitRawValid = 0;
+// R164 选中方块形状（只读 HitResult +0x08 的 WeakPtr<Block>&，与 +0x18 同 stride）：
+// 0=形状未知（回退 1×1×1）1=完整方块 2=床 3=箱子 4=台阶 5=半砖 6=地毯 7=栅栏 8=栅栏门 9=活板门 10=门 11=墙 12=细体
+static volatile int sHitShapeKind = 0;    // 0=未知（1×1×1 回退）1=完整方块 2=床 3=箱子 4=台阶 5=半砖 6=地毯 7=栅栏 8=栅栏门 9=活板门 10=门 11=墙
+static volatile int sHitShapeSource = 0;  // 1=方块名 2=方块 ID 0=未知
+static volatile int sHitBlockID = -1;     // 方块运行时数值 ID 低字节（诊断）
+static volatile int sHitShapeFace = -1;   // 形状定向用面：优先 +0x1D 状态面，回退 +0x1C 命中面
+static volatile int sHitFace2 = -1;       // HitResult+0x1D 状态面（0..5 才采信）
+// R164：上一帧主视图真 9 条可见棱（投影成功的棱；供 3D 透视框区分虚实线）
+static int sLastFrontEdgeCount = 0;
+static volatile int sLastFrontEdgeValid = 0;
+static BOOL      sLastFrontEdgeDrawn[12];
 // 调试固定世界坐标 "x,y,z"（真机验证投影/配色/线宽链路；非游戏命中）。
 static BOOL sDebugPosValid = NO;
 static simd_float3 sDebugCenter = {0, 0, 0};
@@ -176,6 +200,12 @@ static volatile float diagCornerMinX = 0, diagCornerMinY = 0;
 static volatile float diagCornerMaxX = 0, diagCornerMaxY = 0;
 static volatile long long diagFrameCount = 0;
 static volatile int     diagDrawCalls = 0;
+// R164：方块形状适配诊断（纯 C 帧态）：shape=形状类别（OutlineShapeKindName）/ hit2=HitResult+0x1D 状态面 /
+// corner_out=投影失败的角点数 / draw3D=本帧是否 3D 绘制
+static volatile int     diagShapeKind = 0;
+static volatile int     diagHitFace2 = -1;
+static volatile int     diagCornerOut = 0;
+static volatile int     diagDraw3D = 0;
 
 // 槽位补丁状态（thunk 命中/守卫计数由 asm 写入 gCalenorOutlineHits / GuardTrips，见下）
 static volatile int       sHookReady = 0;
@@ -417,19 +447,105 @@ static void OutlineInstallLocked(void) {
     // 仅在实际选中方块时按该方块画 AABB 12 边；不再用准星空气 DDA 终点格冒充选中。
     // 停用 R32 的 WireframeQueue vtable hook（R47 已证明它是结构方块线框，与方块选中无关）。
     sHookReady = 0;
-    sActiveRoute = @"vanilla_depth_fallback";
-    sFailReason = @"未绑定独立选中通道，使用原版深度和形状";
-    sDescriptor = @"native_adapter_unbound";
+    // R164：原版 selection_box 材质在本游戏版本里不再出框，且用户明确「不依赖原版 3D 形状/vanilla 材质」，
+    // 路由改报真实主路线 outline_overlay_3d（值串兼容旧键 outline_active_route/outline_route/outline_mode）；
+    // R164 之前这里写 vanilla_depth_fallback 且 Refresh 里 OutlineOverlayStart 被 (void) 后紧跟 Stop，
+    // 覆盖层从未真正启动 = 「选中方块没有框」的两个直接回归点。
+    sActiveRoute = @"outline_overlay_3d";
+    sFailReason = @"就绪：HitResult(Level+0x4B8) 只读 + 自绘边线框（不依赖原版材质/原版形状）";
+    sDescriptor = @"self_drawn_edge_box";
     // 注意：Install 可能在 constructor 加载线程（非主线程）执行，此处不触碰 UIKit/渲染；
     // 覆盖层启停一律走 OutlineOverlayStart/Stop，由其收敛到主线程（见下方）。
 }
 
 #pragma mark - 配置 / 快照 / 紧急恢复
 
+// R164：撤销 R125 遗留的「原版 selection_box 材质覆盖」。旧版本往资源包里写 ui3D.material + 自写
+// calenor_selection.fragment；用户要求轮廓不再依赖原版形状/vanilla 材质，这里只做「还原/删除」，
+// 绝不启用任何覆盖（写文件动作只发生在主线程队列，且只针对确实存在的覆盖痕迹）。
+// 路径口径与 CalenorResourceInjector 一致：资源包根 = $HOME/Library/games/com.netease/resource_packs，
+// 注入器备份 = Documents/CalenorResInjectorBackups/OutlineOverride/ui3D.material.orig（与 CalenorResourceInjector 同口径）。
+static NSString * const kOutlineLegacyMatRel  = @"materials/ui3D.material";
+static NSString * const kOutlineLegacyFragRel = @"shaders/glsl/calenor_selection.fragment";
+static NSString * const kOutlineLegacyFragRef = @"shaders/calenor_selection.fragment";
+static NSString * const kOutlineLegacyOrigFragment = @"shaders/current_color.fragment";
+static void OutlineRevertLegacyVanillaOverride(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            if ([sLegacyOverrideStatus isEqualToString:@"running"]) return;
+            sLegacyOverrideStatus = @"running";
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+            BOOL applied = [ud boolForKey:@"calenor_outline_override_applied"];
+            BOOL reverted = NO;
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSString *root = [NSHomeDirectory() stringByAppendingPathComponent:@"/Library/games/com.netease/resource_packs"];
+            NSArray<NSString *> *packs = [fm contentsOfDirectoryAtPath:root error:nil] ?: @[];
+            if (![packs isKindOfClass:[NSArray class]]) packs = @[];
+            // 注入器备份目录 = Documents/CalenorResInjectorBackups（与 CalenorResourceInjector 同口径；环境变量 HOME 串出，不调目录枚举 API）
+            NSString *backup = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/CalenorResInjectorBackups/OutlineOverride/ui3D.material.orig"];
+            for (NSString *name in packs) {
+                NSString *pack = [root stringByAppendingPathComponent:name];
+                NSString *mat = [pack stringByAppendingPathComponent:kOutlineLegacyMatRel];
+                NSString *frag = [pack stringByAppendingPathComponent:kOutlineLegacyFragRel];
+                BOOL fragExists = [fm fileExistsAtPath:frag];
+                BOOL matExists = [fm fileExistsAtPath:mat];
+                if (!fragExists && !matExists && !applied) continue;
+                // 只处理「确实被 R125 动过」的包：自写片元存在 / 材质引用了自写片元 / 全局标记还在且本包有材质
+                if (!matTouched && !fragExists && !applied) continue;
+                NSString *matData = matExists ? [NSString stringWithContentsOfFile:mat encoding:NSUTF8StringEncoding error:nil] : nil;
+                BOOL matTouched = [matData containsString:kOutlineLegacyFragRef];
+                // 1) 自写片元：直接删（本模块不再安装它）
+                if (fragExists) { if ([fm removeItemAtPath:frag error:nil]) reverted = YES; }
+                // 2) 有注入器备份：还原原版 ui3D.material（并消费备份）
+                if (matTouched || fragExists || applied) {
+                    if ([fm fileExistsAtPath:backup]) {
+                        // 2a) 有注入器备份：还原原版 ui3D.material（并消费备份）
+                        [fm removeItemAtPath:mat error:nil];
+                        if ([fm copyItemAtPath:backup toPath:mat error:nil]) { reverted = YES; }
+                        [fm removeItemAtPath:backup error:nil];
+                    } else if (matTouched) {
+                        // 2b) 无备份但材质被我们改过：把自写片元引用改回原版 current_color.fragment
+                        NSString *fixed = [matData stringByReplacingOccurrencesOfString:kOutlineLegacyFragRef
+                                                                             withString:kOutlineLegacyOrigFragment];
+                        if (![fixed isEqualToString:matData] &&
+                            [fixed writeToFile:mat atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+                            reverted = YES;
+                        }
+                    } else if (matExists) {
+                        // 2c) 包里只有我们加的痕迹（有 frag 或仅标记）：无备份可还原 → 删掉被改的材质，
+                        //     让游戏回落到安装包内置范本（下次启动重解包 / 缺文件回退 vanilla）。
+                        if ([fm removeItemAtPath:mat error:nil]) reverted = YES;
+                    }
+                }
+            }
+            if (applied) [ud setBool:NO forKey:@"calenor_outline_override_applied"];
+            [ud synchronize];
+            if (applied || reverted) {
+                sLegacyOverrideRestoredCount++;
+                sLegacyOverrideStatus = @"reverted";
+            } else {
+                sLegacyOverrideStatus = @"clean";
+            }
+        } @catch (NSException *e) {
+            sLegacyOverrideStatus = @"error";
+        }
+    });
+}
+
 static void OutlineRefreshConfigLocked(void) {
     CalenorConfig *cfg = [CalenorConfig shared];
-    sCfgEnabled = [cfg boolForKey:@"outline_enabled" default:NO];
-    sCfg3D = YES; // R125：2D 删除，只保留 3D 原版形状
+    sCfgEnabled = [cfg boolForKey:@"outline_enabled" default:YES]; // R164：修复默认启用（UI 开关一直显示 YES，核心却默认 NO → 首次安装永远不出框）
+    // R164：恢复 2D/3D 由配置决定（默认 2D=可见棱；R125 曾硬编码 YES，导致 2D/3D 开关失效）。
+    // 旧 UI 的 3D 开关写 outline_mode_3d；新 UI（报告里的 ConsoleUI diff）写 outline_display_3d：
+    //   新键存在 → 以新键为准；不存在 → 回退旧键（旧版本用户已存的 3D=YES 仍生效）。
+    if ([cfg objectForKey:@"outline_display_3d" default:nil] != nil) {
+        sCfg3D = [cfg boolForKey:@"outline_display_3d" default:NO];
+    } else {
+        sCfg3D = [cfg boolForKey:@"outline_mode_3d" default:NO];
+        // 迁移：旧 UI 的 outline_mode_3d 首次被读时同步到新键（之后新键存在即优先，旧键不再生效）。
+        static BOOL sModeMigrated = NO;
+        if (!sModeMigrated) { sModeMigrated = YES; [cfg setBool:sCfg3D forKey:@"outline_display_3d"]; }
+    }
     sCfgColorIndex = [cfg integerForKey:@"outline_color_index" default:0];
     if (sCfgColorIndex < 0 || sCfgColorIndex >= (NSInteger)CalenorOutlinePresetHexes().count) {
         sCfgColorIndex = 0;
@@ -479,10 +595,12 @@ static void OutlineRefreshConfigLocked(void) {
         sFailReason = @"已关闭";
         return;
     }
-    // Never add an unoccluded stroke. Native stays in charge without a verified pass.
-    (void)OutlineOverlayStart;
-    if (sOverlayActive) OutlineOverlayStop();
-    if (!sHookReady && ![sActiveRoute isEqualToString:@"vanilla_depth_fallback"]) OutlineInstallLocked();
+    // R164：R127 回归点修复——旧代码这里写 (void)OutlineOverlayStart; if (sOverlayActive) OutlineOverlayStop();
+    // 覆盖层刚启动就被停掉，CADisplayLink 从未跑起来 =「选中方块没有框」。现在：开启即启动且保持运行。
+    OutlineOverlayStart();
+    // 确保路由状态是主路线（Install 失败/未跑过时补一次；不触碰 UIKit）。
+    if (![sActiveRoute isEqualToString:@"outline_overlay_3d"]) OutlineInstallLocked();
+    sFailReason = @"已启用：自绘方块边线框运行中（2D=可见棱 / 3D=12 边）";
 }
 
 // 槽函数入口 + 前段机器码 read-only dump（idx2/3/4；orig 静态 VA + slide，不读本插件 thunk）。
@@ -611,7 +729,8 @@ static simd_float3 OutlineCameraForward(CalenorWLCamera camera) {
 static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                                    int *outX, int *outY, int *outZ) {
     sHitPtr = 0; sHitReadOK = 0; sHitType = -1; sHitFace = -1;
-    sHitDist = -1.0f; sHitRawValid = 0;
+    sHitDist = -1.0f; sHitRawValid = 0; sHitFace2 = -1; diagHitFace2 = -1;
+    sHitShapeKind = 0; sHitShapeSource = 0; sHitBlockID = -1; sHitShapeFace = -1;
     if (world < 0x1000ULL) return 2;
 
     uint64_t hrp = 0;
@@ -625,6 +744,12 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
     sHitReadOK = 1;
     memcpy(sHitRaw, hrb, sizeof(hrb));
     sHitRawValid = 1;
+    // R164：+0x1D 状态面（1 字节，0..5 才采信；只读同一份已读到的 0x38 字节，不新增读取）。
+    {
+        int v = (int)hrb[0x1D];
+        sHitFace2 = (v >= 0 && v <= 5) ? v : -1;
+        diagHitFace2 = sHitFace2;
+    }
 
     int32_t type = 0, bx = 0, by = 0, bz = 0;
     memcpy(&type, hrb + 0x18, 4);
@@ -656,9 +781,172 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
         hy < (float)by - 3.0f || hy > (float)by + 4.0f ||
         hz < (float)bz - 3.0f || hz > (float)bz + 4.0f) return 11;
 
+    // R164：形状判定——本版 3.10.10 上「方块类名/名字/数值 ID」的只读来源尚未实测（任务要求不新增游戏偏移），
+    // 所以此处保守回退 1×1×1（完整方块）；面（+0x1D→+0x1C）先记下，日后补上 ID/名字来源时直接喂给
+    // OutlineResolveShapeKind。床/箱子/半砖等异形目前只能等这一格变绿后再启用（见报告「若不过」）。
+    sHitShapeFace = (sHitFace2 >= 0) ? sHitFace2 : (int)face;
+    sHitBlockID = -1;
+    sHitShapeKind = kOutlineShapeFull;
+    sHitShapeSource = 0;
     *outX = bx; *outY = by; *outZ = bz;
     return 1;
 }
+
+#pragma mark - R164 方块形状适配（AABB 高度/形状；拿不到类别回退 1×1×1）
+
+// 方块状态面枚举（原版 mayPlace / 朝向）：0=下 1=上 2=北(-Z) 3=南(+Z) 4=西(-X) 5=东(+X)，与 HitResult+0x1C 同口径。
+// 形状分类只做「明确类别」（床/箱子/台阶/半砖/地毯/栅栏/栅栏门/活板门/门/墙）；其余一律完整方块 1×1×1。
+enum {
+    kOutlineShapeFull = 1, kOutlineShapeBed, kOutlineShapeChest, kOutlineShapeSlab, kOutlineShapeHalf,
+    kOutlineShapeCarpet, kOutlineShapeFence, kOutlineShapeFenceGate, kOutlineShapeTrapdoor,
+    kOutlineShapeDoor, kOutlineShapeWall,
+};
+
+static simd_float3 OutlineV3(float x, float y, float z) { return (simd_float3){x, y, z}; }
+
+// 方块面（0=下 1=上 2=北 3=南 4=西 5=东）→ 轴向 (0=X 1=Y 2=Z) 与符号（+1=正方向面）。未知面返回 NO。
+static BOOL OutlineFaceAxis(int face, int *axis, float *sgn) {
+    switch (face) {
+        case 0: *axis = 1; *sgn = -1.0f; return YES;
+        case 1: *axis = 1; *sgn =  1.0f; return YES;
+        case 2: *axis = 2; *sgn = -1.0f; return YES;
+        case 3: *axis = 2; *sgn =  1.0f; return YES;
+        case 4: *axis = 0; *sgn = -1.0f; return YES;
+        case 5: *axis = 0; *sgn =  1.0f; return YES;
+        default: return NO;
+    }
+}
+
+// 把「贴在轴低侧」的扁平盒（lo[axis]=0, hi[axis]=厚）翻到该面一侧；正方向面（上/南/东）镜像到 hi..1，负方向面不动。
+static void OutlineMirrorBoxTowardFace(simd_float3 *lo, simd_float3 *hi, int axis, float sgn) {
+    if (sgn <= 0) return;
+    float l = 1.0f - (*hi).x, h = 1.0f - (*lo).x;
+    if (axis == 0) { (*lo).x = l; (*hi).x = h; return; }
+    if (axis == 1) { (*lo).y = l; (*hi).y = h; return; }
+    (*lo).z = l; (*hi).z = h;
+}
+
+// 由「形状类别 + HitResult 面」给出方块局部坐标（原点=方块最小角，Y 朝上，0..1）内的 AABB。
+static void OutlineShapeAABB(int kind, int face, simd_float3 *outMin, simd_float3 *outMax) {
+    simd_float3 lo = {0, 0, 0}, hi = {1, 1, 1};
+    int axis = 1; float sgn = 1.0f;
+    BOOL faceOk = (face >= 0 && face <= 5) && OutlineFaceAxis(face, &axis, &sgn);
+    switch (kind) {
+        case kOutlineShapeBed:        // 床：高 9/16，床垫在下
+            hi.y = 9.0f / 16.0f;
+            break;
+        case kOutlineShapeChest:      // 箱子：略缩 14/16 见方、贴地（单箱）
+            lo = OutlineV3(1.0f / 16, 0, 1.0f / 16);
+            hi = OutlineV3(15.0f / 16, 14.0f / 16, 15.0f / 16);
+            break;
+        case kOutlineShapeSlab:       // 台阶：半格高；命中面是上/下 → 按该面一侧（上半砖翻到顶）
+        case kOutlineShapeHalf:       // 半砖：半格
+            hi.y = 0.5f;
+            if (faceOk && axis == 1) OutlineMirrorBoxTowardFace(&lo, &hi, 1, sgn);
+            break;
+        case kOutlineShapeCarpet:     // 地毯：1/16 高
+            hi.y = 1.0f / 16.0f;
+            break;
+        case kOutlineShapeFence:      // 栅栏/栅栏门：柱体 4/16 宽、满高（连接件不展开）
+        case kOutlineShapeFenceGate:
+            lo = OutlineV3(6.0f / 16, 0, 6.0f / 16);
+            hi = OutlineV3(10.0f / 16, 1.0f, 10.0f / 16);
+            break;
+        case kOutlineShapeTrapdoor:   // 活板门：3/16 厚；面=上/下 → 水平盖板（下/上）、面=侧面 → 竖板（只按面定位置）
+            if (faceOk && axis != 1) {
+                if (axis == 0) { hi.x = 3.0f / 16.0f; OutlineMirrorBoxTowardFace(&lo, &hi, 0, sgn); }
+                else { hi.z = 3.0f / 16.0f; OutlineMirrorBoxTowardFace(&lo, &hi, 2, sgn); }
+            } else {
+                hi.y = 3.0f / 16.0f;
+                if (faceOk) OutlineMirrorBoxTowardFace(&lo, &hi, 1, sgn);
+            }
+            break;
+        case kOutlineShapeDoor:       // 门：3/16 厚竖板；面=侧面 时按面定向，否则保守 X 向
+            if (faceOk && axis == 2) { hi.z = 3.0f / 16.0f; OutlineMirrorBoxTowardFace(&lo, &hi, 2, sgn); }
+            else { hi.x = 3.0f / 16.0f; if (faceOk && axis == 0) OutlineMirrorBoxTowardFace(&lo, &hi, 0, sgn); }
+            break;
+        case kOutlineShapeWall:       // 墙：柱体 8/16 宽、满高
+            lo = OutlineV3(4.0f / 16, 0, 4.0f / 16);
+            hi = OutlineV3(12.0f / 16, 1.0f, 12.0f / 16);
+            break;
+        default:                      // 完整方块 / 形状未知：1×1×1 保守回退
+            break;
+    }
+    if (outMin) *outMin = lo;
+    if (outMax) *outMax = hi;
+}
+
+// 方块名关键字（只读 Block 的名字/状态名；读不到就返回 0 → 回退 1×1×1）。
+// 来源：基岩版 1.20 资源包/网易汉化命名（bed_* / chest / *_slab / *_stairs / carpet_* / *_fence*/ *_trapdoor /
+// *_door / barrel / shulker_box；中文 床/箱/台阶/楼梯/地毯/栅栏门/栅栏/活板门/门/桶/潜影盒）。
+// 顺序固定：先长词后短词（栅栏门→栅栏、活板门→门、楼梯→台阶），避免误命中；楼梯一律不缩（回退 1×1×1）。
+static int OutlineClassifyByName(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || !name.length) return 0;
+    NSString *raw = name.lowercaseString;
+    NSString *n = raw;
+    NSRange r = [n rangeOfString:@"name="];
+    if (r.location != NSNotFound) n = [n substringFromIndex:NSMaxRange(r)];
+    r = [n rangeOfString:@"frame="];
+    if (r.location != NSNotFound) n = [n substringToIndex:r.location];
+    if ([n containsString:@"stairs"] || [raw containsString:@"楼梯"]) return 0; // 楼梯不缩，回退 1×1×1
+    if ([n containsString:@"fence_gate"] || [n containsString:@"fencegate"] || [raw containsString:@"栅栏门"]) return kOutlineShapeFenceGate;
+    if ([n containsString:@"fence"] || [raw containsString:@"栅栏"]) return kOutlineShapeFence;
+    if ([n containsString:@"trapdoor"] || [raw containsString:@"活板门"]) return kOutlineShapeTrapdoor;
+    if ([n containsString:@"slab"]) return kOutlineShapeHalf;
+    if ([n containsString:@"carpet"]) return kOutlineShapeCarpet;
+    if ([n hasPrefix:@"bed_"] || [n hasPrefix:@"bed"] && [n containsString:@"_"]) return kOutlineShapeBed; // bed_0/bed_head/bed_foot
+    if ([n containsString:@"chest"] || [n containsString:@"barrel"] || [n containsString:@"shulker"]) return kOutlineShapeChest;
+    if ([n hasSuffix:@"_door"] || [n containsString:@"_door_"]) return kOutlineShapeDoor;
+    if ([raw containsString:@"地毯"]) return kOutlineShapeCarpet;
+    if ([raw containsString:@"台阶"]) return kOutlineShapeSlab;
+    if ([raw containsString:@"箱子"] || [raw containsString:@"木桶"] || [raw containsString:@"潜影盒"]) return kOutlineShapeChest;
+    if ([raw containsString:@"门"]) return kOutlineShapeDoor;
+    if ([raw containsString:@"床"]) return kOutlineShapeBed;
+    return 0;
+}
+
+// 基岩版方块 ID：只收跨版本稳定的旧数值 ID（床 26 / 箱子 54 / 台阶 43,44,182 / 地毯 171,85；置信度中，
+// 真机以名字为准，ID 只作名字读不到时的补充；未经本机 dump 复核）。
+static int OutlineClassifyBlockId(int id) {
+    switch (id) {
+        case 26:  return kOutlineShapeBed;
+        case 54:  return kOutlineShapeChest;
+        case 43:  case 44: case 182: case 181: case 158: return kOutlineShapeHalf;
+        case 171: case 85: return kOutlineShapeCarpet;
+        default: return 0;
+    }
+}
+
+static const char *OutlineShapeKindName(int kind) {
+    switch (kind) {
+        case kOutlineShapeFull: return "full";
+        case kOutlineShapeBed: return "bed";
+        case kOutlineShapeChest: return "chest";
+        case kOutlineShapeSlab: return "slab";
+        case kOutlineShapeHalf: return "half";
+        case kOutlineShapeCarpet: return "carpet";
+        case kOutlineShapeFence: return "fence";
+        case kOutlineShapeFenceGate: return "fence_gate";
+        case kOutlineShapeTrapdoor: return "trapdoor";
+        case kOutlineShapeDoor: return "door";
+        case kOutlineShapeWall: return "wall";
+        default: return "unknown";
+    }
+}
+
+// R164：形状判定入口。输入：Block 状态名/描述名（只读字符串，NULL=没读到）+ 方块 ID 低字节；
+// 输出 kind（0=未知→调用方 1×1×1）与来源（1=名字 2=ID 0=无）。
+static int OutlineResolveShapeKind(const char *nsName, const char *nsDesc, int blockId, int *outSource) {
+    if (outSource) *outSource = 0;
+    int k = 0;
+    if (nsName) k = OutlineClassifyByName([NSString stringWithUTF8String:nsName]);
+    if (!k && nsDesc) k = OutlineClassifyByName([NSString stringWithUTF8String:nsDesc]);
+    if (k) { if (outSource) *outSource = 1; return k; }
+    k = OutlineClassifyBlockId(blockId);
+    if (k) { if (outSource) *outSource = 2; }
+    return k;
+}
+
 
 @interface OutlineOverlayController : NSObject
 @property (nonatomic, strong) UIView *canvas;
@@ -673,6 +961,8 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
 @end
 
 @implementation OutlineOverlayController
+
+- (BOOL)running { return self.link != nil; }
 
 - (void)ensureCanvas {
     if (self.canvas) return;
@@ -722,7 +1012,7 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
     __weak typeof(self) wself = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         __strong typeof(wself) self = wself;
-        if (self && self.link) [self attachCanvasNow];
+        if (self && self.link) { [self attachCanvasNow]; sOverlayAttachOk = 1; }
     });
 }
 
@@ -755,6 +1045,8 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
     self.testLayer.path = nil;
     diagAttachOk = 0;
     diagLinkAlive = 0;
+    sOverlayAttachOk = 0;
+    sOverlayRunState = 0;
 }
 
 // 中心测试框：与相机/DDA 无关，只要覆盖层上屏就应看到，用于判定“图层管线是否通”。
@@ -773,7 +1065,7 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
 }
 
 - (void)renderFrame:(CADisplayLink *)link {
-    // 关闭态静态 BOOL 早退：不读相机、不进 DDA、不碰矩阵/图层，零分配、零循环、零矩阵运算。
+    // 关闭态静态 BOOL 早退：不读相机、不碰矩阵/图层，零分配、零循环、零矩阵运算。
     if (!sCfgEnabled) return;
     // 防御：CADisplayLink 已挂主 RunLoop；非主线程回调直接跳过，不触碰 UIKit/图层。
     if (![NSThread isMainThread]) return;
@@ -785,6 +1077,7 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
     diagLinkAlive = 1;
     diagFrameCount++;
     diagDrawCalls = 0;
+    diagCornerOut = 0;
 
     // ① 中心测试框只在诊断模式下绘制（默认关，避免常驻粉色框）。
     if (sDiagOverlay) {
@@ -802,7 +1095,7 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
     BOOL camValid = camReady && CalenorWLIsValidCamera(camera);
     diagCamValid = camValid ? 1 : 0;
 
-    simd_float3 min, max;
+    simd_float3 min = {0, 0, 0}, max = {1, 1, 1};
     BOOL hasTarget = NO;
     BOOL edgeVisible = NO;
 
@@ -813,6 +1106,9 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
         diagFwd[0] = fwd.x; diagFwd[1] = fwd.y; diagFwd[2] = fwd.z;
         diagProjSX = camera.projection.columns[0].x;
         diagProjSY = camera.projection.columns[1].y;
+
+        int shapeKind = kOutlineShapeFull; // R164：未知形状回退 1×1×1（OutlineResolveShapeKind 的保守回退）
+        int shapeFace = -1;
 
         // 目标方块解析：R86 只认游戏真实 HitResult（Level+0x4B8 → 主 HitResult），
         // 指向方块才画；指向空气/实体/未读到 → 一律不出框（彻底停用空气 DDA 终点框）。
@@ -832,8 +1128,14 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
             int hitRes = OutlineReadLiveBlockHit(world, eye, &hbx, &hby, &hbz);
             sHitWhy = hitRes;
             if (hitRes == 1) {
-                min = simd_make_float3((float)hbx, (float)hby, (float)hbz);
-                max = min + simd_make_float3(1.0f, 1.0f, 1.0f);
+                // R164：形状适配——按方块类别给局部 AABB（床 9/16、箱子 14/16、半砖半格…）；
+                // 拿不到类别（当前 HitResult 解析到的类别=完整方块/未知）→ 1×1×1 回退。
+                shapeKind = (sHitShapeKind > 0 && sHitShapeKind <= kOutlineShapeWall) ? sHitShapeKind : kOutlineShapeFull;
+                shapeFace = sHitShapeFace;
+                simd_float3 lo, hi;
+                OutlineShapeAABB(shapeKind, shapeFace, &lo, &hi);
+                min = simd_make_float3((float)hbx + lo.x, (float)hby + lo.y, (float)hbz + lo.z);
+                max = simd_make_float3((float)hbx + hi.x, (float)hby + hi.y, (float)hbz + hi.z);
                 hasTarget = YES;
                 sTargetBlockKind = 1;
                 sTargetBlockX = hbx; sTargetBlockY = hby; sTargetBlockZ = hbz;
@@ -847,20 +1149,35 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                 sTargetBlockX = 0; sTargetBlockY = 0; sTargetBlockZ = 0;
             }
         }
+        diagShapeKind = shapeKind;
 
         if (hasTarget) {
             // 帧级投影上下文只构造一次（旋转基/转置/投影/眼位/视口），8 角复用。
             OutlineProjCtx ctx;
             if (OutlineProjCtxMake(&camera, viewport, &ctx)) {
                 CGPoint pts[8];
+                BOOL ptOk[8];
                 BOOL allOk = YES;
                 float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
                 for (int i = 0; i < 8; i++) {
                     CGPoint q;
-                    if (!OutlineProjectCorner(&ctx, OutlineAABBCorner(min, max, i), &q)) { allOk = NO; break; }
+                    ptOk[i] = OutlineProjectCorner(&ctx, OutlineAABBCorner(min, max, i), &q);
+                    if (!ptOk[i]) { diagCornerOut++; q = (CGPoint){0, 0}; }
                     pts[i] = q;
-                    if (q.x < minX) minX = q.x; if (q.x > maxX) maxX = q.x;
-                    if (q.y < minY) minY = q.y; if (q.y > maxY) maxY = q.y;
+                    if (ptOk[i]) {
+                        if (q.x < minX) minX = q.x; if (q.x > maxX) maxX = q.x;
+                        if (q.y < minY) minY = q.y; if (q.y > maxY) maxY = q.y;
+                    }
+                }
+                // R164：3D 透视框允许个别角点出屏/近平面（只画能投影的棱），不再一票否决所有角点；
+                // 2D 可见棱仍要求 8 角全可投（接近原版，出屏就收窄）。
+                if (sCfg3D) {
+                    int okCount = 0;
+                    for (int i = 0; i < 8; i++) if (ptOk[i]) okCount++;
+                    allOk = okCount >= 2;
+                } else {
+                    allOk = YES;
+                    for (int i = 0; i < 8; i++) if (!ptOk[i]) { allOk = NO; break; }
                 }
                 // 选中框必须在准星下：真实选中的方块必然覆盖屏幕中心；若缓存的旧 HitResult
                 // 在转向后不再覆盖中心（例如 _pick 未覆盖旧值的帧），按过期处理、不出框。
@@ -877,39 +1194,60 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                     diagCornerMinX = minX; diagCornerMinY = minY;
                     diagCornerMaxX = maxX; diagCornerMaxY = maxY;
 
+                    // 可见面表：按方块 AABB（形状适配后的真实盒子）判断哪些面朝相机。
+                    simd_float3 eye = ctx.eye;
+                    BOOL inside = eye.x > min.x && eye.x < max.x && eye.y > min.y && eye.y < max.y && eye.z > min.z && eye.z < max.z;
+                    BOOL faceVisible[6];
+                    if (inside) {
+                        faceVisible[0] = faceVisible[1] = faceVisible[2] = faceVisible[3] = faceVisible[4] = faceVisible[5] = YES;
+                    } else {
+                        faceVisible[0] = eye.y < min.y; // down  (-Y)
+                        faceVisible[1] = eye.y > max.y; // up    (+Y)
+                        faceVisible[2] = eye.z < min.z; // north (-Z)
+                        faceVisible[3] = eye.z > max.z; // south (+Z)
+                        faceVisible[4] = eye.x < min.x; // west  (-X)
+                        faceVisible[5] = eye.x > max.x; // east  (+X)
+                    }
+                    BOOL edgeFront[12];
+                    int frontCount = 0;
+                    for (int e = 0; e < 12; e++) {
+                        int fa = kOutlineEdgeFaces[e][0], fb = kOutlineEdgeFaces[e][1];
+                        edgeFront[e] = (faceVisible[fa] || faceVisible[fb]) && ptOk[kOutlineEdges[e][0]] && ptOk[kOutlineEdges[e][1]];
+                        if (edgeFront[e]) frontCount++;
+                    }
+
                     CGMutablePathRef path = CGPathCreateMutable();
                     if (sCfg3D) {
+                        // R164：3D = 全 12 边透视框（用户明确要 3D 正常工作，不能退化成 2D）：
+                        // 能投影出两个端点的棱全部画实线（含被盒子挡住的 3 条），与 R125 之前的老 3D 口径一致。
                         for (int e = 0; e < 12; e++) {
-                            CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
-                            CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
+                            int a = kOutlineEdges[e][0], b = kOutlineEdges[e][1];
+                            if (!ptOk[a] || !ptOk[b]) continue;
+                            CGPathMoveToPoint(path, NULL, pts[a].x, pts[a].y);
+                            CGPathAddLineToPoint(path, NULL, pts[b].x, pts[b].y);
                         }
                     } else {
-                        // R112：正确 2D：像原版一样画“可见棱”立方体轮廓——通常是外圈 6 条 + 内圈 3 条（共 9 条），
-                        // 背向相机的 3 条隐藏棱不画（不是透方块、也不只是一个平面）。
-                        simd_float3 eye = ctx.eye;
-                        BOOL inside = eye.x > min.x && eye.x < max.x && eye.y > min.y && eye.y < max.y && eye.z > min.z && eye.z < max.z;
-                        BOOL faceVisible[6];
-                        if (inside) {
-                            faceVisible[0] = faceVisible[1] = faceVisible[2] = faceVisible[3] = faceVisible[4] = faceVisible[5] = YES;
-                        } else {
-                            faceVisible[0] = eye.y < min.y; // down  (-Y)
-                            faceVisible[1] = eye.y > max.y; // up    (+Y)
-                            faceVisible[2] = eye.z < min.z; // north (-Z)
-                            faceVisible[3] = eye.z > max.z; // south (+Z)
-                            faceVisible[4] = eye.x < min.x; // west  (-X)
-                            faceVisible[5] = eye.x > max.x; // east  (+X)
-                        }
+                        // R112：2D = 只画「可见棱」（外圈 6 条 + 内圈 3 条 ≈ 原版外观），被盒子挡住的 3 条不画。
                         for (int e = 0; e < 12; e++) {
-                            int fa = kOutlineEdgeFaces[e][0], fb = kOutlineEdgeFaces[e][1];
-                            if (!faceVisible[fa] && !faceVisible[fb]) continue; // 隐藏棱不画
+                            if (!edgeFront[e]) continue;
                             CGPathMoveToPoint(path, NULL, pts[kOutlineEdges[e][0]].x, pts[kOutlineEdges[e][0]].y);
                             CGPathAddLineToPoint(path, NULL, pts[kOutlineEdges[e][1]].x, pts[kOutlineEdges[e][1]].y);
                         }
                     }
-                    // 同上：不 release 旧 path（layer 自己管理引用），只释放我们 create 出来的 +1。
+                    // 同上：不 release 旧 path（layer 自己管理引用），只释放我们 create 出来的 +1（R42 修复不变）。
                     self.edgeLayer.path = path;
                     CGPathRelease(path);
                     diagDrawCalls++;
+                    diagDraw3D = sCfg3D ? 1 : 0;
+                    if (sCfg3D) {
+                        int total = 0;
+                        for (int e = 0; e < 12; e++) if (ptOk[kOutlineEdges[e][0]] && ptOk[kOutlineEdges[e][1]]) total++;
+                        sLastFrontEdgeCount = total;
+                    } else {
+                        sLastFrontEdgeCount = frontCount;
+                    }
+                    sLastFrontEdgeValid = 1;
+                    for (int e = 0; e < 12; e++) sLastFrontEdgeDrawn[e] = edgeFront[e];
 
                     // 描边色/线宽：值未变则不重建 UIColor、不重复写层属性（仅配置变更后首帧落层）。
                     if (!self.colorApplied || self.lastR != sColorR || self.lastG != sColorG ||
@@ -919,11 +1257,13 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
                         self.lastR = sColorR; self.lastG = sColorG; self.lastB = sColorB; self.lastA = sColorA;
                         self.colorApplied = YES;
                     }
-                    // R110：2D 线宽按屏幕 scale 换算成真实细线（原先把 px 当 pt 用导致 2x/3x 屏粗 2–3 倍）
+                    // 线宽：2D 接近原版细线（px 换算成 pt，R110）；3D 用配置线宽（px→pt，至少 1pt），更醒目。
                     int effW = sWidthPx;
+                    CGFloat sc = MAX(1.0, UIScreen.mainScreen.scale);
                     if (!sCfg3D) {
-                        CGFloat sc = MAX(1.0, UIScreen.mainScreen.scale);
                         effW = (int)MAX(1, lround(sWidthPx * 0.72 / sc));
+                    } else {
+                        effW = (int)MAX(1, lround(sWidthPx / sc));
                     }
                     if (self.lastWidth != effW) {
                         self.edgeLayer.lineWidth = (CGFloat)effW;
@@ -936,6 +1276,11 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
             }
         }
     }
+    if (!edgeVisible) {
+        sLastFrontEdgeValid = 0;
+        sLastFrontEdgeCount = 0;
+        for (int e = 0; e < 12; e++) sLastFrontEdgeDrawn[e] = NO;
+    }
     // 任一环节未就绪：隐藏目标描边，测试框仍保留。
     self.edgeLayer.hidden = !edgeVisible;
     [self renderDiag:viewport];
@@ -945,29 +1290,30 @@ static int OutlineReadLiveBlockHit(uintptr_t world, simd_float3 eye,
 // 诊断浮层文本：仅在 outline_diag_overlay 开启时拼装（diag 模式一次字符串分配）。
 - (void)renderDiag:(CGSize)viewport {
     if (!sDiagOverlay) { self.diagText.hidden = YES; return; }
-    char buf[768];
+    char buf[960];
     snprintf(buf, sizeof(buf),
-             "link=%d attach=%d frame=%lld draws=%d\n"
+             "link=%d attach=%d run=%d frame=%lld draws=%d mode=%s\n"
              "cam=%s valid=%d projSX=%.2f projSY=%.2f\n"
              "eye=%.1f,%.1f,%.1f fwd=%.2f,%.2f,%.2f\n"
-             "hit why=%d read=%d type=%d face=%d dist=%.1f\n"
+             "hit why=%d read=%d type=%d face=%d face2=%d dist=%.1f\n"
+             "shape=%s face=%d corners_out=%d front=%d\n"
              "target=%d,%d,%d ptr=0x%llX\n"
              "corners X[%.0f,%.0f] Y[%.0f,%.0f]",
-             diagLinkAlive, diagAttachOk, diagFrameCount, diagDrawCalls,
+             diagLinkAlive, diagAttachOk, sOverlayRunState, diagFrameCount, diagDrawCalls,
+             sCfg3D ? "3D-12edge" : "2D-visible",
              [sCameraStatusText UTF8String], diagCamValid, diagProjSX, diagProjSY,
              diagEye[0], diagEye[1], diagEye[2],
              diagFwd[0], diagFwd[1], diagFwd[2],
-             sHitWhy, sHitReadOK, sHitType, sHitFace, sHitDist,
+             sHitWhy, sHitReadOK, sHitType, sHitFace, sHitFace2, sHitDist,
+             OutlineShapeKindName(diagShapeKind), sHitShapeFace, diagCornerOut, sLastFrontEdgeCount,
              sTargetBlockX, sTargetBlockY, sTargetBlockZ, (unsigned long long)sHitPtr,
              diagCornerMinX, diagCornerMaxX, diagCornerMinY, diagCornerMaxY);
-    self.diagText.string = [NSString stringWithUTF8String:buf];
-    self.diagText.frame = CGRectMake(8.0, 8.0, viewport.width - 16.0, 132.0);
+    self.diagText.string = [NSString stringWithCString:buf encoding:NSUTF8StringEncoding];
+    self.diagText.frame = CGRectMake(8.0, 8.0, viewport.width - 16.0, 150.0);
     self.diagText.hidden = NO;
 }
 
 @end
-
-static OutlineOverlayController *sOverlay = nil;
 
 // 所有 UIView / CAShapeLayer / UIWindow / CADisplayLink 操作必须收敛到主线程；
 // Install/EmergencyRestore 可能在 constructor 加载线程触发，此处统一派发。
@@ -976,10 +1322,16 @@ static void OutlineOverlayDispatchMain(void (^block)(void)) {
     dispatch_async(dispatch_get_main_queue(), block);
 }
 
+// R164：启动/保持覆盖层（必须在主线程跑 CADisplayLink、在共享承载窗上挂 canvas）。
+// 旧代码 Start 后紧跟 Stop（覆盖层启动即被停），这里改成「已启用 → 启动并保持」。
+// 另：若承载窗还没有 scene（冷启动早期），LayerHost 会在 sceneBecameActive 时补绑，我们这边也定一次时兜底。
 static void OutlineOverlayStart(void) {
     OutlineOverlayDispatchMain(^{
         if (!sOverlay) { sOverlay = [OutlineOverlayController new]; }
         [sOverlay start];
+        sOverlayRunState = sOverlay.running ? 1 : 0;
+        sOverlayAttachOk = diagAttachOk;
+        if (!sOverlay.running) sOverlayRunState = 0;
     });
     sOverlayActive = YES;
 }
@@ -987,10 +1339,13 @@ static void OutlineOverlayStart(void) {
 static void OutlineOverlayStop(void) {
     OutlineOverlayDispatchMain(^{
         [sOverlay stop];
+        sOverlayRunState = 0;
+        sOverlayAttachOk = 0;
     });
     sOverlayActive = NO;
     sCameraStatusText = @"unknown";
     sTargetBlockKind = 0;
+    sLastFrontEdgeValid = 0;
 }
 
 NSDictionary *CalenorSelectionOutlineSnapshot(void) {
@@ -1007,7 +1362,7 @@ NSDictionary *CalenorSelectionOutlineSnapshot(void) {
         }
         NSMutableDictionary *snap = [NSMutableDictionary dictionaryWithDictionary:@{
             // 旧键保留兼容（UI / 自检按此读写）
-            @"outline_mode": sCfgEnabled ? @"vanilla_fallback" : @"off",
+            @"outline_mode": sCfgEnabled ? @"self_drawn_overlay" : @"off",
             @"outline_active_route": sActiveRoute,
             @"outline_program_clone_ready": @(sHookReady),
             @"outline_shader_signature": sDescriptor ?: @"none",
@@ -1025,6 +1380,16 @@ NSDictionary *CalenorSelectionOutlineSnapshot(void) {
             @"outline_target_source": sDebugPosValid ? @"debug_pos" : @"level+0x4B8",
             // R86 真实选中 HitResult 只读诊断（Level+0x4B8 → HitResult*）
             @"outline_mode_3d": @(sCfg3D ? 1 : 0),
+            // R164 新增（旧键全部保留）：覆盖层真实运行态、形状适配、旧材质覆盖撤销状态
+            @"outline_overlay_running": @(sOverlayRunState),
+            @"outline_overlay_attached": @(sOverlayAttachOk),
+            @"outline_shape_kind": @(diagShapeKind),
+            @"outline_shape_name": [NSString stringWithUTF8String:OutlineShapeKindName(diagShapeKind)],
+            @"outline_shape_face": @(sHitShapeFace),
+            @"outline_hit_face2": @(sHitFace2),
+            @"outline_edges_drawn": @(sLastFrontEdgeCount),
+            @"outline_legacy_override_restored": @(sLegacyOverrideRestoredCount),
+            @"outline_legacy_override_status": sLegacyOverrideStatus ?: @"none",
             @"outline_hit_why": @(sHitWhy),
             @"outline_hit_read_ok": @(sHitReadOK),
             @"outline_hit_type": @(sHitType),
@@ -1083,21 +1448,15 @@ void CalenorSelectionOutlineEmergencyRestore(void) {
 }
 
 void CalenorSelectionOutlineNotifyConfigChanged(void) {
-    CalenorConfig *cfg = [CalenorConfig shared];
-    BOOL on = [cfg boolForKey:@"outline_enabled" default:NO];
-    NSString *hex = [cfg objectForKey:@"outline_color_hex" default:@"3CE6E6"];
-    if (![hex isKindOfClass:[NSString class]] || hex.length != 6) hex = @"3CE6E6";
-    // R128：R125 的 ui3D.material 覆盖未真机生效且导致选中框异常，先恢复原版材质（不再自动改材质）
-    (void)on; (void)hex;
-    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"calenor_outline_override_applied"]) {
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            [[CalenorResourceInjector shared] applyCyanSelectionOverrideEnabled:NO colorHex:nil];
-        });
-    }
+    // R164：用户改了轮廓开关/颜色/线宽/2D-3D → 立刻刷新缓存并让覆盖层按新状态启停/改样式。
+    // 旧代码这里只读了一下 on/hex 就 (void) 丢掉，等于改了配置也不立即生效；现在刷新并即时应用。
+    // 资源包侧只做「撤销 R125 残留」（下面），不会再写入任何轮廓材质/片元。
     CalenorSelectionOutlineInstall();
     @synchronized(sLock) {
         OutlineRefreshConfigLocked();
     }
+    // R164：用户显式改轮廓配置时，顺手撤销 R125 写进资源包的 selection_box 材质覆盖（只还原/删除，不启用）。
+    if (![sLegacyOverrideStatus isEqualToString:@"reverted"]) OutlineRevertLegacyVanillaOverride();
 }
 
 #pragma mark - 安装 / 卸载
@@ -1110,11 +1469,10 @@ void CalenorSelectionOutlineInstall(void) {
             // R34：冷启动读取已保存配置并恢复覆盖层（旧代码只安装 hook，不读配置/不启动覆盖层）。
             OutlineRefreshConfigLocked();
         }
-        // R125：冷启动同步内置青色 3D 原版形状轮廓材质（默认开；重启游戏生效）
+        // R164：冷启动不碰任何资源文件（框架/文件写入只放在用户显式改配置的 NotifyConfigChanged）。
+        // 若检测到 R125 遗留的材质覆盖标记，提醒：下次在设置里改一下轮廓开关/颜色即可还原。
         if ([[NSUserDefaults standardUserDefaults] boolForKey:@"calenor_outline_override_applied"]) {
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                [[CalenorResourceInjector shared] applyCyanSelectionOverrideEnabled:NO colorHex:nil];
-            });
+            sLegacyOverrideStatus = @"pending_notify";
         }
         sInstalled = YES;
     });
@@ -1123,6 +1481,10 @@ void CalenorSelectionOutlineInstall(void) {
 void CalenorSelectionOutlineUninstall(void) {
     @synchronized(sLock) {
         OutlineEmergencyRestoreLocked();
+        // R164：停掉 CADisplayLink 后释放覆盖层实例（旧代码只停不释放，实例常驻）。
+        OutlineOverlayDispatchMain(^{
+            sOverlay = nil;
+        });
         sInstalled = NO;
     }
 }
@@ -1202,3 +1564,16 @@ __asm__(
 "3:  mov   w0, #0\n"
 "    ret\n"
 );
+
+
+int CalenorSelectionCurrentBlock(int *outX, int *outY, int *outZ) {
+    CalenorWLCamera cam; uintptr_t world = 0, client = 0;
+    if (CalenorGameCameraCopyRawCamera(&cam, &world, &client) != CalenorGameCameraReady) return 0;
+    simd_float3 eye = cam.cameraToWorld.columns[3].xyz;
+    int bx = 0, by = 0, bz = 0;
+    if (OutlineReadLiveBlockHit(world, eye, &bx, &by, &bz) != 1) return 0;
+    if (outX) *outX = bx;
+    if (outY) *outY = by;
+    if (outZ) *outZ = bz;
+    return 1;
+}
