@@ -1,3 +1,4 @@
+
 #import "CalenorWLTextView.h"
 
 const CGFloat CalenorWLTextPointSize = 30.0;
@@ -77,3 +78,4 @@ UIColor *CalenorWLTextColor(NSInteger palette) {
 }
 
 @end
+
