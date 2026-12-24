@@ -34,6 +34,8 @@
 #import "FHGameHook.h"
 #import "QuickChatPanel.h"     // R31：快捷发言面板区块（输入框+列表，挂进辅助功能页）
 #import "CalenorKillFX.h"
+#import "CalenorAttackParticles.h"
+#import "CalenorKillTrigger.h"
 #import "MGGLESBlur.h"
 #import "CalenorVolumeFog.h"        // R143/R154：体积雾（视觉页；R155 GLES 帧后处理 + 旧贴图兜底）
 #import "CalenorInvisESP.h"   // R143：隐身显形框 + 语音（辅助功能）
@@ -2357,6 +2359,64 @@ static char kCalenorAssistSectionKwKey;
     }
 }
 
+#pragma mark - R175 攻击粒子（视觉）
+
+- (void)particleToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"particle_on"];
+    [[CalenorConfig shared] saveNow];
+    CalenorAttackParticlesRefreshConfig();
+    [CalenorUISfx play:(sw.isOn ? CalenorSfxOn : CalenorSfxOff)];
+}
+- (void)particleStyleChanged:(UISegmentedControl *)seg {
+    NSInteger s = seg.selectedSegmentIndex;
+    if (s < 0 || s > 1) s = 0;
+    [[CalenorConfig shared] setInteger:s forKey:@"particle_style"];
+    [[CalenorConfig shared] saveNow];
+    CalenorAttackParticlesRefreshConfig();
+    [CalenorUISfx play:CalenorSfxClick];
+}
+- (void)particleCountChanged:(UISlider *)sl {
+    NSInteger c = (NSInteger)llround(sl.value);
+    if (c < 20) c = 20;
+    if (c > 200) c = 200;
+    [[CalenorConfig shared] setInteger:c forKey:@"particle_count"];
+    UILabel *val = [self valueLabelForSlider:sl];
+    if ([val isKindOfClass:UILabel.class]) val.text = [NSString stringWithFormat:@"%ld", (long)c];
+    CalenorAttackParticlesRefreshConfig();
+}
+- (void)particleSizeChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"particle_size"];
+    UILabel *val = [self valueLabelForSlider:sl];
+    if ([val isKindOfClass:UILabel.class]) val.text = [NSString stringWithFormat:@"%.1f×", sl.value];
+    CalenorAttackParticlesRefreshConfig();
+}
+- (void)particleModeChanged:(UISegmentedControl *)seg {
+    NSInteger s = seg.selectedSegmentIndex;
+    if (s < 0 || s > 3) s = 0;
+    [[CalenorConfig shared] setInteger:s forKey:@"particle_mode"];
+    [[CalenorConfig shared] saveNow];
+    CalenorAttackParticlesRefreshConfig();
+    [CalenorUISfx play:CalenorSfxClick];
+}
+- (void)particleDurationChanged:(UISlider *)sl {
+    [[CalenorConfig shared] setFloat:sl.value forKey:@"particle_duration"];
+    UILabel *val = [self valueLabelForSlider:sl];
+    if ([val isKindOfClass:UILabel.class]) val.text = [NSString stringWithFormat:@"%.1fs", sl.value];
+    CalenorAttackParticlesRefreshConfig();
+}
+- (void)particleGlowToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"particle_glow"];
+    [[CalenorConfig shared] saveNow];
+    CalenorAttackParticlesRefreshConfig();
+    [CalenorUISfx play:(sw.isOn ? CalenorSfxOn : CalenorSfxOff)];
+}
+- (void)particleFollowToggled:(UISwitch *)sw {
+    [[CalenorConfig shared] setBool:sw.isOn forKey:@"particle_follow"];
+    [[CalenorConfig shared] saveNow];
+    CalenorAttackParticlesRefreshConfig();
+    [CalenorUISfx play:(sw.isOn ? CalenorSfxOn : CalenorSfxOff)];
+}
+
 #pragma mark - R165 隐身显形（辅助功能）
 
 - (void)invisESPToggled:(UISwitch *)sw {
@@ -2700,6 +2760,55 @@ static BOOL s_hudEditActive = NO;
     }
     UIButton *kfxPreview = [self buttonRowIn:killfxCard y:252.0 title:@"预览" destructive:NO secondary:YES action:@selector(killFXTestTapped)];
     kfxPreview.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+
+    // R175：攻击粒子特效卡（独立开关，默认关）
+    y += 8.0;
+    [self sectionTitle:@"特效 · 攻击粒子" in:sv y:&y width:w];
+    UIView *apCard = [self cardIn:sv y:&y width:w height:462.0];
+    apCard.tag = 0x7105;
+    [self switchRowIn:apCard y:6 title:@"攻击粒子" subtitle:@"攻击点击时在面前飘出雪花/心形"
+                   on:[cfg boolForKey:@"particle_on" default:NO] action:@selector(particleToggled:)];
+    UILabel *apStyleLb = [[UILabel alloc] initWithFrame:CGRectMake(14, 58, apCard.bounds.size.width - 28, 18)];
+    apStyleLb.text = @"样式";
+    apStyleLb.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    apStyleLb.textColor = CalenorTheme.secondaryLabelColor;
+    [apCard addSubview:apStyleLb];
+    NSInteger apStyle = [cfg integerForKey:@"particle_style" default:0];
+    if (apStyle < 0 || apStyle > 1) apStyle = 0;
+    [self segmentRowIn:apCard y:80.0 items:@[@"雪花", @"心形"] selected:apStyle action:@selector(particleStyleChanged:)];
+    NSInteger apCount = [cfg integerForKey:@"particle_count" default:60];
+    if (apCount < 20) apCount = 20;
+    if (apCount > 200) apCount = 200;
+    UISlider *apCountSl = [self sliderRowIn:apCard y:120.0 title:@"数量"
+        valueText:[NSString stringWithFormat:@"%ld", (long)apCount]
+              min:20.0f max:200.0f value:(float)apCount action:@selector(particleCountChanged:)];
+    apCountSl.tag = 0x6F10;
+    CGFloat apSize = [cfg floatForKey:@"particle_size" default:1.0];
+    if (apSize < 0.5) apSize = 0.5;
+    if (apSize > 2.5) apSize = 2.5;
+    UISlider *apSizeSl = [self sliderRowIn:apCard y:176.0 title:@"大小"
+        valueText:[NSString stringWithFormat:@"%.1f×", apSize]
+              min:0.5f max:2.5f value:(float)apSize action:@selector(particleSizeChanged:)];
+    apSizeSl.tag = 0x6F11;
+    UILabel *apModeLb = [[UILabel alloc] initWithFrame:CGRectMake(14, 232, apCard.bounds.size.width - 28, 18)];
+    apModeLb.text = @"粒子模式";
+    apModeLb.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    apModeLb.textColor = CalenorTheme.secondaryLabelColor;
+    [apCard addSubview:apModeLb];
+    NSInteger apMode = [cfg integerForKey:@"particle_mode" default:0];
+    if (apMode < 0 || apMode > 3) apMode = 0;
+    [self segmentRowIn:apCard y:254.0 items:@[@"下落", @"飘散", @"上升", @"旋转"] selected:apMode action:@selector(particleModeChanged:)];
+    CGFloat apDur = [cfg floatForKey:@"particle_duration" default:1.2];
+    if (apDur < 0.4) apDur = 0.4;
+    if (apDur > 3.0) apDur = 3.0;
+    UISlider *apDurSl = [self sliderRowIn:apCard y:294.0 title:@"持续时间"
+        valueText:[NSString stringWithFormat:@"%.1fs", apDur]
+              min:0.4f max:3.0f value:(float)apDur action:@selector(particleDurationChanged:)];
+    apDurSl.tag = 0x6F12;
+    [self switchRowIn:apCard y:350.0 title:@"辉光" subtitle:nil
+                   on:[cfg boolForKey:@"particle_glow" default:YES] action:@selector(particleGlowToggled:)];
+    [self switchRowIn:apCard y:402.0 title:@"跟随玩家" subtitle:nil
+                   on:[cfg boolForKey:@"particle_follow" default:YES] action:@selector(particleFollowToggled:)];
 
     [self sectionTitle:@"玻璃背景" in:sv y:&y width:w];
     UIView *g1 = [self cardIn:sv y:&y width:w height:120];
@@ -3087,6 +3196,8 @@ static BOOL s_hudEditActive = NO;
 }
 - (void)diagClearKillFXTapped {
     CalenorKillFXResetDiagnostics();
+    CalenorAttackParticlesResetDiagnostics();
+    CalenorKillTriggerResetDiagnostics();
     [CalenorUISfx play:CalenorSfxSuccess];
     [CalenorToastView showToast:@"已清空击杀特效诊断计数" isError:NO];
     [self rebuildCurrentPageAnimated:NO];
@@ -3103,6 +3214,8 @@ static BOOL s_hudEditActive = NO;
     [all appendString:@"===== 渲染后端诊断 =====\n"]; [all appendString:MGGLESBlurRenderBackendReport() ?: @""]; [all appendString:@"\n"];
     [all appendString:@"===== 3D体积雾 =====\n"]; [all appendString:CalenorVolumeFogStatusReport() ?: @""]; [all appendString:@"\n"];
     [all appendString:@"===== 击杀特效 =====\n"]; [all appendString:CalenorKillFXStatusReport() ?: @""]; [all appendString:@"\n"];
+    [all appendString:@"===== 攻击粒子 =====\n"]; [all appendString:CalenorAttackParticlesStatusReport() ?: @""]; [all appendString:@"\n"];
+    [all appendString:@"===== 击杀归属触发 =====\n"]; [all appendString:CalenorKillTriggerStatusReport() ?: @""]; [all appendString:@"\n"];
     [all appendString:@"===== 隐身显形 =====\n"]; [all appendString:[[CalenorInvisESPCenter shared] diagnosticReport] ?: @""]; [all appendString:@"\n"];
     [all appendString:@"===== 运行环境 =====\n"]; [all appendString:[self deepRuntimeDiagnosticText] ?: @""]; [all appendString:@"\n"];
     [all appendString:@"===== 日志 =====\n"]; [all appendString:CalenorDiagCombinedLog(200000) ?: @""];
