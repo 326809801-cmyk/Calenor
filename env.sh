@@ -8,3 +8,6 @@ export Calenor_PLUGIN_DIR="$(pwd)"
 
 # 需要：Theos（含 iOS 工具链）、iPhoneOS SDK、make、dpkg-dev、fakeroot。
 # 主程序为 arm64，Makefile 只输出 arm64；不要再追加 arm64e。
+# R174_SYNC_HOOK_START
+python3 Tools/ri_sync.py || exit 1
+# R174_SYNC_HOOK_END
