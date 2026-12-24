@@ -1,0 +1,161 @@
+    unsigned int v = 0;
+    if (clean.length == 6 && [[NSScanner scannerWithString:clean] scanHexInt:&v]) {
+        r = ((v >> 16) & 255) / 255.0; g = ((v >> 8) & 255) / 255.0; b = (v & 255) / 255.0;
+    }
+    NSString *frag = [NSString stringWithFormat:
+        @"// __multiversion__\n"
+         "// Calenor R125 built-in cyan selection box; original 3D shape/depth preserved.\n"
+         "#include \"fragmentVersionSimple.h\"\n"
+         "void main()\n{\n    gl_FragColor = vec4(%.4f, %.4f, %.4f, 0.95);\n}\n", r, g, b];
+    if (![fm createDirectoryAtPath:fragDst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![frag writeToFile:fragDst atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+        return RIMakeResult(NO, 0, 1, @"写入 selection fragment 失败", nil);
+    }
+    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"calenor_outline_override_applied"];
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    return RIMakeResult(YES, 1, 0, @"青色 3D 原版形状轮廓已启用（请完全退出游戏重开生效）", nil);
+}
+
+#pragma mark 资源包注入
+
+- (NSDictionary *)riCommit121:(NSArray<NSString *> *)roots target:(NSString *)target removing:(NSArray<NSString *> *)remove vanilla:(BOOL)vanilla {
+    if (!RITarget121(self.resourcePacksRoot,target)) return RIMakeResult(NO,0,1,@"目标包已变化",nil);
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSMutableDictionary *plan=[NSMutableDictionary dictionary];
+    NSInteger skipped=0,merged=0,conflicts=0,overwrites=0,deleted=0;
+    for (NSString *src in roots) if(!RIPlan121(src,@"",plan,&skipped)) return RIMakeResult(NO,0,1,@"资源读取失败，未写入",nil);
+    if(!plan.count)return RIMakeResult(NO,0,1,@"没有可用文件",nil);
+    NSInteger writes=plan.count;
+    for(NSString *rel in remove) if(!plan[rel] && !RIIsSkippedName(rel,YES))plan[rel]=@[];
+    NSString *dir=[self riNewBackupDir];
+    if(!RITarget121(self.backupRoot,dir))return RIMakeResult(NO,0,1,@"无法创建备份",nil);
+    NSString *bk=[dir stringByAppendingPathComponent:@"files"], *stage=[dir stringByAppendingPathComponent:@"prepared"];
+    NSMutableArray *added=[NSMutableArray array],*replaced=[NSMutableArray array];
+    NSArray *paths=[plan.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    BOOL ready=YES;
+    for(NSString *rel in paths) @autoreleasepool {
+        NSString *dst=[target stringByAppendingPathComponent:rel],*out=[stage stringByAppendingPathComponent:rel];
+        if(!RIPath121(target,rel) || RIIsDirectory(dst) || [fm fileExistsAtPath:out] || ([fm fileExistsAtPath:dst] && ![[fm attributesOfItemAtPath:dst error:nil][NSFileType] isEqual:NSFileTypeRegular])) { ready=NO; break; }
+        if ([fm fileExistsAtPath:dst]) {
+            if (!RICopy121(dst,[bk stringByAppendingPathComponent:rel])) {ready=NO;break;}
+            [replaced addObject:rel];
+        } else if ([plan[rel] count]) [added addObject:rel];
+        if ([plan[rel] count] && !RICompose121(dst,rel,plan[rel],out,!vanilla,&merged,&conflicts,&overwrites)) {ready=NO;break;}
+    }
+    if(ready) RIWriteMeta(dir,@"resource",target,added,replaced);
+    if(!ready || ![fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"meta.json"]]) {
+        [fm removeItemAtPath:dir error:nil]; return RIMakeResult(NO,0,1,@"备份或合并失败，原文件未改动",nil);
+    }
+    [self riPushBackupDir:dir forStackKey:kRIResBackupStackKey];
+    for(NSString *rel in paths) @autoreleasepool {
+        NSString *dst=[target stringByAppendingPathComponent:rel];
+        BOOL ok=RIPath121(target,rel);
+        if(ok && [plan[rel] count]) {
+            NSString *out=[stage stringByAppendingPathComponent:rel];
+            ok=[fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil] && rename(out.fileSystemRepresentation,dst.fileSystemRepresentation)==0;
+        } else if(ok && [fm fileExistsAtPath:dst]) { ok=[fm removeItemAtPath:dst error:nil]; if(ok)deleted++; }
+        if(!ok){
+            NSDictionary *rolled=[self riUndoBackupDir:dir label:@"资源包"];
+            BOOL restored=[rolled[@"ok"] boolValue];
+            if(restored) [self riPopBackupDir:dir forStackKey:kRIResBackupStackKey];
+            return RIMakeResult(NO,0,1,restored?@"写入失败，已回滚":@"回滚未完成，已保留备份",restored?nil:dir);
+        }
+    }
+    [fm removeItemAtPath:stage error:nil];
+    if(vanilla) {
+        [self riPopBackupDir:dir forStackKey:kRIResBackupStackKey];
+        if(![fm removeItemAtPath:dir error:nil]) return RIMakeResult(NO,0,1,@"原版已写入，临时备份未清理",dir);
+    } else {
+        [self riRegisterAddedFiles:added forTarget:target];
+        [NSUserDefaults.standardUserDefaults setObject:dir forKey:kRILastBackupResKey];
+    }
+    NSString *summary=[NSString stringWithFormat:@"合并 %ld · 冲突 %ld · 覆盖 %ld · 跳过 %ld",(long)merged,(long)conflicts,(long)overwrites,(long)skipped];
+    NSMutableDictionary *result=[RIMakeResult(YES,writes,0,summary,vanilla?nil:dir) mutableCopy];
+    result[@"jsonMerged"]=@(merged); result[@"jsonConflicts"]=@(conflicts); result[@"overwrites"]=@(overwrites); result[@"skipped"]=@(skipped); result[@"deleted"]=@(deleted);
+    return result;
+}
+
+- (NSDictionary<NSString *, id> *)injectResourceQueue {
+    [self syncResourceQueueWithScannedPacks];
+    NSArray<NSString *> *paths = [self resourceQueuePaths];
+    if (paths.count == 0) return RIMakeResult(NO, 0, 0, @"没有可注入的资源包", nil);
+    NSString *target = [self detectedResourcePackDir];
+    if (!target.length) {
+        return RIMakeResult(NO, 0, 0, @"未找到游戏材质包目录（resource_packs 下没有带清单的包目录）", nil);
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *docs = [self documentsFolder:kRIDocsMCPacks];
+    NSInteger fail = 0;
+    NSMutableArray<NSDictionary *> *resolved = [NSMutableArray array];
+    NSInteger order = 0;
+    for (NSString *src in paths) {
+        if (![src isKindOfClass:[NSString class]] || !src.length) { fail++; continue; }
+        if (!RIPathInside(src, docs) || ![src.stringByDeletingLastPathComponent isEqual:docs] || !RIPath121(docs,src.lastPathComponent) || ![fm fileExistsAtPath:src]) { fail++; continue; }
+        NSString *tempDir = nil;
+        NSString *packRoot = src;
+        NSError *err = nil;
+        if (RIIsArchivePath(src)) {
+            tempDir = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"CalenorResInject-%@", [[NSUUID UUID] UUIDString]]];
+            if (!RIExtractZip(src, tempDir, &err)) {
+                NSLog(@"[Calenor][ResInject] 解包失败 %@: %@", src.lastPathComponent, err.localizedDescription);
+                fail++;
+                if (tempDir.length) [fm removeItemAtPath:tempDir error:nil];
+                continue;
+            }
+            packRoot = RIFindPackRoot(tempDir);
+        } else if (!RIIsDirectory(src)) {
+            fail++;
+            continue;
+        } else {
+            packRoot = RIFindPackRoot(src);
+        }
+        if (!RILooksLikePackRoot(packRoot)) {
+            NSLog(@"[Calenor][ResInject] 不是有效资源包: %@", src.lastPathComponent);
+            fail++;
+            if (tempDir.length) [fm removeItemAtPath:tempDir error:nil];
+            continue;
+        }
+        NSInteger score = RIPackPriorityScore(packRoot, src.lastPathComponent);
+        [resolved addObject:@{@"src": src, @"packRoot": packRoot, @"tempDir": tempDir ?: @"",
+                              @"score": @(score), @"order": @(order++)}];
+    }
+    if (resolved.count == 0) {
+        NSString *msg = fail > 0 ? @"注入失败：没有可用的材质包（请检查格式）" : @"注入完成：没有可写入的文件";
+        return RIMakeResult(NO, 0, fail, msg, nil);
+    }
+    // R117：严格按队列顺序合并（数组 0=最低 → 末位=最高；UI 拖/上下调整后的手动顺序优先）。
+    // 自动优先级在 syncResourceQueueWithScannedPacks 首次入队时已按评分排好；这里不再重排覆盖用户手动顺序。
+    [resolved sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSInteger oa = [a[@"order"] integerValue], ob = [b[@"order"] integerValue];
+        return oa < ob ? NSOrderedAscending : (oa > ob ? NSOrderedDescending : NSOrderedSame);
+    }];
+    NSDictionary *result=fail?RIMakeResult(NO,0,fail,@"有资源包无法读取，未写入",nil):
+        [self riCommit121:[resolved valueForKey:@"packRoot"] target:target removing:@[] vanilla:NO];
+    for(NSDictionary *entry in resolved){ NSString *tmp=entry[@"tempDir"]; if(tmp.length)[fm removeItemAtPath:tmp error:nil]; }
+    if ([result[@"ok"] boolValue]) {
+        // R133：注入后自动清一次贴图/材质缓存，避免大退重进后图集缓存与基础包不一致出现黑紫块（已备份，可还原）
+        NSDictionary *cacheRes = [self cleanGameCache];
+        if ([cacheRes[@"ok"] boolValue]) {
+            NSMutableDictionary *m = [result mutableCopy];
+            NSString *base = [result[@"message"] isKindOfClass:[NSString class]] ? result[@"message"] : @"注入完成";
+            m[@"message"] = [base stringByAppendingString:@"；已自动清理贴图缓存（备份可还原）"];
+            result = m;
+        }
+    }
+    return result;
+}
+
+- (NSDictionary<NSString *, id> *)riCleanFilesMatchingPatterns:(NSArray<NSString *> *)patterns {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *gameRoot = [self gameDataRoot];
+    NSMutableArray<NSRegularExpression *> *regexes = [NSMutableArray array];
+    for (NSString *p in patterns) {
+        NSRegularExpression *r = [NSRegularExpression regularExpressionWithPattern:p options:NSRegularExpressionCaseInsensitive error:nil];
+        if (r) [regexes addObject:r];
+    }
+    NSMutableArray<NSString *> *toMove = [NSMutableArray array];
+    // R121：清理缓存绝不扫描 resource_packs（旧实现会把基础材质包里的 ui_common/textures_list 原版文件移走，导致花屏/残留更严重）
+    for (NSString *sub in @[@"packcache", @"storge"]) {
+        NSString *root = [gameRoot stringByAppendingPathComponent:sub];
+        if (!RIIsDirectory(root)) continue;
+        NSDirectoryEnumerator *en = [fm enumeratorAtPath:root];
