@@ -79,18 +79,17 @@ static BOOL ESPReadCString(uint64_t addr, char *dst, size_t cap) {
 }
 
 /// RTTI 类名：obj → vptr → typeinfo(vptr-8) → namePtr(typeinfo+8) → C 字符串。
-/// 与 FHGameHook 已验证的解码口径一致；vptr 必须落在主程序镜像的数据区，避免误读野指针。
+/// 注意：主程序使用 chained fixups，dyld 已把 vptr-8 / typeinfo+8 里的指针 fixup 成「运行时绝对地址」；
+/// 这里必须直接解引用，绝不能再加 0x100000000 或 slide（R153 的 +0x100000000 会让所有类名查询失败）。
 static NSString *ESPClassName(uint64_t obj, uint64_t base) {
     if (!obj || (obj & 7ULL) != 0) return nil;
     uint64_t vptr = ESPReadU64(obj);
     if (!vptr) return nil;
     if (vptr < base + 0xC000000ULL || vptr >= base + 0x120000000ULL) return nil;
-    uint64_t tiRaw = ESPReadU64(vptr - 8ULL);
-    if (!tiRaw || (tiRaw >> 63)) return nil;
-    uint64_t ti = 0x100000000ULL + (tiRaw & 0xFFFFFFFFFFFFULL);
-    uint64_t nameRaw = ESPReadU64(ti + 8ULL);
-    if (!nameRaw || (nameRaw >> 63)) return nil;
-    uint64_t namePtr = 0x100000000ULL + (nameRaw & 0xFFFFFFFFFFFFULL);
+    uint64_t ti = ESPReadU64(vptr - 8ULL);
+    if (!ti) return nil;
+    uint64_t namePtr = ESPReadU64(ti + 8ULL);
+    if (!namePtr) return nil;
     char buf[56];
     if (!ESPReadCString(namePtr, buf, sizeof(buf)) || buf[0] == '\0') return nil;
     return [NSString stringWithUTF8String:buf];
@@ -722,7 +721,7 @@ static AVSpeechSynthesisVoice *ESPBestChineseVoice(void) {
     NSMutableArray<CalenorESPTarget *> *speakable = [NSMutableArray array];
     for (CalenorESPTarget *t in _targets) {
         float c[3], h[3];
-        ESPReadAABB(t.entity, c, h); // 每帧刷新位置
+        if (!ESPReadAABB(t.entity, c, h)) continue; // R154：实体失效/读失败时不要拿未初始化坐标去投影
         if (h[0] < 0.2f) h[0] = 1.7f;
         if (h[1] < 0.6f) h[1] = 0.9f;
         if (h[2] < 0.2f) h[2] = 1.7f;
