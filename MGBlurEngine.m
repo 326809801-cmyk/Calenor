@@ -448,6 +448,7 @@ static CGRect MGFiniteRect(CGRect rect, CGRect fallback) {
     [_displayLink invalidate];
     _displayLink = nil;
     MGRenderStateSetTargetLayer(NULL);
+    // R155：动态模糊停用后，若体积雾仍在共用 presentFramebuffer 钩子，钩子并未卸载。
     MGRenderStateSetHookInstalled(NO);
     MGRenderStateSetEncoderDispatched(NO);
     MGRenderStateSetQualityDivisor(4);
