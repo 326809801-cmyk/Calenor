@@ -1089,7 +1089,6 @@ static BOOL CVFResolveDepth(int entryFBO, int vx, int vy, int w, int h, BOOL rev
     info->glErr = (int)firstErr;
     info->colorType = (int)colorType;
     info->entryColorRB = (colorType == GL_RENDERBUFFER) ? (GLuint)colorName : 0;
-    info->entryColorFBO = 0;
 
     if (attachType == GL_TEXTURE) {
         if (attachName == 0) { info->state = CVF_DEPTH_TEX_INVALID; return NO; }
