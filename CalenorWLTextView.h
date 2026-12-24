@@ -1,3 +1,4 @@
+
 // The typeset label shared by the projected overlay and the in-menu preview.
 #import <UIKit/UIKit.h>
 
@@ -12,3 +13,4 @@ UIColor *CalenorWLTextColor(NSInteger palette);
 @end
 
 NS_ASSUME_NONNULL_END
+
