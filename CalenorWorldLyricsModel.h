@@ -1,3 +1,4 @@
+
 // CalenorWorldLyricsModel.h — 数据层
 //
 // 职责：只保存“当前句 / 上一句”的文本与时间戳，并提供分句池（复用不重建）。
@@ -38,3 +39,4 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 NS_ASSUME_NONNULL_END
+
