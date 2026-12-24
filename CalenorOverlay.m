@@ -108,7 +108,11 @@ BOOL CalenorIsPluginWindow(UIWindow *window) {
     if (![window isKindOfClass:[UIWindow class]]) return NO;
     if ([window isKindOfClass:[CalenorOverlayWindow class]]) return YES;
     if ([window isKindOfClass:[CalenorLayerHostWindow class]]) return YES;
-    if ([NSStringFromClass([window class]) isEqualToString:CLN_RUNTIME_CLASS(FloatingBallWindow)]) return YES;
+    NSString *cn = NSStringFromClass([window class]);
+    if ([cn isEqualToString:CLN_RUNTIME_CLASS(FloatingBallWindow)]) return YES;
+    // R154：雾团/隐身显形/启动页/灵动岛/欢迎窗/黑胶窗/飘雪窗等新窗口统一按插件前缀识别，
+    // 避免 mainAppWindow / 灵动岛宿主查找把插件特效窗误当成游戏主窗。
+    if ([cn hasPrefix:CLN_PRIVATE_CLASS_PREFIX] || [cn hasPrefix:@"CLN"] || [cn hasPrefix:CLN_PRIVATE_BALL_PREFIX]) return YES;
     return NO;
 }
 
