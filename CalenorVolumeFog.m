@@ -15,7 +15,7 @@
 //     “仅设计”回退：不绘制、不贴屏、不破坏游戏状态，状态行写明原因；约每 2 秒由主线程放行重探一次；
 //   · 任何 GL 状态（FBO/视口/program/VAO/VBO/2D+3D 纹理/采样器/混合/深度/颜色掩码/各类开关）用完恢复；
 //   · 仅当 ShouldRender=YES 时才进入钩子渲染路径；关闭/暂停/回退/无活跃雾格时零 GL 工作。
-//   · 未编译、未真机验证；详见报告。
+//   · 未编译、未真机验证（本环境无 clang/Theos）；详见 reports/VolumeFog_design.md。
 #import "CalenorVolumeFog.h"
 #import "MGGLESBlur.h"
 #import "CalenorConfig.h"
@@ -43,7 +43,7 @@
 #define CVF_CELL_SIZE       8.0f    // 每格 8 世界单位（格锚定）
 #define CVF_FOG_RANGE       48.0f   // 最大 raymarch 距离（世界单位）
 #define CVF_ACTIVE_RADIUS   36.0f   // 权重目标=1 的半径（世界单位）
-#define CVF_OUTER_RADIUS    52.0f   // 权重目标=0 的半径（世界单位）；网格最小半宽≈56，外侧留 4 世界单位余量
+#define CVF_OUTER_RADIUS    52.0f   // 权重目标=0 的半径；网格最小半宽≈56，外侧留 4 世界单位余量
 #define CVF_CELL_IN_SEC     2.4f    // 新格淡入时长（秒）
 #define CVF_CELL_OUT_SEC    4.0f    // 旧雾淡出时长（秒）
 #define CVF_NOISE_SIZE      32      // 3D 噪声纹理 32³（周期晶格，可无缝平铺）
@@ -168,7 +168,7 @@ static _Atomic int gProbeAttempts = 0;
 static _Atomic int gLastEntryFBO = -1;
 static _Atomic int gGLReady = 0;
 
-// 渲染线程 GL 资源（只在上下文 current 时使用）
+// 仅渲染线程访问的 GL 资源
 static GLuint gProgRay = 0, gProgComp = 0, gVAO = 0, gVBO = 0;
 static GLuint gCellTex = 0, gNoiseTex3D = 0;
 static GLuint gFogTex = 0, gFogFBO = 0;
@@ -211,7 +211,6 @@ static BOOL gPerfHold = NO;
 static int gRetryTicks = 0;
 static int gPerfPollTicks = 0;
 static CFTimeInterval gLastTick = 0.0;
-static float gTimeSec = 0.0f;
 
 @interface CalenorVolumeFogDriver : NSObject
 - (void)tick:(CADisplayLink *)link;
@@ -271,13 +270,13 @@ static float CVFPeriodicNoise3(float x, float y, float z, int period, uint32_t s
     float ux = fx * fx * (3.0f - 2.0f * fx);
     float uy = fy * fy * (3.0f - 2.0f * fy);
     float uz = fz * fz * (3.0f - 2.0f * fz);
-    float c000 = CVFLattice3(ix, iy, iz, period, salt);
-    float c100 = CVFLattice3(ix + 1, iy, iz, period, salt);
-    float c010 = CVFLattice3(ix, iy + 1, iz, period, salt);
-    float c110 = CVFLattice3(ix + 1, iy + 1, iz, period, salt);
-    float c001 = CVFLattice3(ix, iy, iz + 1, period, salt);
-    float c101 = CVFLattice3(ix + 1, iy, iz + 1, period, salt);
-    float c011 = CVFLattice3(ix, iy + 1, iz + 1, period, salt);
+    float c000 = CVFLattice3(ix,     iy,     iz,     period, salt);
+    float c100 = CVFLattice3(ix + 1, iy,     iz,     period, salt);
+    float c010 = CVFLattice3(ix,     iy + 1, iz,     period, salt);
+    float c110 = CVFLattice3(ix + 1, iy + 1, iz,     period, salt);
+    float c001 = CVFLattice3(ix,     iy,     iz + 1, period, salt);
+    float c101 = CVFLattice3(ix + 1, iy,     iz + 1, period, salt);
+    float c011 = CVFLattice3(ix,     iy + 1, iz + 1, period, salt);
     float c111 = CVFLattice3(ix + 1, iy + 1, iz + 1, period, salt);
     float x00 = c000 + (c100 - c000) * ux;
     float x10 = c010 + (c110 - c010) * ux;
@@ -289,11 +288,15 @@ static float CVFPeriodicNoise3(float x, float y, float z, int period, uint32_t s
 }
 
 static void CVFComputeColors(const float base[3], float light[3], float shade[3]) {
+    static const float warm[3] = {1.00f, 0.97f, 0.90f};
+    static const float cool[3] = {0.56f, 0.64f, 0.78f};
     for (int i = 0; i < 3; i++) {
-        light[i] = CVFClamp(base[i] * 1.06f + 0.05f, 0.0f, 1.0f);
-        shade[i] = CVFClamp(base[i] * 0.62f, 0.0f, 1.0f);
+        light[i] = CVFClamp(base[i] * 0.70f + warm[i] * 0.30f, 0.0f, 1.0f);
+        shade[i] = CVFClamp(base[i] * cool[i] + 0.035f, 0.0f, 1.0f);
     }
 }
+
+#pragma mark - 着色器（GLSL ES 3.00）
 
 static const char *kCVFPostVS =
 "#version 300 es\n"
@@ -419,9 +422,9 @@ static GLuint CVFCompileShader(GLenum type, const char *src) {
     GLint ok = 0;
     glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
     if (!ok) {
-        char log[256] = {0};
-        glGetShaderInfoLog(sh, sizeof(log), NULL, log);
-        NSLog(@"[CalenorVolumeFog] shader compile failed: %s", log);
+        char log[512] = {0};
+        glGetShaderInfoLog(sh, (GLsizei)sizeof(log), NULL, log);
+        NSLog(@"[Calenor][VolFog] 着色器编译失败: %s", log);
         glDeleteShader(sh);
         return 0;
     }
@@ -437,20 +440,25 @@ static GLuint CVFBuildProgram(const char *vsSrc, const char *fsSrc) {
     if (!prog) { glDeleteShader(vs); glDeleteShader(fs); return 0; }
     glAttachShader(prog, vs);
     glAttachShader(prog, fs);
+    glBindAttribLocation(prog, 0, "aPos");
     glLinkProgram(prog);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
     GLint ok = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    glDetachShader(prog, vs);
+    glDetachShader(prog, fs);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
     if (!ok) {
-        char log[256] = {0};
-        glGetProgramInfoLog(prog, sizeof(log), NULL, log);
-        NSLog(@"[CalenorVolumeFog] program link failed: %s", log);
+        char log[512] = {0};
+        glGetProgramInfoLog(prog, (GLsizei)sizeof(log), NULL, log);
+        NSLog(@"[Calenor][VolFog] 程序链接失败: %s", log);
         glDeleteProgram(prog);
         return 0;
     }
     return prog;
 }
+
+#pragma mark - GL 状态保存 / 恢复
 
 static void CVFSaveState(CVFGLState *s) {
     memset(s, 0, sizeof(*s));
@@ -588,20 +596,32 @@ static BOOL CVFBuildSamplers(void) {
     glGenSamplers(1, &gSamplerLinear);
     glGenSamplers(1, &gSamplerRepeat);
     if (!gSamplerNearest || !gSamplerLinear || !gSamplerRepeat) return NO;
+    // 深度纹理：最近邻 + 钳制，并强制关闭比较模式（避免游戏把深度纹理设成 shadow compare）
     glSamplerParameteri(gSamplerNearest, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glSamplerParameteri(gSamplerNearest, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glSamplerParameteri(gSamplerNearest, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glSamplerParameteri(gSamplerNearest, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(gSamplerNearest, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(gSamplerNearest, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    // 雾格表 / 离屏雾色：线性 + 钳制
     glSamplerParameteri(gSamplerLinear, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glSamplerParameteri(gSamplerLinear, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glSamplerParameteri(gSamplerLinear, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glSamplerParameteri(gSamplerLinear, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(gSamplerLinear, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(gSamplerLinear, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    // 3D 噪声：线性 + 重复（与纹理自身参数一致）
     glSamplerParameteri(gSamplerRepeat, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glSamplerParameteri(gSamplerRepeat, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glSamplerParameteri(gSamplerRepeat, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glSamplerParameteri(gSamplerRepeat, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glSamplerParameteri(gSamplerRepeat, GL_TEXTURE_WRAP_R, GL_REPEAT);
-    return glGetError() == GL_NO_ERROR;
+    glSamplerParameteri(gSamplerRepeat, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    if (glGetError() != GL_NO_ERROR) {
+        CVFDrainErrors();
+        return NO;
+    }
+    return YES;
 }
 
 static BOOL CVFBuildGeometry(void) {
@@ -755,6 +775,7 @@ static BOOL CVFEnsureResolveTargets(int w, int h) {
     gResolveH = h;
     return YES;
 }
+
 
 // R174：MSAA 解算中间目标（单采样 renderbuffer，internalFormat 与源完全一致）。
 // 依赖 GLES3 规范 §4.3.2：MSAA→单采样 的 glBlitFramebuffer 要求两侧 internalFormat 相同；且渲染到
@@ -1471,145 +1492,132 @@ static int CVFGridUpdate(float eyeX, float eyeZ, float footY, float dt) {
     for (int gz = 0; gz < CVF_GRID_N; gz++) {
         for (int gx = 0; gx < CVF_GRID_N; gx++) {
             CVFCell *c = &gCells[gz * CVF_GRID_N + gx];
-            float cx = ((float)c->ix + 0.5f) * CVF_CELL_SIZE;
-            float cz = ((float)c->iz + 0.5f) * CVF_CELL_SIZE;
+            c->age += dt;
+            float cx = originX + ((float)gx + 0.5f) * CVF_CELL_SIZE;
+            float cz = originZ + ((float)gz + 0.5f) * CVF_CELL_SIZE;
             float dx = cx - eyeX, dz = cz - eyeZ;
             float dist = sqrtf(dx * dx + dz * dz);
-            c->target = (dist <= CVF_ACTIVE_RADIUS) ? 1.0f : ((dist >= CVF_OUTER_RADIUS) ? 0.0f :
-                         (1.0f - (dist - CVF_ACTIVE_RADIUS) / (CVF_OUTER_RADIUS - CVF_ACTIVE_RADIUS)));
-            if (c->target > 0.0f) c->age += dt;
-            if (c->age < c->delay) c->delay = 0.0f;
-            if (c->fade < c->target) c->fade = fminf(c->target, c->fade + fadeInStep);
-            else if (c->fade > c->target) c->fade = fmaxf(c->target, c->fade - fadeOutStep);
+            float target = (CVF_OUTER_RADIUS - dist) / (CVF_OUTER_RADIUS - CVF_ACTIVE_RADIUS);
+            target = CVFClamp(target, 0.0f, 1.0f);
+            target = target * target * (3.0f - 2.0f * target);
+            if (c->density <= 0.0f) target = 0.0f;
+            c->target = target;
+            if (target > c->fade) {
+                if (c->age >= c->delay) c->fade = fminf(target, c->fade + fadeInStep);
+            } else if (target < c->fade) {
+                c->fade = fmaxf(target, c->fade - fadeOutStep);
+            }
             if (c->density > 0.0f && c->fade > 0.01f) activeCount++;
         }
     }
     return activeCount;
 }
 
-static void CVFBuildSnapshot(CVFSnapshot *s, const CalenorWLCamera *cam, int activeCount) {
-    memset(s, 0, sizeof(*s));
-    if (!cam || activeCount <= 0) return;
-    s->valid = 1;
-    s->time = fmodf(gTimeSec, 3600.0f);
-    for (int i = 0; i < 3; i++) {
-        s->right[i] = cam->cameraToWorld.columns[0].v[i];
-        s->up[i] = cam->cameraToWorld.columns[1].v[i];
-        s->back[i] = cam->cameraToWorld.columns[2].v[i];
-        s->eye[i] = cam->cameraToWorld.columns[3].v[i];
-        s->light[i] = gFogLight[i];
-        s->shade[i] = gFogShade[i];
-    }
-    s->projX = cam->projection.columns[0].x;
-    s->projY = cam->projection.columns[1].y;
-    s->projZ22 = cam->projection.columns[2].z;
-    s->projZ32 = cam->projection.columns[3].z;
-    s->gridOrigin[0] = (float)(gCenterIx - CVF_GRID_RADIUS) * CVF_CELL_SIZE;
-    s->gridOrigin[1] = (float)(gCenterIz - CVF_GRID_RADIUS) * CVF_CELL_SIZE;
-    s->gridInv = 1.0f / (CVF_CELL_SIZE * (float)CVF_GRID_TEX);
-    s->maxDist = CVF_FOG_RANGE;
-    s->noiseScale = 1.0f / CVF_NOISE_BLOCKS;
-    s->density = gDensity;
-    s->steps = gSteps;
-    s->resDiv = gResDiv;
-    for (int gz = 0; gz < CVF_GRID_TEX; gz++) {
-        for (int gx = 0; gx < CVF_GRID_TEX; gx++) {
-            int tx = gx < CVF_GRID_N ? gx : CVF_GRID_N - 1;
-            int tz = gz < CVF_GRID_N ? gz : CVF_GRID_N - 1;
-            const CVFCell *c = &gCells[tz * CVF_GRID_N + tx];
-            float *dst = &s->grid[(gz * CVF_GRID_TEX + gx) * 4];
-            dst[0] = c->density;
-            dst[1] = c->fade;
-            dst[2] = c->centerY;
-            dst[3] = c->halfThick;
-        }
-    }
-}
-
 static void CVFDriverTick(void) {
     if (!atomic_load_explicit(&gEnabled, memory_order_acquire)) return;
+    if (atomic_load_explicit(&gPaused, memory_order_acquire)) { CVFPublishEmpty(); return; }
+    if (atomic_load_explicit(&gBypassed, memory_order_acquire)) { CVFPublishEmpty(); return; }
+
+    // 性能模式：每 0.5 秒查一次，开启期间不更新、不出版本（零渲染），关闭后自动恢复
+    gPerfPollTicks++;
+    if (gPerfPollTicks >= CVF_PERF_POLL_TICKS) {
+        gPerfPollTicks = 0;
+        gPerfHold = [[CalenorConfig shared] perfMode] ? YES : NO;
+    }
+    if (gPerfHold) { CVFPublishEmpty(); return; }
+
+    // 深度仅设计回退：约每 2 秒放行一次重新探测（只探测一次，失败立刻再回退）
+    gRetryTicks++;
+    if (gRetryTicks >= CVF_REPROBE_TICKS) {
+        gRetryTicks = 0;
+        if (atomic_load_explicit(&gDesignOnly, memory_order_acquire) &&
+            !atomic_load_explicit(&gBypassed, memory_order_acquire)) {
+            atomic_store_explicit(&gDesignOnly, 0, memory_order_release);
+        }
+    }
+
     CFTimeInterval now = CACurrentMediaTime();
     float dt = (float)(now - gLastTick);
     gLastTick = now;
-    if (dt < 0.0f) dt = 0.0f;
-    if (dt > 0.2f) dt = 0.2f;
-    gTimeSec += dt;
-
-    if (++gPerfPollTicks >= CVF_PERF_POLL_TICKS) {
-        gPerfPollTicks = 0;
-        gPerfHold = [CalenorConfig shared].perfMode ? YES : NO;
-    }
-    if (gPerfHold) { CVFPublishEmpty(); return; }
+    if (!(dt >= 0.0f)) dt = 0.0f;
+    if (dt > 0.20f) dt = 0.20f;
 
     CalenorWLCamera cam;
     CalenorGameCameraFrame fr;
     memset(&cam, 0, sizeof(cam));
     memset(&fr, 0, sizeof(fr));
+    // 只用原始（未平滑）相机；防撕裂与链校验由现有 CalenorGameCameraCopyRawFrame 负责
     CalenorGameCameraStatus st = CalenorGameCameraCopyRawFrame(&cam, &fr);
-    if (st != CalenorGameCameraReady || fr.world == 0 || !CalenorWLIsValidCamera(cam)) {
+    if (st != CalenorGameCameraReady || fr.world == 0) {
+        gCamReady = NO;
+        CVFPublishEmpty();
+        return;
+    }
+    simd_float4x4 pose = cam.cameraToWorld;
+    simd_float3 eye = pose.columns[3].xyz;
+    if (!isfinite(eye.x) || !isfinite(eye.y) || !isfinite(eye.z) || !CalenorWLIsValidCamera(cam)) {
+        gCamReady = NO;
+        CVFPublishEmpty();
+        return;
+    }
+    // 现有投影约定（CalenorWLMakeCameraFromGameFrame）：m22≈-far/(far-near)、m32≈near*m22<0
+    if (!(cam.projection.columns[2].z < -0.25f) || !(cam.projection.columns[3].z < -1e-5f)) {
         gCamReady = NO;
         CVFPublishEmpty();
         return;
     }
     gCamReady = YES;
-    float eyeX = cam.cameraToWorld.columns[3].x;
-    float eyeY = cam.cameraToWorld.columns[3].y;
-    float eyeZ = cam.cameraToWorld.columns[3].z;
-    float footY = eyeY - 1.62f;
-    int activeCount = CVFGridUpdate(eyeX, eyeZ, footY, dt);
+
+    // 脚底参考高度（与 R160 雾片一致），只在格子首次生成时用于锚定高度
+    float footY = eye.y - 1.62f;
+    int activeCount = CVFGridUpdate(eye.x, eye.z, footY, dt);
     atomic_store_explicit(&gActiveCells, (uint32_t)activeCount, memory_order_relaxed);
+    if (activeCount <= 0) { CVFPublishEmpty(); return; }
+
     CVFSnapshot s;
-    CVFBuildSnapshot(&s, &cam, activeCount);
+    memset(&s, 0, sizeof(s));
+    s.valid = 1;
+    s.time = fmodf((float)now, 3600.0f);
+    s.eye[0] = eye.x; s.eye[1] = eye.y; s.eye[2] = eye.z;
+    simd_float3 cr = pose.columns[0].xyz;
+    simd_float3 cu = pose.columns[1].xyz;
+    simd_float3 cb = pose.columns[2].xyz;
+    s.right[0] = cr.x; s.right[1] = cr.y; s.right[2] = cr.z;
+    s.up[0] = cu.x; s.up[1] = cu.y; s.up[2] = cu.z;
+    s.back[0] = cb.x; s.back[1] = cb.y; s.back[2] = cb.z;
+    s.projX = cam.projection.columns[0].x;
+    s.projY = cam.projection.columns[1].y;
+    s.projZ22 = cam.projection.columns[2].z;
+    s.projZ32 = cam.projection.columns[3].z;
+    s.gridOrigin[0] = (float)(gCenterIx - CVF_GRID_RADIUS) * CVF_CELL_SIZE;
+    s.gridOrigin[1] = (float)(gCenterIz - CVF_GRID_RADIUS) * CVF_CELL_SIZE;
+    s.gridInv = 1.0f / (CVF_CELL_SIZE * (float)CVF_GRID_TEX);
+    s.maxDist = CVF_FOG_RANGE;
+    s.noiseScale = 1.0f / CVF_NOISE_BLOCKS;
+    s.density = gDensity;
+    for (int i = 0; i < 3; i++) {
+        s.light[i] = gFogLight[i];
+        s.shade[i] = gFogShade[i];
+    }
+    s.steps = gSteps;
+    s.resDiv = gResDiv;
+    float *dst = s.grid;
+    for (int tz = 0; tz < CVF_GRID_TEX; tz++) {
+        int gz = tz < CVF_GRID_N ? tz : CVF_GRID_N - 1;
+        for (int tx = 0; tx < CVF_GRID_TEX; tx++) {
+            int gx = tx < CVF_GRID_N ? tx : CVF_GRID_N - 1;
+            const CVFCell *c = &gCells[gz * CVF_GRID_N + gx];
+            float *o = dst + (tz * CVF_GRID_TEX + tx) * 4;
+            o[0] = c->density;
+            o[1] = (c->density > 0.0f) ? c->fade : 0.0f;
+            o[2] = c->centerY;
+            o[3] = c->halfThick;
+        }
+    }
     CVFPublish(&s);
 }
 
-#pragma mark - 生命周期 / 启动 / 停止
-
-static BOOL CVFStartInternal(void) {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ CVFStartInternal(); });
-        return NO;
-    }
-    if (atomic_load_explicit(&gEnabled, memory_order_acquire)) return YES;
-    if (!MGGLESBlurInstall()) return NO;
-    if (!gDriver) gDriver = [CalenorVolumeFogDriver new];
-    gLink = [CADisplayLink displayLinkWithTarget:gDriver selector:@selector(tick:)];
-    if (!gLink) return NO;
-    if (@available(iOS 15.0, *)) gLink.preferredFrameRateRange = CAFrameRateRangeMake(15.0, 60.0, 30.0);
-    else gLink.preferredFramesPerSecond = 30;
-    [gLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    gLastTick = CACurrentMediaTime();
-    gTimeSec = 0.0f;
-    atomic_store_explicit(&gEnabled, 1, memory_order_release);
-    atomic_store_explicit(&gDesignOnly, 0, memory_order_release);
-    atomic_store_explicit(&gBypassed, 0, memory_order_release);
-    atomic_store_explicit(&gFailures, 0, memory_order_relaxed);
-    atomic_store_explicit(&gPaused, 0, memory_order_release);
-    return YES;
-}
-
-BOOL CalenorVolumeFogStart(void) {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ CalenorVolumeFogStart(); });
-        return NO;
-    }
-    CVFLoadConfig();
-    if (!gCfgOn) return NO;
-    return CVFStartInternal();
-}
-
-void CalenorVolumeFogStop(void) {
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ CalenorVolumeFogStop(); });
-        return;
-    }
-    if (!atomic_load_explicit(&gEnabled, memory_order_acquire)) return;
-    atomic_store_explicit(&gEnabled, 0, memory_order_release);
-    if (gLink) { [gLink invalidate]; gLink = nil; }
-    CVFPublishEmpty();
-    atomic_store_explicit(&gReleasePending, 1, memory_order_release);
-    MGGLESBlurReleaseHookIfIdle();
-}
+#pragma mark - 配置
 
 static void CVFLoadConfig(void) {
     CalenorConfig *cfg = [CalenorConfig shared];
@@ -1629,10 +1637,126 @@ static void CVFLoadConfig(void) {
     unsigned int v = 0xD8E4F0u;
     NSScanner *sc = [NSScanner scannerWithString:hex];
     if (![sc scanHexInt:&v]) v = 0xD8E4F0u;
-    gBaseColor[0] = (float)((v >> 16) & 0xFF) / 255.0f;
-    gBaseColor[1] = (float)((v >> 8) & 0xFF) / 255.0f;
-    gBaseColor[2] = (float)(v & 0xFF) / 255.0f;
+    gBaseColor[0] = (float)((v >> 16) & 0xFFu) / 255.0f;
+    gBaseColor[1] = (float)((v >> 8) & 0xFFu) / 255.0f;
+    gBaseColor[2] = (float)(v & 0xFFu) / 255.0f;
     CVFComputeColors(gBaseColor, gFogLight, gFogShade);
+}
+
+#pragma mark - 主线程：生命周期与对外接口
+
+static void CVFInstallLifecycleObservers(void) {
+    if (gLifecycleObserved) return;
+    gLifecycleObserved = YES;
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    // 前后台自动暂停/恢复（模块自包含，不依赖调用方接线）
+    [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(__unused NSNotification *note) { CalenorVolumeFogSetPaused(YES); }];
+    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(__unused NSNotification *note) { CalenorVolumeFogSetPaused(NO); }];
+    // 内存告警：下一次渲染线程进入时释放 GL 资源（之后按需重建）
+    [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(__unused NSNotification *note) {
+                    if (atomic_load_explicit(&gEnabled, memory_order_acquire)) {
+                        atomic_store_explicit(&gReleasePending, 1, memory_order_release);
+                    }
+                }];
+}
+
+static int gCVFHookRetry = 0;
+static BOOL CVFStartInternal(void) {
+    if (!MGGLESBlurInstall()) {
+        // R167：启动早期 EAGLView 尚未就绪时，按 1s 间隔重试最多 3 次
+        if (gCVFHookRetry < 3) {
+            gCVFHookRetry++;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if ([[CalenorConfig shared] boolForKey:kCVFKeyOn default:NO]) (void)CalenorVolumeFogStart();
+            });
+        }
+        return NO;
+    }
+    gCVFHookRetry = 0;
+    if (!gDriver) gDriver = [CalenorVolumeFogDriver new];
+    if (!gLink) {
+        gLink = [CADisplayLink displayLinkWithTarget:gDriver selector:@selector(tick:)];
+        if (gLink) {
+            if (@available(iOS 15.0, *)) {
+                gLink.preferredFrameRateRange = CAFrameRateRangeMake(30.0, 60.0, 60.0);
+            } else {
+                gLink.preferredFramesPerSecond = 60;
+            }
+            [gLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        }
+    }
+    if (!gLink) {
+        MGGLESBlurReleaseHookIfIdle();
+        return NO;
+    }
+    CVFInstallLifecycleObservers();
+
+    atomic_store_explicit(&gEnabled, 1, memory_order_release);
+    atomic_store_explicit(&gPaused, 0, memory_order_release);
+    atomic_store_explicit(&gBypassed, 0, memory_order_release);
+    atomic_store_explicit(&gDesignOnly, 0, memory_order_release);
+    atomic_store_explicit(&gFailures, 0, memory_order_relaxed);
+    atomic_store_explicit(&gLastFailCode, CVF_FAIL_NONE, memory_order_relaxed);
+    atomic_store_explicit(&gHookTicks, 0, memory_order_relaxed);
+    atomic_store_explicit(&gRenderFrames, 0, memory_order_relaxed);
+    atomic_store_explicit(&gLastRenderUs, 0, memory_order_relaxed);
+    atomic_store_explicit(&gMaxRenderUs, 0, memory_order_relaxed);
+    atomic_store_explicit(&gProbeAttempts, 0, memory_order_relaxed);
+    atomic_store_explicit(&gDepthState, CVF_DEPTH_UNPROBED, memory_order_relaxed);
+    atomic_store_explicit(&gDepthAttach, 0, memory_order_relaxed);
+    atomic_store_explicit(&gDepthBits, 0, memory_order_relaxed);
+    atomic_store_explicit(&gDepthSamples, 0, memory_order_relaxed);
+    atomic_store_explicit(&gDepthErr, 0, memory_order_relaxed);
+    atomic_store_explicit(&gDepthReversed, 0, memory_order_relaxed);
+    atomic_store_explicit(&gLastEntryFBO, -1, memory_order_relaxed);
+    atomic_store_explicit(&gActiveCells, 0, memory_order_relaxed);
+    gGridReady = NO;
+    gCenterIx = INT_MAX;
+    gCenterIz = INT_MAX;
+    gCamReady = NO;
+    gPerfHold = NO;
+    gRetryTicks = 0;
+    gPerfPollTicks = 0;
+    gLastTick = CACurrentMediaTime() - 0.10; // 首帧 dt 至少 0.1，保证雾格在第一帧就开始淡入
+    CVFDriverTick();
+    NSLog(@"[CalenorVolumeFog] start ok=1 quality=%d steps=%d resDiv=%d density=%.2f", gQuality, gSteps, gResDiv, gDensity);
+    gLink.paused = NO;
+    return YES;
+}
+
+BOOL CalenorVolumeFogStart(void) {
+    if (![NSThread isMainThread]) return NO;
+    CVFLoadConfig();
+    if (!gCfgOn) {
+        if (atomic_load_explicit(&gEnabled, memory_order_acquire)) CalenorVolumeFogStop();
+        return NO;
+    }
+    if (atomic_load_explicit(&gEnabled, memory_order_acquire)) {
+        // 已经在跑：重装钩子（若曾被卸载）并重新放行探测
+        (void)MGGLESBlurInstall();
+        atomic_store_explicit(&gDesignOnly, 0, memory_order_release);
+        atomic_store_explicit(&gBypassed, 0, memory_order_release);
+        atomic_store_explicit(&gFailures, 0, memory_order_relaxed);
+        return YES;
+    }
+    return CVFStartInternal();
+}
+
+void CalenorVolumeFogStop(void) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ CalenorVolumeFogStop(); });
+        return;
+    }
+    atomic_store_explicit(&gEnabled, 0, memory_order_release);
+    atomic_store_explicit(&gPaused, 1, memory_order_release);
+    gCamReady = NO;
+    if (gLink) { [gLink invalidate]; gLink = nil; }
+    CVFPublishEmpty();
+    atomic_store_explicit(&gReleasePending, 1, memory_order_release);
+    MGGLESBlurReleaseHookIfIdle();
 }
 
 void CalenorVolumeFogReload(void) {
