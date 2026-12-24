@@ -78,6 +78,11 @@ static NSString *systemSubstitute(NSString *display) {
     return @[@"系统默认", @"宋体", @"楷体", @"行楷", @"圆体", @"快乐体", @"方圆体", @"大楷", @"黄油体", @"文艺体"];
 }
 
+// R164：某字体的显示名是否被承认（配置里可能是脏值/旧值）。
++ (BOOL)isKnownDisplayName:(NSString *)display {
+    return display.length > 0 && [self.displayNames containsObject:display];
+}
+
 + (NSString *)internalNameForDisplay:(NSString *)display { return sCalenorFontMap()[display].firstObject ?: @""; }
 
 - (nullable UIFont *)availableFont:(NSString *)display size:(CGFloat)size {
@@ -222,6 +227,11 @@ static NSString *systemSubstitute(NSString *display) {
 
 - (void)setCurrentDisplayName:(NSString *)display {
     if (!sCalenorFontMap()[display]) display = @"系统默认";
+    // R164：同名字体重复点选时仍要「能被看见地生效」——重新探测并广播一次；但先把该字体的缓存清干净，
+    // 让 2D/3D 拿到的不是旧 UIFont 实例（旧实现只清 _cache，按名缓存的 _postscriptNames 还在，
+    // 同一字体的 2D 行宽/描边度量可能沿用旧值）。
+    NSString *previous = self.currentDisplayName;
+    BOOL same = [previous isEqualToString:display];
     // R46：显式选字体时清掉该字体的失败节流/旧解析结果与字体缓存。
     // 旧实现不清 _lastFailures：若设置页刚探测过该字体且命中失败节流（2s 内直接 return nil），
     // 紧接着 2D/3D 歌词取字体仍拿 nil → 回退系统字体且不会重试，观感就是「选了字体但不生效」。
@@ -235,7 +245,14 @@ static NSString *systemSubstitute(NSString *display) {
     }
     [[CalenorConfig shared] setObject:display forKey:kCalenorLyricFontKey];
     [[CalenorConfig shared] saveNow];
-    [NSNotificationCenter.defaultCenter postNotificationName:CalenorLyricFontDidChangeNotification object:nil];
+    // 选中的字至少过一遍解析（内置字体则当场注册），这样广播后 2D/3D 第一次取字体不会撞上失败节流。
+    // 13.5 是设置菜单探测用的字号；这里只求把字体注册/缓存铺热，不依赖具体显示尺寸。
+    if (![display isEqualToString:@"系统默认"]) {
+        (void)[self fontForDisplay:display size:13.5];
+    }
+    [NSNotificationCenter.defaultCenter postNotificationName:CalenorLyricFontDidChangeNotification
+                                                       object:self
+                                                     userInfo:@{@"display": display, @"changed": @(!same)}];
 }
 
 @end
