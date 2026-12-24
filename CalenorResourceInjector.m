@@ -119,7 +119,52 @@ static NSString *_Nullable RISanitizeZipEntry(NSString *raw) {
     return [clean componentsJoinedByString:@"/"];
 }
 
-static BOOL RIExtractZip(NSString *zipPath, NSString *destDir, NSError **error) {
+// R160：扫描 zip 中央目录，优先找出 resource_packs/vanilla_netease/ 前缀；没有则返回 nil（按普通资源包整包解）。
+static NSString * _Nullable RIFindVANZipPrefix(NSString *zipPath) {
+    NSData *data = [NSData dataWithContentsOfFile:zipPath options:NSDataReadingMappedIfSafe error:nil];
+    if (!data || data.length < 22) return nil;
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    NSUInteger len = data.length;
+    NSUInteger searchStart = (len > 65557) ? (len - 65557) : 0;
+    NSInteger eocd = -1;
+    for (NSUInteger i = len - 22; ; i--) {
+        if (RIReadU32(bytes + i) == 0x06054b50u) { eocd = (NSInteger)i; break; }
+        if (i == searchStart) break;
+    }
+    if (eocd < 0) return nil;
+    const uint8_t *e = bytes + eocd;
+    uint16_t entries = RIReadU16(e + 10);
+    uint32_t cdSize = RIReadU32(e + 12);
+    uint32_t cdOff = RIReadU32(e + 16);
+    if (entries == 0 || cdOff > len || cdSize > len - cdOff) return nil;
+    NSUInteger pos = cdOff, cdEnd = (NSUInteger)cdOff + cdSize;
+    NSString *fallback = nil;
+    for (uint16_t i = 0; i < entries; i++) {
+        if (pos + 46 > cdEnd || RIReadU32(bytes + pos) != 0x02014b50u) break;
+        const uint8_t *c = bytes + pos;
+        uint16_t nlen = RIReadU16(c + 28), elen = RIReadU16(c + 30), clen = RIReadU16(c + 32);
+        if (pos + 46 + nlen + elen + clen > cdEnd) break;
+        NSString *rawName = [[NSString alloc] initWithBytes:c + 46 length:nlen encoding:UTF8StringEncoding];
+        if (!rawName) rawName = [[NSString alloc] initWithBytes:c + 46 length:nlen encoding:NSISOLatin1StringEncoding];
+        pos += 46 + nlen + elen + clen;
+        if (!rawName.length) continue;
+        NSString *rel = RISanitizeZipEntry(rawName);
+        NSRange r1 = [rel rangeOfString:@"resource_packs/vanilla_netease/"];
+        if (r1.location != NSNotFound) {
+            return [rel substringToIndex:r1.location + r1.length];
+        }
+        NSRange r2 = [rel rangeOfString:@"vanilla_netease/"];
+        if (r2.location != NSNotFound && !fallback) {
+            fallback = [rel substringToIndex:r2.location + r2.length];
+        }
+        if (([rel hasSuffix:@"/vanilla_netease"] || [rel isEqualToString:@"vanilla_netease"]) && !fallback) {
+            fallback = [rel stringByAppendingString:@"/"];
+        }
+    }
+    return fallback;
+}
+
+static BOOL RIExtractZipInternal(NSString *zipPath, NSString *destDir, NSString * _Nullable stripPrefix, NSError **error) {
     NSData *data = [NSData dataWithContentsOfFile:zipPath options:NSDataReadingMappedIfSafe error:error];
     if (!data || data.length < 22) {
         if (error) *error = [NSError errorWithDomain:@"CalenorResInject" code:1 userInfo:@{NSLocalizedDescriptionKey: @"无法读取压缩包"}];
@@ -171,6 +216,13 @@ static BOOL RIExtractZip(NSString *zipPath, NSString *destDir, NSError **error) 
         NSString *rel = RISanitizeZipEntry(rawName);
         if (!rel.length) { if ([rawName isEqual:@"./"]) continue; return NO; }
         if ([rel hasPrefix:@"__MACOSX/"] || [rel.lastPathComponent isEqualToString:@".DS_Store"]) continue;
+        if (stripPrefix.length) {
+            NSString *prefixDir = [stripPrefix hasSuffix:@"/"] ? [stripPrefix substringToIndex:stripPrefix.length - 1] : stripPrefix;
+            if ([rel isEqualToString:prefixDir]) continue;
+            if (![rel hasPrefix:stripPrefix]) continue;
+            rel = [rel substringFromIndex:stripPrefix.length];
+            if (!rel.length) continue;
+        }
         NSString *dst = [destDir stringByAppendingPathComponent:rel];
         if ([rawName hasSuffix:@"/"]) {
             if (![fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
@@ -238,6 +290,10 @@ static BOOL RIExtractZip(NSString *zipPath, NSString *destDir, NSError **error) 
         return NO;
     }
     return YES;
+}
+
+static BOOL RIExtractZip(NSString *zipPath, NSString *destDir, NSError **error) {
+    return RIExtractZipInternal(zipPath, destDir, nil, error);
 }
 
 static BOOL RILooksLikePackRoot(NSString *dir) {
@@ -868,11 +924,17 @@ static BOOL RICompose121(NSString *dst, NSString *rel, NSArray *sources, NSStrin
 
 - (nullable NSString *)extractVANArchiveAtPath:(NSString *)zipPath error:(NSError **)error {
     NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"CalenorVAN-%@", NSUUID.UUID.UUIDString]];
-    if (!RIExtractZip(zipPath, tmp, error)) return nil;
+    // R160：客户端包可能是一整份 IPA/ZIP（Payload/minecraftpe.app/data/resource_packs/vanilla_netease/），
+    // 只抽出这一个资源包目录，避免把几百 MB 主程序也解到临时目录。普通资源包 zip 仍走整包解包。
+    NSString *prefix = RIFindVANZipPrefix(zipPath);
+    if (!RIExtractZipInternal(zipPath, tmp, prefix, error)) {
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+        return nil;
+    }
     return tmp;
 }
 - (nullable NSString *)findVANPackRootInDirectory:(NSString *)dir {
-    return RIFindPackRoot(dir);
+    return RIFindPackRootDepth(dir, 8) ?: RIFindPackRoot(dir);
 }
 - (BOOL)looksLikeVANPackRoot:(NSString *)dir {
     if (!dir.length || !RIIsDirectory(dir)) return NO;
