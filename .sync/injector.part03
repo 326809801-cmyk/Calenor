@@ -1,0 +1,161 @@
+                                 NSMutableArray<NSString *> *added, NSMutableArray<NSString *> *replaced) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL existed = [fm fileExistsAtPath:dst];
+    NSError *err = nil;
+    if (existed && ([replaced containsObject:rel] || [added containsObject:rel])) {
+        // R118：同一轮多包覆盖同一文件时，只保留最早（原版）那次备份，后续直接覆盖，避免重复 replaced 导致撤销失败
+        [fm removeItemAtPath:dst error:nil];
+    } else {
+        if (!RIBackupDestination(dst, backupFilesDir, rel, replaced, &err)) return NO;
+    }
+    NSString *parent = dst.stringByDeletingLastPathComponent;
+    if (![fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:&err]) return NO;
+    if (![fm copyItemAtPath:src toPath:dst error:&err]) return NO;
+    if (!existed && ![replaced containsObject:rel] && ![added containsObject:rel]) [added addObject:rel];
+    return YES;
+}
+
+
+#pragma mark - R118 保守 JSON 深度合并（对象/数组按 key 合，标量冲突高优先级胜）
+
+static NSString *RIID121(id v) {
+    if ([v isKindOfClass:NSString.class]) return [@"s:" stringByAppendingString:v];
+    if ([v isKindOfClass:NSNumber.class]) return [NSString stringWithFormat:@"%c:%@",CFGetTypeID((__bridge CFTypeRef)v)==CFBooleanGetTypeID()?'b':'n',v];
+    return @"null";
+}
+// R137：只有真正需要“解决冲突合并”的 JSON 才深度合并；字体/UI/文本/粒子/光影等一律整文件高优先级覆盖。
+static BOOL RIMergeableJSONPath(NSString *rel) {
+    if (![rel isKindOfClass:NSString.class] || !rel.length) return NO;
+    NSString *l = rel.lowercaseString;
+    if (![l hasSuffix:@".json"]) return NO;
+    // 明确禁止合并的目录：字体、界面、语言文本、粒子、光影/材质
+    NSArray<NSString *> *deny = @[@"font/", @"fonts/", @"ui/", @"texts/", @"languages/",
+                                  @"shaders/", @"materials/", @"lighting/", @"atmospherics/", @"fogs/"];
+    for (NSString *p in deny) if ([l hasPrefix:p]) return NO;
+    // 允许合并：实体/模型/动画/渲染控制器/附着物/粒子（平砍粒子等经常冲突）+ 方块与贴图注册表
+    NSArray<NSString *> *allow = @[@"entity/", @"attachables/", @"render_controllers/", @"animation_controllers/",
+                                   @"animations/", @"models/", @"particles/"];
+    for (NSString *p in allow) if ([l hasPrefix:p]) return YES;
+    NSString *last = l.lastPathComponent;
+    if ([last isEqualToString:@"blocks.json"] || [last isEqualToString:@"terrain_texture.json"] ||
+        [last isEqualToString:@"item_texture.json"] || [last isEqualToString:@"flipbook_textures.json"] ||
+        [last isEqualToString:@"sound_definitions.json"]) return YES;
+    return NO;
+}
+
+static id _Nullable RIDeepMergeJSON(id base, id overlay, NSInteger *conflicts) {
+    if (!overlay) return base;
+    if (!base) return overlay;
+    if ([base isKindOfClass:[NSDictionary class]] && [overlay isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *out = [base mutableCopy];
+        for (id key in (NSDictionary *)overlay) {
+            id ov = ((NSDictionary *)overlay)[key];
+            id bv = out[key];
+            if (!bv) { out[key] = ov; continue; }
+            if (![bv isKindOfClass:NSArray.class] && ![bv isKindOfClass:NSDictionary.class] &&
+                ![ov isKindOfClass:NSArray.class] && ![ov isKindOfClass:NSDictionary.class] && [RIID121(bv) isEqual:RIID121(ov)]) continue;
+            if ([ov isKindOfClass:NSArray.class] && [bv isKindOfClass:NSArray.class]) {
+                // Vectors, ordered transforms, colours and version numbers are not sets.
+                NSString *k=[key lowercaseString];
+                if ([k containsString:@"color"] || [@[@"origin",@"size",@"scale",@"pivot",@"uv",@"rotation",@"position",@"offset",@"format_version",@"version",@"bounds",@"normal"] containsObject:k]) {
+                    if (![bv isEqual:ov]) { out[key]=ov; (*conflicts)++; } continue;
+                }
+            }
+            if (([bv isKindOfClass:[NSDictionary class]] && [ov isKindOfClass:[NSDictionary class]]) ||
+                ([bv isKindOfClass:[NSArray class]] && [ov isKindOfClass:[NSArray class]])) {
+                id merged = RIDeepMergeJSON(bv, ov, conflicts);
+                if (merged) out[key] = merged;
+            } else if ([bv isKindOfClass:[NSNumber class]] && [ov isKindOfClass:[NSNumber class]]) {
+                out[key] = ov; // 数字冲突高优先级覆盖（含 format_version 等）
+                (*conflicts)++;
+            } else {
+                (*conflicts)++; // 标量/类型冲突：高优先级覆盖
+                out[key] = ov;
+            }
+        }
+        return out;
+    }
+    if ([base isKindOfClass:[NSArray class]] && [overlay isKindOfClass:[NSArray class]]) {
+        NSArray *ba = base, *oa = overlay;
+        // 优先按 identifier/name/id/path/uuid 唯一键合并数组里的字典元素（如 render_controllers/UI 定义）
+        NSArray<NSString *> *candidateKeys = @[@"identifier", @"name", @"id", @"path", @"uuid"];
+        NSString *sharedKey = nil;
+        BOOL allDict = YES;
+        for (id x in ba) if (![x isKindOfClass:[NSDictionary class]]) { allDict = NO; break; }
+        if (allDict) for (id x in oa) if (![x isKindOfClass:[NSDictionary class]]) { allDict = NO; break; }
+        if (allDict) {
+            for (NSString *k in candidateKeys) {
+                BOOL ok = YES;
+                for (NSDictionary *d in ba) { id v = d[k]; if (![v isKindOfClass:[NSString class]] && ![v isKindOfClass:[NSNumber class]]) { ok = NO; break; } }
+                if (!ok) continue;
+                for (NSDictionary *d in oa) { id v = d[k]; if (![v isKindOfClass:[NSString class]] && ![v isKindOfClass:[NSNumber class]]) { ok = NO; break; } }
+                if (ok) { sharedKey = k; break; }
+            }
+        }
+        if (sharedKey) {
+            NSMutableArray *out = [ba mutableCopy];
+            NSMutableDictionary<NSString *, NSNumber *> *indexByKey = [NSMutableDictionary dictionary];
+            for (NSUInteger i = 0; i < out.count; i++) {
+                id v = ((NSDictionary *)out[i])[sharedKey];
+                if (v) indexByKey[RIID121(v)] = @(i);
+            }
+            for (NSDictionary *od in oa) {
+                id v = od[sharedKey];
+                if (!v) { [out addObject:od]; continue; }
+                NSNumber *idx = indexByKey[RIID121(v)];
+                if (idx) {
+                    id merged = RIDeepMergeJSON(out[idx.unsignedIntegerValue], od, conflicts);
+                    if (merged) out[idx.unsignedIntegerValue] = merged;
+                } else {
+                    indexByKey[RIID121(v)] = @(out.count);
+                    [out addObject:od];
+                }
+            }
+            return out;
+        }
+        // 原始值数组（如 render_controllers 字符串列表）：并集去重，保留两边内容
+        BOOL allPrimitives = YES;
+        for (id x in ba) if ([x isKindOfClass:[NSDictionary class]] || [x isKindOfClass:[NSArray class]]) { allPrimitives = NO; break; }
+        if (allPrimitives) for (id x in oa) if ([x isKindOfClass:[NSDictionary class]] || [x isKindOfClass:[NSArray class]]) { allPrimitives = NO; break; }
+        if (allPrimitives) {
+            NSMutableArray *out=[NSMutableArray array];
+            NSMutableSet *seen=[NSMutableSet set];
+            for (NSArray *batch in @[ba,oa]) for(id v in batch) {
+                NSString *k=RIID121(v); if (![seen containsObject:k]) { [seen addObject:k]; [out addObject:v]; }
+            }
+            return out;
+        }
+        // Mixed string + conditional render controller lists: merge named conditions, preserve order.
+        BOOL controllers=YES; NSMutableArray *joined=[NSMutableArray array]; NSMutableDictionary *indices=[NSMutableDictionary dictionary];
+        for (NSArray *batch in @[ba,oa]) for (id v in batch) {
+            BOOL conditional=[v isKindOfClass:NSDictionary.class] && [v count]==1;
+            id key=conditional?[[v allKeys] firstObject]:v;
+            if (![key isKindOfClass:NSString.class] || ![key hasPrefix:@"controller.render."]) { controllers=NO; break; }
+            NSNumber *n=indices[key];
+            if (!n) { indices[key]=@(joined.count); [joined addObject:v]; }
+            else if (![joined[n.unsignedIntegerValue] isEqual:v]) { joined[n.unsignedIntegerValue]=v; }
+        }
+        if(controllers) {
+            for(id v in ba) { id key=[v isKindOfClass:NSString.class]?v:[[v allKeys] firstObject];
+                if(![joined[[indices[key] unsignedIntegerValue]] isEqual:v]) (*conflicts)++;
+            }
+            return joined;
+        }
+        // 其它数组结构无法安全合并：整体按高优先级覆盖并记冲突
+        if (![ba isEqual:oa]) (*conflicts)++;
+        return oa;
+    }
+    if ([base isEqual:overlay]) return base;
+    (*conflicts)++;
+    return overlay; // 根类型不一致：高优先级覆盖
+}
+
+static BOOL RIMergeJSONFileWithBackup(NSString *src, NSString *dst, NSString *backupFilesDir, NSString *rel,
+                                      NSMutableArray<NSString *> *replaced, NSInteger *conflictsOut) {
+    if (!RIMergeableJSONPath(rel)) return NO;
+    if (![[src pathExtension].lowercaseString isEqualToString:@"json"]) return NO;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:dst]) return NO;
+    NSData *sd = [NSData dataWithContentsOfFile:src];
+    NSData *dd = [NSData dataWithContentsOfFile:dst];
+    if (!sd || !dd) return NO;
