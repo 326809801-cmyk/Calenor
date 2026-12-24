@@ -8,6 +8,22 @@
 #import "CalenorWorldLyrics.h"
 #import "CalenorGameCamera.h"
 #import <math.h>
+#import <objc/runtime.h>
+
+// R164：歌词字体按钮（tag 0x4C46）的「点了没反应」兜底。
+// 原实现只靠 UIButton + showsMenuAsPrimaryAction（iOS14+ 才会自动弹菜单）；菜单一旦被清空、
+// showsMenuAsPrimaryAction 被关，或宿主视图树在 rebuild 后把按钮换掉，点击就静默无动作（连兜底都没有）。
+// 这里给每枚按钮在构造函数里直接挂菜单与点击兜底，不依赖 willMoveToWindow 的时序。
+// 按钮上挂的「系统 UIMenu 能否负责」能力标记键（objc 关联，离窗/重建后仍在按钮自身上）。
+static const void *kCalenorFontPickerMenuCapableKey = &kCalenorFontPickerMenuCapableKey;
+static const NSInteger kCalenorFontPickerTag = 0x4C46;
+
+// 本工程最低部署版本 14.0（Makefile: TARGET = iphone:clang:latest:14.0），UIMenu / UIAction / showsMenuAsPrimaryAction
+// 均可用且不产生 -Wunguarded-availability-new；系统菜单不可用时统一落到 UIAlertController 选择表。
+static BOOL calenor_menuAPIAvailable(void) {
+    if (@available(iOS 14.0, *)) return YES;
+    return NO;
+}
 
 static UILabel *settingsLabel(NSString *text, CGFloat size, UIFontWeight weight, UIColor *color) {
     UILabel *label = [UILabel new];
@@ -389,6 +405,9 @@ typedef void (^CalenorLyricValueChange)(float value);
     }
     [_preview applyAppearanceForMode:[CalenorLyricMode shared].mode];
     // R46：字体选择来自 UIMenu action；延后一拍重建分区，避免在菜单回调内拆掉承载菜单的按钮/约束造成重入。
+    // R164：重建分区会换掉整枚字体按钮，旧的 UIMenu 实例随旧按钮一起释放；新按钮在 fontPicker 里按当前字体
+    // 重新挂菜单/兜底，所以这里无需再手动清理菜单，只需保证标题与无障碍值立刻跟手。
+    [self updateFontPickerButtonForCurrent];
     __weak CalenorLyricSettingsView *weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         CalenorLyricSettingsView *strong = weakSelf;
@@ -417,16 +436,39 @@ typedef void (^CalenorLyricValueChange)(float value);
     [_sections addArrangedSubview:group];
 }
 
+#pragma mark - R164 歌词字体菜单（UIMenu 主路径 + UIAlertController 兜底）
+// 背景：原实现只写了 willMoveToWindow 里的「离窗清菜单 / 只在 !menu 时重建」，按钮本身没有点击目标；
+// 一旦出现「离窗清掉菜单、回窗时按钮已被 rebuildSections 换成新实例」或「按钮在窗内被清掉菜单」的时序，
+// 按钮就变成「showsMenuAsPrimaryAction=YES 但 menu=nil」或「纯按钮无 action」——两种都表现为点了没反应。
+// 现在：每枚按钮在 fontPicker 构造时就挂好菜单与点击兜底；所有状态转换都经由 applyFontMenuToPicker 回到一致态。
+
+// 当前应显示的字体名：配置值不一致时归到「系统默认」。
+- (NSString *)fontPickerCurrentDisplayName {
+    NSString *current = [CalenorFontManager shared].currentDisplayName;
+    return [CalenorFontManager isKnownDisplayName:current] ? current : @"系统默认";
+}
+
+// 每个字体选项的展示文案：不可用标「暂不可用」，被替换标「（X替代）」。
+- (NSString *)fontMenuLabelForDisplay:(NSString *)name available:(BOOL)available resolved:(NSString *)resolved {
+    if (!available) return [name stringByAppendingString:@"（暂不可用）"];
+    if (resolved.length && ![resolved isEqualToString:name]) {
+        return [NSString stringWithFormat:@"%@（%@替代）", name, resolved];
+    }
+    return name;
+}
+
+// iOS14+ 原生路径：UIMenu 挂到按钮上，长按/轻点由系统弹出。
 - (UIMenu *)makeFontMenuForCurrent:(NSString *)current {
     CalenorFontManager *fonts = [CalenorFontManager shared];
     NSMutableArray<UIAction *> *items = [NSMutableArray array];
     for (NSString *name in CalenorFontManager.displayNames) {
         BOOL available = [fonts isDisplayAvailable:name];
         NSString *resolved = [fonts resolvedDisplayNameForDisplay:name];
-        NSString *label = !available ? [name stringByAppendingString:@"（暂不可用）"]
-            : (![resolved isEqualToString:name] ? [NSString stringWithFormat:@"%@（%@替代）", name, resolved] : name);
+        NSString *label = [self fontMenuLabelForDisplay:name available:available resolved:resolved];
+        __weak CalenorLyricSettingsView *weakSelf = self;
         UIAction *action = [UIAction actionWithTitle:label image:nil identifier:nil handler:^(__unused UIAction *a) {
-            [fonts setCurrentDisplayName:name];
+            CalenorLyricSettingsView *strong = weakSelf;
+            if (strong) [strong commitFontSelection:name];
         }];
         action.attributes = available ? 0 : UIMenuElementAttributesDisabled;
         action.state = [name isEqualToString:current] ? UIMenuElementStateOn : UIMenuElementStateOff;
@@ -435,26 +477,126 @@ typedef void (^CalenorLyricValueChange)(float value);
     return [UIMenu menuWithTitle:@"歌词字体" children:items];
 }
 
-- (void)willMoveToWindow:(UIWindow *)newWindow {
-    [super willMoveToWindow:newWindow];
-    UIButton *picker = (UIButton *)[self viewWithTag:0x4C46];
+// R164：在任何时刻都能重建按钮的菜单并回到「系统菜单负责」状态；重复调用是幂等的。
+// 关键约束：不把 menu 置为 nil 而留着 showsMenuAsPrimaryAction=YES——那会让按钮变成「吞点击、不弹菜单」。
+- (void)applyFontMenuToPicker:(UIButton *)picker {
     if (!picker) return;
-    if (newWindow == nil) {
-        // 退出设置页/折壳时释放菜单，避免持有旧字体可用性与旧视图；重新挂载时按当前字体重建唯一菜单。
-        picker.menu = nil;
-        picker.showsMenuAsPrimaryAction = NO;
-    } else if (!picker.menu) {
-        NSString *current = [CalenorFontManager shared].currentDisplayName;
+    NSString *current = [self fontPickerCurrentDisplayName];
+    if (calenor_menuAPIAvailable()) {
         picker.menu = [self makeFontMenuForCurrent:current];
         picker.showsMenuAsPrimaryAction = YES;
+        objc_setAssociatedObject(picker, kCalenorFontPickerMenuCapableKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        // 老系统：没有原生菜单，点击一律走 UIAlertController 兜底。
+        picker.menu = nil;
+        picker.showsMenuAsPrimaryAction = NO;
+        objc_setAssociatedObject(picker, kCalenorFontPickerMenuCapableKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    picker.accessibilityValue = current;
+}
+
+// 兜底选择表：UIAlertController(actionSheet)。每个可用字体一行 + 取消；点选后立即生效。
+- (void)presentFontFallbackSheetFromButton:(UIButton *)picker {
+    if (picker.window == nil) return; // 按钮不在任何窗口上，没地方弹
+    UIView *host = picker;
+    while (host && ![host isKindOfClass:[UIViewController class]]) host = host.nextResponder;
+    UIViewController *presenter = (UIViewController *)host;
+    if (!presenter) {
+        UIWindow *window = picker.window;
+        presenter = window.rootViewController;
+        while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
+            presenter = presenter.presentedViewController;
+        }
+    }
+    if (!presenter) return;
+    CalenorFontManager *fonts = [CalenorFontManager shared];
+    NSString *current = [self fontPickerCurrentDisplayName];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"歌词字体"
+                                                                  message:@"选择后立即生效"
+                                                           preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak CalenorLyricSettingsView *weakSelf = self;
+    for (NSString *name in CalenorFontManager.displayNames) {
+        BOOL available = [fonts isDisplayAvailable:name];
+        NSString *resolved = [fonts resolvedDisplayNameForDisplay:name];
+        NSString *label = [self fontMenuLabelForDisplay:name available:available resolved:resolved];
+        if ([name isEqualToString:current]) label = [label stringByAppendingString:@" ✓"];
+        UIAlertAction *item = [UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            CalenorLyricSettingsView *strong = weakSelf;
+            if (strong) [strong commitFontSelection:name];
+        }];
+        item.enabled = available;
+        [sheet addAction:item];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    // iPad 上 actionSheet 需要锚点；没有 popoverPresentationController.sourceView 会直接抛异常。
+    UIPopoverPresentationController *pop = sheet.popoverPresentationController;
+    if (pop) {
+        pop.sourceView = picker;
+        pop.sourceRect = picker.bounds;
+        pop.permittedArrowDirections = UIPopoverArrowDirectionAny;
+    }
+    [presenter presentViewController:sheet animated:YES completion:nil];
+}
+
+// 按钮点击统一入口（addTarget 兜底）：
+//   · 原生菜单就绪（iOS14+ 且 menu 非空）→ 由系统 UIMenu 弹菜单，这里不动；
+//   · 原生菜单被清空/被关/系统太老 → 当场重建菜单并重试原生路径（menu 就绪即可）；
+//     menu 仍不可用 → 落到 UIAlertController 选择表，保证「点了有东西弹出来」。
+- (void)fontPickerTapped:(UIButton *)sender {
+    if (![sender isKindOfClass:[UIButton class]]) return;
+    // 每次点击都先把菜单按当前字体重建一遍（幂等、代价小），杜绝「按钮还在、菜单是旧的」。
+    [self applyFontMenuToPicker:sender];
+    if (calenor_menuAPIAvailable() && sender.menu && sender.showsMenuAsPrimaryAction) {
+        // 原生 UIMenu 自身会响应轻点；这里不重复弹（下一次触摸仍会再检查）。
+        return;
+    }
+    [self presentFontFallbackSheetFromButton:sender];
+}
+
+// 选中一个字体后的统一提交：写配置（setCurrentDisplayName 内部已发 CalenorLyricFontDidChangeNotification）
+// → 依赖通知驱动的 2D/3D 歌词重取字体 → 预览刷新 → 按钮标题/无障碍值更新 → 按钮菜单按新字体重建。
+// 这里不再额外重发一次通知、也不再手写 rebuildSections：本类自己就在监听该通知，fontChanged: 会统一做
+// 「预览刷新 + 重建分区（新按钮自带按当前字体重建的菜单）」，避免同一帧里重建两遍、菜单被旧实例覆盖。
+- (void)commitFontSelection:(NSString *)name {
+    if (!name.length) return;
+    void (^apply)(void) = ^{
+        [[CalenorFontManager shared] setCurrentDisplayName:name];
+        [self updateFontPickerButtonForCurrent];
+    };
+    if ([NSThread isMainThread]) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+// 按钮标题/无障碍值跟着当前字体走；同时把菜单按当前字体重建，避免「标题新、菜单旧」。
+- (void)updateFontPickerButtonForCurrent {
+    UIButton *picker = (UIButton *)[self viewWithTag:kCalenorFontPickerTag];
+    if (![picker isKindOfClass:[UIButton class]]) return;
+    NSString *current = [self fontPickerCurrentDisplayName];
+    [picker setTitle:[NSString stringWithFormat:@"歌词字体 · %@", current] forState:UIControlStateNormal];
+    picker.accessibilityValue = current;
+    [self applyFontMenuToPicker:picker];
+}
+
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    [super willMoveToWindow:newWindow];
+    UIButton *picker = (UIButton *)[self viewWithTag:kCalenorFontPickerTag];
+    if (![picker isKindOfClass:[UIButton class]]) return;
+    if (newWindow == nil) {
+        // 离窗只释放菜单对象本身，保留点击兜底；回窗时 applyFontMenuToPicker 会按当前字体重建。
+        picker.menu = nil;
+        return;
+    }
+    // 进窗/回窗：无条件按当前字体重建唯一菜单并同步标题（旧实现只在 !picker.menu 时才建，
+    // 重建分区后可能拿到空菜单/旧字体的菜单）。
+    [self updateFontPickerButtonForCurrent];
 }
 
 - (UIButton *)fontPicker {
     CalenorFontManager *fonts = [CalenorFontManager shared];
-    NSString *current = fonts.currentDisplayName;
+    NSString *current = [self fontPickerCurrentDisplayName];
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    button.tag = 0x4C46;
+    button.tag = kCalenorFontPickerTag;
+    button.accessibilityIdentifier = @"calenor.lyrics.fontPicker";
     [button setTitle:[NSString stringWithFormat:@"歌词字体 · %@", current] forState:UIControlStateNormal];
     [button setImage:[UIImage systemImageNamed:@"textformat"] forState:UIControlStateNormal];
     button.imageEdgeInsets = UIEdgeInsetsMake(0, -2, 0, 2);
@@ -470,8 +612,12 @@ typedef void (^CalenorLyricValueChange)(float value);
     button.accessibilityValue = current;
     [button.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
     button.contentEdgeInsets = UIEdgeInsetsMake(8, 2, 8, 2);
-    button.menu = [self makeFontMenuForCurrent:current];
-    button.showsMenuAsPrimaryAction = YES;
+
+    // R164 根因修复：菜单能力与点击兜底在构造时直接绑定到这一枚按钮，不再依赖 willMoveToWindow 的先后时序；
+    // 同时保留 UIMenu 主路径（showsMenuAsPrimaryAction），轻点先在主路径弹原生菜单。
+    [self applyFontMenuToPicker:button];
+    // 兜底监听：点下去先看菜单是否就绪；原生菜单没弹出来（被清空/被关/老系统）→ 重建或弹 UIAlertController。
+    [button addTarget:self action:@selector(fontPickerTapped:) forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
 
@@ -649,11 +795,17 @@ typedef void (^CalenorLyricValueChange)(float value);
               change:^(float v) { cfg.worldLyricsBreathOn = v != 0; } to:motion];
     [self addToggle:@"柔光底" keywords:@"F 线 歌词 贴图 柔光 脉冲 辉光" on:[cfg boolForKey:@"wl_fx_glow" default:YES] world:YES appearance:NO
               change:^(float v) { [cfg setBool:v != 0 forKey:@"wl_fx_glow"]; } to:motion];
-    [self addToggle:@"刷新拖尾" keywords:@"星屑 位移 白色 拖尾" on:[cfg boolForKey:@"wl_trail121" default:YES] world:YES appearance:NO
+    [self addToggle:@"流光拖尾" keywords:@"星屑 位移 白色 拖尾" on:[cfg boolForKey:@"wl_trail121" default:YES] world:YES appearance:NO
         change:^(float v){ [cfg setBool:v!=0 forKey:@"wl_trail121"]; } to:motion];
-    [self addSlider:@"星屑数量" keywords:@"3D 拖尾 星屑 白色" value:[cfg floatForKey:@"wl_trailStars" default:24]
-        min:0 max:28 step:1 format:@"%.0f" factor:1 world:YES enabled:YES
-        change:^(float v){ [cfg setFloat:v forKey:@"wl_trailStars"]; } to:motion];
+    NSArray *names121=@[@"色相",@"亮度",@"透明度",@"长度",@"星屑数量"];
+    NSArray *keys121=@[@"wl_trailHue",@"wl_trailPower",@"wl_trailAlpha",@"wl_trailLength",@"wl_trailStars"];
+    const float lo121[]={0,.25,.1,.15,0}, hi121[]={1,1.5,1,1,12}, def121[]={.56,1,.92,.72,8};
+    for(NSUInteger i=0;i<5;i++) {
+        NSString *key=keys121[i];
+        [self addSlider:names121[i] keywords:@"3D 拖尾 星屑" value:[cfg floatForKey:key default:def121[i]]
+            min:lo121[i] max:hi121[i] step:i==4?1:.01 format:i==4?@"%.0f":@"%.0f%%" factor:i==4?1:100 world:YES enabled:YES
+            change:^(float v){ [cfg setFloat:v forKey:key]; } to:motion];
+    }
     [self addGroup:motion title:@"3D · 动效"];
 }
 
@@ -750,6 +902,9 @@ typedef void (^CalenorLyricValueChange)(float value);
     [[CalenorFontManager shared] setCurrentDisplayName:@"系统默认"];
     [self refreshOverlay:YES appearance:YES];
     [[CalenorChatLyricsManager shared] reloadAppearance];
+    // R164：恢复默认后按钮标题、菜单勾选与无障碍值立刻回到「系统默认」（Update 内部同时重建 UIMenu）；
+    // setCurrentDisplayName 已发通知，本视图 fontChanged: 会延后一拍重建分区 → 新按钮也是「系统默认」。
+    [self updateFontPickerButtonForCurrent];
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"已恢复歌词显示默认值");
 }
 
