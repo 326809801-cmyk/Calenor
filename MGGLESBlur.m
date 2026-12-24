@@ -1,5 +1,7 @@
 #import "MGGLESBlur.h"
 #import "MGRenderState.h"
+#import "CalenorKillFX.h"
+#import "CalenorVolumeFog.h"
 #import <OpenGLES/ES3/gl.h>
 #import <OpenGLES/ES3/glext.h>
 #import <OpenGLES/EAGL.h>
@@ -8,6 +10,7 @@
 #import <stdatomic.h>
 #import <math.h>
 #import <string.h>
+#import <UIKit/UIKit.h>
 
 // ============================================================================
 // L3/L4 重构：GLES 后处理动态模糊 + 聚焦（当前唯一有已验证帧输入/输出契约的通道）
@@ -115,6 +118,7 @@ typedef struct {
     GLint program;
     GLint arrayBuffer;
     GLint activeTexture;
+    GLint renderbuffer;
     GLint tex[4];
     GLint sampler[4];
     GLboolean colorMask[4];
@@ -143,6 +147,18 @@ static _Atomic int sWantUninstall = 0;
 static _Atomic int sReleasePending = 0;
 static _Atomic int sBypassed = 0;
 static _Atomic int sInHook = 0;
+static _Atomic uint32_t sPresentHookCalls = 0; // R165：钩子被调用次数（0=游戏没走 EAGLView presentFramebuffer）
+static _Atomic uint32_t sContextPresentHookCalls = 0; // R173：EAGLContext presentRenderbuffer: 调用次数
+static _Atomic int sContextPresentInstalled = 0;
+static Method sContextPresentMethod = NULL;
+static IMP sContextPresentOrig = NULL;
+static _Atomic int sLastHookHadCtx = 0;
+static _Atomic int sLastHookFBO = -999;
+// R174：presentRenderbuffer: 提前路径解析出的入口帧（-1=未解析成功）
+static _Atomic int sLastContextFBO = -999;
+static _Atomic int sLastContextW = 0;
+static _Atomic int sLastContextH = 0;
+static NSString *sLastInstallFail = nil; // R167：最近一次安装失败原因（主线程写/读）
 static _Atomic int sFailCount = 0;
 
 static Method sMethod = NULL;
@@ -160,6 +176,7 @@ static MGBlurPoolSlot gPool[MG_BLUR_POOL_SLOTS];
 static int gEvictPair = 0;
 
 static void MGGLESPresentHook(id self, SEL _cmd);
+static BOOL MGGLESContextPresentHook(id self, SEL _cmd, NSUInteger target);
 static void MGDestroyAllGL(void);
 
 static void MGCallOrig(id self, SEL _cmd) {
@@ -385,6 +402,7 @@ static void MGSaveGLState(MGGLState *s) {
     glGetIntegerv(GL_CURRENT_PROGRAM, &s->program);
     glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &s->arrayBuffer);
     glGetIntegerv(GL_ACTIVE_TEXTURE, &s->activeTexture);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &s->renderbuffer);
     for (int i = 0; i < 4; i++) {
         glActiveTexture(GL_TEXTURE0 + (GLenum)i);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->tex[i]);
@@ -432,6 +450,7 @@ static void MGRestoreGLState(const MGGLState *s) {
     glViewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
     glUseProgram((GLuint)s->program);
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)s->arrayBuffer);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)s->renderbuffer);
     for (int i = 0; i < 4; i++) {
         glActiveTexture(GL_TEXTURE0 + (GLenum)i);
         glBindTexture(GL_TEXTURE_2D, (GLuint)s->tex[i]);
@@ -457,7 +476,122 @@ static void MGNoteFailure(void) {
     if (fails >= 3) atomic_store_explicit(&sBypassed, 1, memory_order_release);
 }
 
+// R174：帧钩子（presentRenderbuffer: 提前路径）。
+// R173 的兜底在 present 调用"之后"取 GL_DRAW_FRAMEBUFFER_BINDING：而渲染器在 present 前通常把目标
+// renderbuffer 绑到自己的 FBO 上，present 返回时 FBO 可能已解绑/换绑 → 入口 FBO=0、深度附件已没了。
+// 现在改为在调用原 present 之前：
+//   1) 用 [ctx renderbuffer] 拿本次要 present 的 renderbuffer（presentRenderbuffer: 的 target 默认
+//      GL_RENDERBUFFER，system 实现按当前绑定的 renderbuffer 的 target 解释，故传 GL_RENDERBUFFER 查出来）；
+//   2) 依次在 READ / DRAW 绑定里找"COLOR_ATTACHMENT0 就是这个 renderbuffer"的那个 FBO；
+//   3) 在该 FBO 上、该 renderbuffer 自己的像素尺寸(renderbufferWidth/Height)内画雾/击杀特效；
+//   4) 完整恢复 GL 状态（含 renderbuffer 绑定与 default framebuffer 区分）后再调用原 present。
+// 找不到时保持透传（零 GL 工作），不猜 FBO 0。
+static BOOL MGResolveRenderbufferFBO(EAGLContext *ctx, int *outFBO, int *outW, int *outH) {
+    if (!ctx) return NO;
+    SEL rbSel = NSSelectorFromString(@"renderbuffer");
+    if (!rbSel || ![ctx respondsToSelector:rbSel]) return NO;
+    // EAGLContext.renderbuffer 声明为 - (GLuint)renderbuffer，返回标量：
+    // 用 objc_msgSend 的 NSUInteger 返回版本取，避免 performSelector 对整型返回的未定义行为。
+    typedef NSUInteger (*MGRbFn)(id, SEL);
+    GLint rb = (GLint)((MGRbFn)objc_msgSend)(ctx, rbSel);
+    if (rb <= 0) return NO;
+
+    GLint oldRead = 0, oldDraw = 0, oldRbBinding = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldRead);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &oldRbBinding);
+
+    int foundFBO = -1;
+    for (int pass = 0; pass < 2 && foundFBO < 0; pass++) {
+        GLuint fbo = (GLuint)(pass == 0 ? oldDraw : oldRead);
+        if (fbo == 0) continue; // 默认帧缓冲不可能挂 GL 的 renderbuffer 对象
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        GLint attachType = GL_NONE, attachName = 0;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &attachType);
+        if (glGetError() != GL_NO_ERROR) continue;
+        if (attachType != GL_RENDERBUFFER) continue;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                              GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &attachName);
+        if (glGetError() != GL_NO_ERROR) continue;
+        if (attachName == rb) foundFBO = (int)fbo;
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)oldRead);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)oldDraw);
+    if (foundFBO < 0) return NO;
+
+    // renderbuffer 像素尺寸（drawable 尺寸；view 的 backing 尺寸是 2x 的话这里才是真值）
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)rb);
+    GLint rw = 0, rh = 0;
+    glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &rw);
+    glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &rh);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)oldRbBinding);
+    for (int i = 0; i < 8; i++) { if (glGetError() == GL_NO_ERROR) break; }
+    if (rw < 2 || rh < 2) return NO;
+    *outFBO = foundFBO;
+    *outW = (int)rw;
+    *outH = (int)rh;
+    return YES;
+}
+
+static BOOL MGGLESContextPresentHook(id self, SEL _cmd, NSUInteger target) {
+    atomic_fetch_add_explicit(&sContextPresentHookCalls, 1, memory_order_relaxed);
+    if (atomic_load_explicit(&sPresentHookCalls, memory_order_relaxed) == 0 &&
+        atomic_load_explicit(&sPhysicalInstalled, memory_order_acquire) &&
+        atomic_exchange_explicit(&sInHook, 1, memory_order_acq_rel) == 0) {
+        EAGLContext *ctx = (EAGLContext *)self;
+        [EAGLContext setCurrentContext:ctx];
+        CalenorVolumeFogHousekeep();
+        MGRenderStateMarkPresentSeen();
+        BOOL volfogWanted = CalenorVolumeFogShouldRender();
+        BOOL killfxWanted = CalenorKillFXShouldRender();
+        if (volfogWanted || killfxWanted) {
+            int fbo = -1, w = 0, h = 0;
+            if (MGResolveRenderbufferFBO(ctx, &fbo, &w, &h)) {
+                atomic_store_explicit(&sLastContextFBO, fbo, memory_order_relaxed);
+                atomic_store_explicit(&sLastContextW, w, memory_order_relaxed);
+                atomic_store_explicit(&sLastContextH, h, memory_order_relaxed);
+                MGGLState saved;
+                MGSaveGLState(&saved);
+                if (volfogWanted) {
+                    CalenorVolumeFogNoteValidPath();
+                    CalenorVolumeFogRender(fbo, 0, 0, w, h);
+                }
+                if (killfxWanted) {
+                    CalenorKillFXRender(fbo, 0, 0, w, h);
+                }
+                MGRestoreGLState(&saved);
+            } else {
+                atomic_store_explicit(&sLastContextFBO, -1, memory_order_relaxed);
+            }
+        }
+        atomic_store_explicit(&sInHook, 0, memory_order_release);
+    }
+    IMP orig = sContextPresentOrig;
+    if (orig) return ((BOOL (*)(id, SEL, NSUInteger))orig)(self, _cmd, target);
+    return NO;
+}
+
+static BOOL MGInstallContextPresentHook(void) {
+    if (atomic_load_explicit(&sContextPresentInstalled, memory_order_acquire)) return YES;
+    Class cls = NSClassFromString(@"EAGLContext");
+    if (!cls) return NO;
+    Method m = class_getInstanceMethod(cls, sel_registerName("presentRenderbuffer:"));
+    if (!m) return NO;
+    IMP orig = method_getImplementation(m);
+    if (orig == (IMP)MGGLESContextPresentHook) {
+        atomic_store_explicit(&sContextPresentInstalled, 1, memory_order_release);
+        return YES;
+    }
+    sContextPresentMethod = m;
+    sContextPresentOrig = orig;
+    method_setImplementation(m, (IMP)MGGLESContextPresentHook);
+    atomic_store_explicit(&sContextPresentInstalled, 1, memory_order_release);
+    return YES;
+}
+
 static void MGGLESPresentHook(id self, SEL _cmd) {
+    atomic_fetch_add_explicit(&sPresentHookCalls, 1, memory_order_relaxed);
     if (!atomic_load_explicit(&sPhysicalInstalled, memory_order_acquire)) {
         MGCallOrig(self, _cmd);
         return;
@@ -467,36 +601,49 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
         return;
     }
 
+    // R155：体积雾独立开关；与动态模糊共用同一个 presentFramebuffer 钩子，绝不二次替换 IMP。
+    BOOL killfxWanted = CalenorKillFXShouldRender();
+    BOOL volfogWanted = CalenorVolumeFogShouldRender();
+
     EAGLContext *ctx = nil;
     if (sContextIMP && sContextSEL) {
         void *ctxRaw = ((void *(*)(id, SEL))sContextIMP)(self, sContextSEL);
         if (ctxRaw) ctx = (__bridge EAGLContext *)ctxRaw;
     }
+    if (!ctx) ctx = [EAGLContext currentContext]; // R170：无 view.context 时的回退
 
     // 卸载请求：在渲染线程持有上下文时释放 GL 并还原 IMP（主线程不碰 GL 删除）。
+    // 若体积雾仍在用同一钩子，则取消卸载，只让动态模糊停用。
     if (atomic_load_explicit(&sWantUninstall, memory_order_acquire)) {
-        if (ctx) {
-            [EAGLContext setCurrentContext:ctx];
-            void *ctxPtr = (__bridge void *)ctx;
-            if (sLastCtx == ctxPtr) MGDestroyAllGL();
-            else MGForgetAllNames();
-            sLastCtx = NULL;
+        if (CalenorVolumeFogIsEnabled() || killfxWanted) {
+            atomic_store_explicit(&sWantUninstall, 0, memory_order_release);
         } else {
-            MGForgetAllNames();
+            if (ctx) {
+                [EAGLContext setCurrentContext:ctx];
+                void *ctxPtr = (__bridge void *)ctx;
+                if (sLastCtx == ctxPtr) MGDestroyAllGL();
+                else MGForgetAllNames();
+                sLastCtx = NULL;
+                // R155：体积雾 GL 资源也只能在渲染线程、上下文 current 时释放
+                CalenorVolumeFogHousekeep();
+                CalenorVolumeFogReleaseGL();
+            } else {
+                MGForgetAllNames();
+            }
+            Method m = sMethod;
+            IMP orig = sOrigIMP;
+            if (m && orig && method_getImplementation(m) == (IMP)MGGLESPresentHook) {
+                method_setImplementation(m, orig);
+            }
+            sMethod = NULL;
+            sOrigIMP = NULL;
+            atomic_store_explicit(&sPhysicalInstalled, 0, memory_order_release);
+            atomic_store_explicit(&sWantUninstall, 0, memory_order_release);
+            atomic_store_explicit(&sActive, 0, memory_order_release);
+            if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+            atomic_store_explicit(&sInHook, 0, memory_order_release);
+            return;
         }
-        Method m = sMethod;
-        IMP orig = sOrigIMP;
-        if (m && orig && method_getImplementation(m) == (IMP)MGGLESPresentHook) {
-            method_setImplementation(m, orig);
-        }
-        sMethod = NULL;
-        sOrigIMP = NULL;
-        atomic_store_explicit(&sPhysicalInstalled, 0, memory_order_release);
-        atomic_store_explicit(&sWantUninstall, 0, memory_order_release);
-        atomic_store_explicit(&sActive, 0, memory_order_release);
-        if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
-        atomic_store_explicit(&sInHook, 0, memory_order_release);
-        return;
     }
 
     if (!ctx) {
@@ -504,13 +651,15 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
         atomic_store_explicit(&sInHook, 0, memory_order_release);
         return;
     }
+    atomic_store_explicit(&sLastHookHadCtx, 1, memory_order_relaxed);
     [EAGLContext setCurrentContext:ctx];
+    CalenorVolumeFogHousekeep();
     MGRenderStateMarkPresentSeen();
 
     BOOL active = atomic_load_explicit(&sActive, memory_order_acquire) != 0 &&
                   atomic_load_explicit(&sBypassed, memory_order_acquire) == 0 &&
                   !MGRenderStateIsBypassed() && MGRenderStateIsActive();
-    if (!active) {
+    if (!active && !killfxWanted && !volfogWanted) {
         MGCallOrig(self, _cmd);
         atomic_store_explicit(&sInHook, 0, memory_order_release);
         return;
@@ -518,6 +667,7 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
 
     GLint oldFBO = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldFBO);
+    atomic_store_explicit(&sLastHookFBO, (int)oldFBO, memory_order_relaxed);
     GLint samples = 0;
     glGetIntegerv(GL_SAMPLES, &samples);
     GLint vp[4] = {0, 0, 0, 0};
@@ -529,8 +679,24 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
     MGDrainGLErrors();
 
     int vx = vp[0], vy = vp[1], w = vp[2], h = vp[3];
-    if (oldFBO == 0 || samples > 0 || major < 3 || w < 2 || h < 2 ||
-        maxTex <= 0 || w > maxTex || h > maxTex) {
+    BOOL glBaseOK = (major >= 3 && w >= 2 && h >= 2 && maxTex > 0 && w <= maxTex && h <= maxTex);
+    if (!glBaseOK) {
+        MGCallOrig(self, _cmd);
+        atomic_store_explicit(&sInHook, 0, memory_order_release);
+        return;
+    }
+    if (volfogWanted) {
+        CalenorVolumeFogNoteValidPath();
+    }
+    // R160：入口 FBO=0 或 MSAA 时，动态模糊通道不能做颜色拷贝；但体积雾改成直接写入口 FBO，
+    // 不再依赖颜色/深度拷贝。旧逻辑会在这里把雾一起挡掉，6.4 秒后回退成屏幕 CALayer 贴图雾。
+    if (oldFBO == 0 || samples > 0) {
+        if (volfogWanted) {
+            CalenorVolumeFogRender((int)oldFBO, vx, vy, w, h);
+        }
+        if (killfxWanted) {
+            CalenorKillFXRender((int)oldFBO, vx, vy, w, h);
+        }
         MGCallOrig(self, _cmd);
         atomic_store_explicit(&sInHook, 0, memory_order_release);
         return;
@@ -587,7 +753,8 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
     if (!isfinite(focusIntensity) || focusIntensity < 0.0) focusIntensity = 0.0;
     if (focusIntensity > 1.0) focusIntensity = 1.0;
 
-    if (motion <= 0.001 && !focusActive) {
+    if (!active || (motion <= 0.001 && !focusActive)) active = NO;
+    if (!active && !killfxWanted && !volfogWanted) {
         MGCallOrig(self, _cmd);
         atomic_store_explicit(&sInHook, 0, memory_order_release);
         return;
@@ -596,6 +763,7 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
     MGGLState saved;
     MGSaveGLState(&saved);
 
+    if (active) {
     void *ctxPtr = (__bridge void *)ctx;
     BOOL ok = YES;
     if (sLastCtx != ctxPtr) {
@@ -671,60 +839,49 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
                 failed = YES;
             }
         }
-
-        // 3) 单次 LINEAR 放大写回入口 FBO 视口（GPU 拷贝，不再全屏采样）。
-        if (!failed) {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, dst->fbo);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)oldFBO);
-            glBlitFramebuffer(0, 0, dst->texW, dst->texH, vx, vy, vx + w, vy + h,
-                              GL_COLOR_BUFFER_BIT, GL_LINEAR);
-            if (glGetError() != GL_NO_ERROR) {
-                MGDrainGLErrors();
-                failed = YES;
-            }
-        }
-        if (!failed) {
-            atomic_store_explicit(&sFailCount, 0, memory_order_relaxed);
-            MGRenderStateSetEncoderDispatched(YES);
-            MGRenderStateMarkHeartbeat();
-            MGRenderStateSetEntryFramebuffer((int)oldFBO);
-            MGRenderStateSetCompositeFramebuffer((int)oldFBO);
-            MGRenderStateSetCompositeTargetNonDefault(oldFBO != 0);
-        } else {
-            MGNoteFailure();
-        }
-    } else {
-        MGNoteFailure();
+    }
+    if (failed) MGNoteFailure();
+    (void)ok;
+    }
+    MGRestoreGLState(&saved);
+    if (volfogWanted) {
+        CalenorVolumeFogRender((int)oldFBO, vx, vy, w, h);
+    }
+    if (killfxWanted) {
+        CalenorKillFXRender((int)oldFBO, vx, vy, w, h);
     }
 
-    MGRestoreGLState(&saved);
     MGCallOrig(self, _cmd);
     atomic_store_explicit(&sInHook, 0, memory_order_release);
 }
 
 BOOL MGGLESBlurInstall(void) {
-    if (![NSThread isMainThread]) return NO;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ MGGLESBlurInstall(); });
+        return NO;
+    }
     if (atomic_load_explicit(&sPhysicalInstalled, memory_order_acquire)) {
         atomic_store_explicit(&sWantUninstall, 0, memory_order_release);
         return YES;
     }
     Class cls = NSClassFromString(@"EAGLView");
     if (!cls) {
+        sLastInstallFail = @"未找到 EAGLView";
         MGRenderStateSetStatus(@"动态模糊：未找到 EAGLView，回退覆盖层");
         return NO;
     }
     SEL sel = sel_registerName("presentFramebuffer");
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) {
+        sLastInstallFail = @"presentFramebuffer 方法缺失";
         MGRenderStateSetStatus(@"动态模糊：presentFramebuffer 方法缺失，回退覆盖层");
         return NO;
     }
+    // R170：OpenGL 渲染器已确认。EAGLView 没有 context 方法时不再拒绝安装：
+    // presentFramebuffer 时先尝试取 view.context，取不到就用 [EAGLContext currentContext]。
     SEL ctxSel = NSSelectorFromString(@"context");
-    IMP ctxIMP = ctxSel ? class_getMethodImplementation(cls, ctxSel) : NULL;
-    if (!ctxIMP) {
-        MGRenderStateSetStatus(@"动态模糊：EAGLView.context 缺失，回退覆盖层");
-        return NO;
-    }
+    Method ctxMethod = ctxSel ? class_getInstanceMethod(cls, ctxSel) : NULL;
+    IMP ctxIMP = ctxMethod ? method_getImplementation(ctxMethod) : NULL;
     IMP orig = method_getImplementation(m);
     if (orig == (IMP)MGGLESPresentHook) {
         atomic_store_explicit(&sPhysicalInstalled, 1, memory_order_release);
@@ -733,6 +890,7 @@ BOOL MGGLESBlurInstall(void) {
     }
     const char *enc = method_getTypeEncoding(m);
     if (enc && enc[0] != 'v') {
+        sLastInstallFail = [NSString stringWithFormat:@"presentFramebuffer 返回类型异常(%s)", enc ?: "?"];
         MGRenderStateSetStatus(@"动态模糊：presentFramebuffer 返回类型异常，回退覆盖层");
         return NO;
     }
@@ -747,6 +905,8 @@ BOOL MGGLESBlurInstall(void) {
     atomic_store_explicit(&sFailCount, 0, memory_order_release);
     MGRenderStateSetHookInstalled(YES);
     MGRenderStateSetPath(@"gles_postprocess");
+    sLastInstallFail = nil;
+    MGInstallContextPresentHook();
     MGRenderStateSetStatus(@"动态模糊就绪：GLES 半分辨率池 + 单次合成（7 采样 / 性能 5 采样）");
     return YES;
 }
@@ -754,6 +914,10 @@ BOOL MGGLESBlurInstall(void) {
 void MGGLESBlurUninstall(void) {
     if (!atomic_load_explicit(&sPhysicalInstalled, memory_order_acquire)) return;
     atomic_store_explicit(&sActive, 0, memory_order_release);
+    // R155：体积雾还在用同一钩子时不卸载，避免把体积雾的 presentFramebuffer 钩子一起拆掉。
+    if (CalenorVolumeFogIsEnabled() || CalenorKillFXShouldRender()) {
+        return;
+    }
     atomic_store_explicit(&sWantUninstall, 1, memory_order_release);
     MGRenderStateSetHookInstalled(NO);
 }
@@ -790,4 +954,70 @@ void MGGLESBlurRequestReleaseResources(void) {
 
 void MGGLESBlurResetHistory(void) {
     // 新版只用当前帧（无历史环），保留符号兼容旧调用方。
+}
+
+// ---- R155：体积雾共用钩子的开关与空闲释放 ----
+
+
+void MGGLESBlurReleaseHookIfIdle(void) {
+    if (!atomic_load_explicit(&sPhysicalInstalled, memory_order_acquire)) return;
+    if (atomic_load_explicit(&sActive, memory_order_acquire)) return;
+    if (CalenorVolumeFogIsEnabled()) return;
+    if (CalenorKillFXShouldRender()) return;
+    atomic_store_explicit(&sWantUninstall, 1, memory_order_release);
+    MGRenderStateSetHookInstalled(NO);
+}
+
+
+static void MGScanViewsForRenderer(UIView *v, NSMutableSet<NSString *> *found, int depth) {
+    if (!v || depth > 12 || found.count > 24) return;
+    NSString *cn = NSStringFromClass(v.class);
+    if (cn.length && ([cn containsString:@"MTKView"] || [cn containsString:@"EAGLView"] || [cn containsString:@"GLKView"] || [cn containsString:@"Metal"])) {
+        [found addObject:cn];
+    }
+    NSString *ln = NSStringFromClass(v.layer.class);
+    if ([ln containsString:@"Metal"] || [ln containsString:@"CAMetalLayer"]) [found addObject:ln];
+    for (UIView *sub in v.subviews) MGScanViewsForRenderer(sub, found, depth + 1);
+}
+
+NSString *MGGLESBlurRenderBackendReport(void) {
+    if (![NSThread isMainThread]) return @"渲染后端诊断[请在主线程调用]";
+    // R167：用户在诊断页查看时，若钩子还没装但 EAGLView 已在，立刻补装一次（并记录失败原因）。
+    if (!atomic_load_explicit(&sPhysicalInstalled, memory_order_acquire)) {
+        MGGLESBlurInstall();
+    }
+    Class cls = NSClassFromString(@"EAGLView");
+    BOOL clsOK = (cls != Nil);
+    BOOL selOK = clsOK && (class_getInstanceMethod(cls, sel_registerName("presentFramebuffer")) != NULL);
+    BOOL ctxOK = clsOK && (class_getInstanceMethod(cls, sel_registerName("context")) != NULL);
+    NSMutableSet<NSString *> *found = [NSMutableSet set];
+    for (UIWindow *w in UIApplication.sharedApplication.windows) MGScanViewsForRenderer(w, found, 0);
+    NSString *views = found.count ? [[found allObjects] componentsJoinedByString:@","] : @"(未发现 EAGLView/MTKView)";
+    return [NSString stringWithFormat:@"渲染后端[EAGLView=%@ presentFramebuffer=%@ context=%@ 已装=%@ 钩子调用=%u 上次有ctx=%d 上次FBO=%d 安装失败=%@ contextPresent=%@ 调用=%u 兜底FBO=%d 兜底尺寸=%dx%d 视图类=%@]",
+            clsOK ? @"有" : @"无", selOK ? @"有" : @"无", ctxOK ? @"有" : @"无",
+            atomic_load_explicit(&sPhysicalInstalled, memory_order_acquire) ? @"是" : @"否",
+            (unsigned)atomic_load_explicit(&sPresentHookCalls, memory_order_relaxed),
+            atomic_load_explicit(&sLastHookHadCtx, memory_order_relaxed),
+            atomic_load_explicit(&sLastHookFBO, memory_order_relaxed),
+            sLastInstallFail ?: @"(无)",
+            atomic_load_explicit(&sContextPresentInstalled, memory_order_acquire) ? @"是" : @"否",
+            (unsigned)atomic_load_explicit(&sContextPresentHookCalls, memory_order_relaxed),
+            atomic_load_explicit(&sLastContextFBO, memory_order_relaxed),
+            atomic_load_explicit(&sLastContextW, memory_order_relaxed),
+            atomic_load_explicit(&sLastContextH, memory_order_relaxed),
+            views];
+}
+
+NSUInteger MGGLESBlurPresentHookCalls(void) {
+    return (NSUInteger)atomic_load_explicit(&sPresentHookCalls, memory_order_relaxed);
+}
+
+void MGGLESBlurResetDiagnostics(void) {
+    atomic_store_explicit(&sPresentHookCalls, 0, memory_order_relaxed);
+    atomic_store_explicit(&sContextPresentHookCalls, 0, memory_order_relaxed);
+    atomic_store_explicit(&sLastHookHadCtx, 0, memory_order_relaxed);
+    atomic_store_explicit(&sLastHookFBO, -999, memory_order_relaxed);
+    atomic_store_explicit(&sLastContextFBO, -999, memory_order_relaxed);
+    atomic_store_explicit(&sLastContextW, 0, memory_order_relaxed);
+    atomic_store_explicit(&sLastContextH, 0, memory_order_relaxed);
 }
