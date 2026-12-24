@@ -2,6 +2,7 @@
 #import "MGRenderState.h"
 #import "CalenorKillFX.h"
 #import "CalenorVolumeFog.h"
+#import "CalenorAttackParticles.h"
 #import <OpenGLES/ES3/gl.h>
 #import <OpenGLES/ES3/glext.h>
 #import <OpenGLES/EAGL.h>
@@ -545,7 +546,8 @@ static BOOL MGGLESContextPresentHook(id self, SEL _cmd, NSUInteger target) {
         MGRenderStateMarkPresentSeen();
         BOOL volfogWanted = CalenorVolumeFogShouldRender();
         BOOL killfxWanted = CalenorKillFXShouldRender();
-        if (volfogWanted || killfxWanted) {
+        BOOL apWanted = CalenorAttackParticlesShouldRender();
+        if (volfogWanted || killfxWanted || apWanted) {
             int fbo = -1, w = 0, h = 0;
             if (MGResolveRenderbufferFBO(ctx, &fbo, &w, &h)) {
                 atomic_store_explicit(&sLastContextFBO, fbo, memory_order_relaxed);
@@ -559,6 +561,9 @@ static BOOL MGGLESContextPresentHook(id self, SEL _cmd, NSUInteger target) {
                 }
                 if (killfxWanted) {
                     CalenorKillFXRender(fbo, 0, 0, w, h);
+                }
+                if (apWanted) {
+                    CalenorAttackParticlesRender(fbo, 0, 0, w, h);
                 }
                 MGRestoreGLState(&saved);
             } else {
@@ -604,6 +609,7 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
     // R155：体积雾独立开关；与动态模糊共用同一个 presentFramebuffer 钩子，绝不二次替换 IMP。
     BOOL killfxWanted = CalenorKillFXShouldRender();
     BOOL volfogWanted = CalenorVolumeFogShouldRender();
+    BOOL apWanted = CalenorAttackParticlesShouldRender();
 
     EAGLContext *ctx = nil;
     if (sContextIMP && sContextSEL) {
@@ -615,7 +621,7 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
     // 卸载请求：在渲染线程持有上下文时释放 GL 并还原 IMP（主线程不碰 GL 删除）。
     // 若体积雾仍在用同一钩子，则取消卸载，只让动态模糊停用。
     if (atomic_load_explicit(&sWantUninstall, memory_order_acquire)) {
-        if (CalenorVolumeFogIsEnabled() || killfxWanted) {
+        if (CalenorVolumeFogIsEnabled() || killfxWanted || apWanted) {
             atomic_store_explicit(&sWantUninstall, 0, memory_order_release);
         } else {
             if (ctx) {
@@ -659,7 +665,7 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
     BOOL active = atomic_load_explicit(&sActive, memory_order_acquire) != 0 &&
                   atomic_load_explicit(&sBypassed, memory_order_acquire) == 0 &&
                   !MGRenderStateIsBypassed() && MGRenderStateIsActive();
-    if (!active && !killfxWanted && !volfogWanted) {
+    if (!active && !killfxWanted && !volfogWanted && !apWanted) {
         MGCallOrig(self, _cmd);
         atomic_store_explicit(&sInHook, 0, memory_order_release);
         return;
@@ -696,6 +702,9 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
         }
         if (killfxWanted) {
             CalenorKillFXRender((int)oldFBO, vx, vy, w, h);
+        }
+        if (apWanted) {
+            CalenorAttackParticlesRender((int)oldFBO, vx, vy, w, h);
         }
         MGCallOrig(self, _cmd);
         atomic_store_explicit(&sInHook, 0, memory_order_release);
@@ -754,7 +763,7 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
     if (focusIntensity > 1.0) focusIntensity = 1.0;
 
     if (!active || (motion <= 0.001 && !focusActive)) active = NO;
-    if (!active && !killfxWanted && !volfogWanted) {
+    if (!active && !killfxWanted && !volfogWanted && !apWanted) {
         MGCallOrig(self, _cmd);
         atomic_store_explicit(&sInHook, 0, memory_order_release);
         return;
@@ -872,6 +881,9 @@ static void MGGLESPresentHook(id self, SEL _cmd) {
     if (killfxWanted) {
         CalenorKillFXRender((int)oldFBO, vx, vy, w, h);
     }
+    if (apWanted) {
+        CalenorAttackParticlesRender((int)oldFBO, vx, vy, w, h);
+    }
 
     MGRestoreGLState(&saved);
     MGCallOrig(self, _cmd);
@@ -938,7 +950,7 @@ void MGGLESBlurUninstall(void) {
     if (!atomic_load_explicit(&sPhysicalInstalled, memory_order_acquire)) return;
     atomic_store_explicit(&sActive, 0, memory_order_release);
     // R155：体积雾还在用同一钩子时不卸载，避免把体积雾的 presentFramebuffer 钩子一起拆掉。
-    if (CalenorVolumeFogIsEnabled() || CalenorKillFXShouldRender()) {
+    if (CalenorVolumeFogIsEnabled() || CalenorKillFXShouldRender() || CalenorAttackParticlesShouldRender()) {
         return;
     }
     atomic_store_explicit(&sWantUninstall, 1, memory_order_release);
@@ -987,6 +999,7 @@ void MGGLESBlurReleaseHookIfIdle(void) {
     if (atomic_load_explicit(&sActive, memory_order_acquire)) return;
     if (CalenorVolumeFogIsEnabled()) return;
     if (CalenorKillFXShouldRender()) return;
+    if (CalenorAttackParticlesShouldRender()) return;
     atomic_store_explicit(&sWantUninstall, 1, memory_order_release);
     MGRenderStateSetHookInstalled(NO);
 }
