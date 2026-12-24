@@ -173,6 +173,9 @@ static GLuint gProgRay = 0, gProgComp = 0, gVAO = 0, gVBO = 0;
 static GLuint gCellTex = 0, gNoiseTex3D = 0;
 static GLuint gFogTex = 0, gFogFBO = 0;
 static int gFogW = 0, gFogH = 0;
+static GLuint gProgBlur = 0, gBlurTex = 0, gBlurFBO = 0;   // R175：Myopia 风格 5-tap 模糊 pass
+static int gBlurW = 0, gBlurH = 0;
+static GLint gU_BlurSrc = -1, gU_BlurStep = -1;
 static GLuint gDepthTex = 0, gDepthFBO = 0;
 static int gDepthW = 0, gDepthH = 0;
 // R174：入口 FBO 是 MSAA 时，先把同名颜色/深度附件 blit 解到这两个单采样目标（尺寸=入口视口）
@@ -414,6 +417,23 @@ static const char *kCVFCompFS =
 "  }\n"
 "}\n";
 
+// R175：Myopia 风格 5-tap 高斯（权重 .227027/.316216/.070270，偏移 1.384615/3.230769 个 stepUV）
+static const char *kCVFBlurFS =
+"#version 300 es\n"
+"precision highp float;\n"
+"in vec2 vUV;\n"
+"out vec4 fragColor;\n"
+"uniform sampler2D uBlurSrc;\n"
+"uniform vec2 uBlurStep;\n"
+"void main(){\n"
+"  vec4 c = texture(uBlurSrc, vUV) * 0.227027;\n"
+"  c += texture(uBlurSrc, vUV + uBlurStep * 1.384615) * 0.316216;\n"
+"  c += texture(uBlurSrc, vUV - uBlurStep * 1.384615) * 0.316216;\n"
+"  c += texture(uBlurSrc, vUV + uBlurStep * 3.230769) * 0.070270;\n"
+"  c += texture(uBlurSrc, vUV - uBlurStep * 3.230769) * 0.070270;\n"
+"  fragColor = c;\n"
+"}\n";
+
 static GLuint CVFCompileShader(GLenum type, const char *src) {
     GLuint sh = glCreateShader(type);
     if (!sh) return 0;
@@ -653,6 +673,9 @@ static BOOL CVFEnsureFogTarget(int w, int h) {
     if (gFogFBO) { glDeleteFramebuffers(1, &gFogFBO); gFogFBO = 0; }
     if (gFogTex) { glDeleteTextures(1, &gFogTex); gFogTex = 0; }
     gFogW = 0; gFogH = 0;
+    if (gBlurFBO) { glDeleteFramebuffers(1, &gBlurFBO); gBlurFBO = 0; }
+    if (gBlurTex) { glDeleteTextures(1, &gBlurTex); gBlurTex = 0; }
+    gBlurW = 0; gBlurH = 0;
     GLuint tex = 0, fbo = 0;
     glActiveTexture(GL_TEXTURE0);
     glGenTextures(1, &tex);
@@ -684,6 +707,46 @@ static BOOL CVFEnsureFogTarget(int w, int h) {
     gFogFBO = fbo;
     gFogW = w;
     gFogH = h;
+    return YES;
+}
+
+// R175：模糊 ping-pong 目标（与雾目标同尺寸 RGBA8 LINEAR）
+static BOOL CVFEnsureBlurTarget(int w, int h) {
+    if (gBlurTex && gBlurFBO && gBlurW == w && gBlurH == h) return YES;
+    if (gBlurFBO) { glDeleteFramebuffers(1, &gBlurFBO); gBlurFBO = 0; }
+    if (gBlurTex) { glDeleteTextures(1, &gBlurTex); gBlurTex = 0; }
+    gBlurW = 0; gBlurH = 0;
+    GLuint tex = 0, fbo = 0;
+    glActiveTexture(GL_TEXTURE0);
+    glGenTextures(1, &tex);
+    if (!tex) return NO;
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    if (glGetError() != GL_NO_ERROR) {
+        CVFDrainErrors();
+        glDeleteTextures(1, &tex);
+        return NO;
+    }
+    glGenFramebuffers(1, &fbo);
+    if (!fbo) { glDeleteTextures(1, &tex); return NO; }
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        CVFDrainErrors();
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &fbo);
+        glDeleteTextures(1, &tex);
+        return NO;
+    }
+    gBlurTex = tex;
+    gBlurFBO = fbo;
+    gBlurW = w;
+    gBlurH = h;
     return YES;
 }
 
@@ -902,6 +965,7 @@ static BOOL CVFResolveRenderbufferAttachments(int entryFBO, int vx, int vy, int 
 static void CVFDestroyGL(void) {
     if (gProgRay) { glDeleteProgram(gProgRay); gProgRay = 0; }
     if (gProgComp) { glDeleteProgram(gProgComp); gProgComp = 0; }
+    if (gProgBlur) { glDeleteProgram(gProgBlur); gProgBlur = 0; }
     if (gVBO) { glDeleteBuffers(1, &gVBO); gVBO = 0; }
     if (gVAO) { glDeleteVertexArrays(1, &gVAO); gVAO = 0; }
     if (gCellTex) { glDeleteTextures(1, &gCellTex); gCellTex = 0; }
@@ -931,6 +995,7 @@ static void CVFDestroyGL(void) {
     gU_FogLight = gU_FogShade = gU_NoiseScale = gU_NoiseOffset = -1;
     gU_FogTex = -1;
     gU_SceneTex = gU_UseScene = -1;
+    gU_BlurSrc = gU_BlurStep = -1;
     atomic_store_explicit(&gGLReady, 0, memory_order_release);
 }
 
@@ -941,6 +1006,8 @@ static BOOL CVFEnsureGL(void) {
     if (!gProgRay) goto fail;
     gProgComp = CVFBuildProgram(kCVFPostVS, kCVFCompFS);
     if (!gProgComp) goto fail;
+    gProgBlur = CVFBuildProgram(kCVFPostVS, kCVFBlurFS);
+    if (!gProgBlur) goto fail;
     gU_DepthTex = glGetUniformLocation(gProgRay, "uDepthTex");
     gU_CellTex = glGetUniformLocation(gProgRay, "uCellTex");
     gU_NoiseTex = glGetUniformLocation(gProgRay, "uNoiseTex");
@@ -964,12 +1031,15 @@ static BOOL CVFEnsureGL(void) {
     gU_FogTex = glGetUniformLocation(gProgComp, "uFogTex");
     gU_SceneTex = glGetUniformLocation(gProgComp, "uSceneTex");
     gU_UseScene = glGetUniformLocation(gProgComp, "uUseScene");
+    gU_BlurSrc = glGetUniformLocation(gProgBlur, "uBlurSrc");
+    gU_BlurStep = glGetUniformLocation(gProgBlur, "uBlurStep");
     if (gU_DepthTex < 0 || gU_CellTex < 0 || gU_NoiseTex < 0 ||
         gU_DepthUVOffset < 0 || gU_DepthUVScale < 0 || gU_DepthLod < 0 || gU_ReversedZ < 0 ||
         gU_ProjXY < 0 || gU_ProjZ < 0 || gU_CamBasis < 0 || gU_Eye < 0 ||
         gU_GridOrigin < 0 || gU_GridInv < 0 || gU_MaxDist < 0 || gU_Steps < 0 || gU_Density < 0 ||
         gU_FogLight < 0 || gU_FogShade < 0 || gU_NoiseScale < 0 || gU_NoiseOffset < 0 ||
-        gU_FogTex < 0 || gU_SceneTex < 0 || gU_UseScene < 0) {
+        gU_FogTex < 0 || gU_SceneTex < 0 || gU_UseScene < 0 ||
+        gU_BlurSrc < 0 || gU_BlurStep < 0) {
         goto fail;
     }
     if (!CVFBuildGeometry()) goto fail;
@@ -1301,6 +1371,34 @@ static void CVFRenderFrame(const CVFSnapshot *s, int entryFBO, int vx, int vy, i
         CVFNoteRenderFailure(CVF_FAIL_DRAW);
         CVFRestoreState(&old);
         return;
+    }
+
+    // ---- 1.5) R175：Myopia 风格 5-tap 高斯模糊（中/高档）：gFogTex → gBlurTex（水平）→ gFogTex（垂直） ----
+    if (s->resDiv == 2 && CVFEnsureBlurTarget(fw, fh)) {
+        BOOL blurOK = YES;
+        glBindFramebuffer(GL_FRAMEBUFFER, gBlurFBO);
+        glViewport(0, 0, fw, fh);
+        glUseProgram(gProgBlur);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, gFogTex);
+        glBindSampler(0, gSamplerLinear);
+        glUniform1i(gU_BlurSrc, 0);
+        glUniform2f(gU_BlurStep, 1.0f / (float)fw, 0.0f);
+        glBindVertexArray(gVAO);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (glGetError() != GL_NO_ERROR) { CVFDrainErrors(); blurOK = NO; }
+        if (blurOK) {
+            glBindFramebuffer(GL_FRAMEBUFFER, gFogFBO);
+            glViewport(0, 0, fw, fh);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, gBlurTex);
+            glBindSampler(0, gSamplerLinear);
+            glUniform1i(gU_BlurSrc, 0);
+            glUniform2f(gU_BlurStep, 0.0f, 1.0f / (float)fh);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            if (glGetError() != GL_NO_ERROR) { CVFDrainErrors(); }
+        }
+        glBindTexture(GL_TEXTURE_2D, gFogTex);
     }
 
     // ---- 2) 全屏合成写回入口 FBO 视口 ----
