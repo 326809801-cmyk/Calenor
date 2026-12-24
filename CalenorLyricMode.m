@@ -1,3 +1,4 @@
+
 // Owns the mutually exclusive 2D/3D modes and feeds 3D from playback snapshots.
 #import "CalenorLyricMode.h"
 #import "CalenorConfig.h"
@@ -180,3 +181,4 @@ NSNotificationName const CalenorLyricModeDidChangeNotification = @"CalenorLyricM
 }
 
 @end
+
