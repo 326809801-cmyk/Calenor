@@ -9,6 +9,8 @@
 #import "CalenorPlaybackStore.h"  // v1.7.0：悬浮球播放时显示音乐封面
 #import "CalenorClientVAN.h"
 #import "CalenorKillFX.h"
+#import "CalenorAttackParticles.h"
+#import "CalenorKillTrigger.h"
 #import "CalenorVolumeFog.h"
 #import "CalenorConfig.h"
 #import "CalenorUISfx.h"
@@ -541,6 +543,8 @@ __attribute__((constructor)) static void init() {
     });
     [yxConfig saveNow]; // 首次启动生成 config.plist，便于用户查找与紧急禁用恢复
     CalenorKillFXRefreshConfig(); // R161：击杀特效配置预热（默认关；开启时安装 present 钩子）
+    CalenorAttackParticlesRefreshConfig(); // R175：攻击粒子配置预热（默认关）
+    CalenorKillTriggerRefreshConfig(); // R175：击杀归属触发配置预热（默认开）
     CalenorVolumeFogReload(); // R162：3D 体积雾配置预热（默认关；fog_vol_on=YES 时安装 present 钩子并启动）
 
     // r21：3D 世界歌词不再在 constructor 直接装配。歌词模式（关/2D/2.5D/3D）
